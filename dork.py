@@ -103,8 +103,8 @@ OPERATORS = [
     ('"exact phrase"', '"internal use only"', "Pontos kifejezés"),
     ("-", 'password -reset', "Kizárás"),
     ("OR / |", 'intitle:password OR inurl:login', "VAGY kapcsolat"),
-    ("cache:", 'cache:example.com', "Gyorsítótárazott verzió"),
-    ("related:", 'related:example.com', "Hasonló oldalak"),
+    ("before: / after:", 'site:example.com after:2024-01-01', "Dátum szerinti szűrés (a cache: és related: megszűnt)"),
+    ("intext:", 'intext:"confidential"', "Szövegtörzsben keres"),
     ("*", '"the * most wanted"', "Helyettesítő karakter"),
 ]
 
@@ -114,7 +114,7 @@ USECASES = [
     "Infrastruktúra feltérképezése (aldomainek, staging).",
     "Nyilvános hivatkozások harmadik féltől származó domaineken.",
     "Kitett hitelesítő adatok paste oldalakon, repókban.",
-    "Törölt/módosított oldalak gyorsítótárazott verziói.",
+    "Törölt/módosított oldalak archivált verziói (Wayback Machine).",
     "Személyzeti hivatkozások, alkalmazotti névsorok.",
     "Felhőtárhely-konfigurációs hibák felfedezése.",
 ]
@@ -232,7 +232,7 @@ BOOK_INFO = {
     "authors": "Varin Khera, Anand R. Prasad, Suksit Kwanoran",
     "publisher": "River Publishers (Routledge/Taylor & Francis)",
     "year": 2024,
-    "isbn": "978-87-7004-717-3 (pb) · 978-87-0004-719-7 (online) · 978-87-9004-718-0 (ebook)",
+    "isbn": "978-87-7004-717-3 (pb) · 978-87-7004-719-7 (online) · 978-87-7004-718-0 (ebook)",
     "chapters": 12,
 }
 BOOK_CHAPTERS = [
@@ -310,7 +310,7 @@ TRACKING_COUNTERMEASURES = [
 PRACTICAL_STEPS = [
     ("Technical Investigation", "WHOIS, DNS, IP, headerek, robots.txt, sitemap.xml."),
     ("Analytics and Tracking", "Google Analytics ID-k, Facebook Pixel (Bellingcat-módszer)."),
-    ("Website History", "Wayback Machine, archive.today, Google cache."),
+    ("Website History", "Wayback Machine, archive.today (a Google cache 2024-ben megszűnt)."),
     ("Subdomain Discovery", "crt.sh, SecurityTrails, Sublist3r, Amass."),
     ("Infrastructure Types & Versions", "Shodan, Censys, ZoomEye."),
     ("Harvest Digital Files", "site:+filetype: dorkok, wget-mirror."),
@@ -351,7 +351,6 @@ TOR_SEARCH_ENGINES = [
     ("Ahmia", "https://ahmia.fi"),
     ("Torch", "http://xmh57jrknzkhv6y3ls3ubitzfqnkrwxhopf5aygthi7d6rplyvk3noyd.onion"),
     ("Haystack", "https://haystack.deepnet.id"),
-    ("DarkSearch", "https://darksearch.io"),
     ("OnionLand", "https://onionlandsearchengine.com"),
 ]
 
@@ -477,8 +476,14 @@ def clear_screen(): os.system('cls' if os.name == 'nt' else 'clear')
 def hr(c='─', w=62, color=None): print(f"{C.GRAY if color is None else color}{c*w}{C.RESET}")
 
 
+# True when run with a CLI flag: no screen clearing, no "Enter..." pauses,
+# no follow-up questions, so the output can be piped or scripted.
+CLI_MODE = False
+
+
 def header():
-    clear_screen()
+    if not CLI_MODE:
+        clear_screen()
     hr('═', color=C.CYAN)
     print(f"{C.BOLD}{C.CYAN}  THE OSINT VAULT {C.RESET}{C.GRAY}—{C.RESET} {C.BOLD}Google Dork Generator v2.0{C.RESET}")
     print(f"  {C.GRAY}CLI · Helyi futtatás · Khera 2024 + Stodelov 2022{C.RESET}")
@@ -490,6 +495,11 @@ def prompt(msg: str) -> str:
         return input(f"{C.YELLOW}▸ {msg}{C.RESET} ").strip()
     except (EOFError, KeyboardInterrupt):
         return "0"
+
+
+def pause(msg: str = "Enter..."):
+    if not CLI_MODE:
+        prompt(msg)
 
 
 def ok(m): print(f"{C.GREEN}[✓]{C.RESET} {m}")
@@ -509,7 +519,7 @@ def handle_dork(dork: str, desc: str = ""):
     if prompt("Megnyitod a Google-ben? (i/n):").lower() in ("i", "igen", "y", "yes"):
         if open_google(dork): ok("Böngésző megnyitva.")
         else: warn("Nem sikerült böngészőt nyitni.")
-    prompt("Enter a folytatáshoz...")
+    pause("Enter a folytatáshoz...")
 
 
 def action_dork_library():
@@ -578,7 +588,7 @@ def action_builder():
     extra = prompt("extra szabad szöveg:").strip()
     if extra: parts.append(extra)
     if not parts:
-        warn("Üres lekérdezés."); prompt("Enter..."); return
+        warn("Üres lekérdezés."); pause("Enter..."); return
     q = " ".join(parts)
     print()
     hr()
@@ -593,7 +603,7 @@ def action_operators():
     for op, ex, desc in OPERATORS:
         print(f"  {C.YELLOW}{op:<22}{C.RESET} {C.GRAY}{desc}{C.RESET}")
         print(f"  {C.CYAN}{ex}{C.RESET}\n")
-    prompt("Enter...")
+    pause("Enter...")
 
 
 def action_usecases():
@@ -601,7 +611,7 @@ def action_usecases():
     print(f"{C.BOLD}  HIGH-VALUE USE CASES{C.RESET}\n")
     for i, u in enumerate(USECASES, 1):
         print(f"  {C.YELLOW}[{i:02d}]{C.RESET} {u}\n")
-    prompt("Enter...")
+    pause("Enter...")
 
 
 def action_workflow():
@@ -610,7 +620,7 @@ def action_workflow():
     for i, (t, d) in enumerate(WORKFLOW, 1):
         print(f"  {C.CYAN}({i}){C.RESET} {C.BOLD}{t}{C.RESET}")
         print(f"      {C.GRAY}{d}{C.RESET}\n")
-    prompt("Enter...")
+    pause("Enter...")
 
 
 def action_methodology():
@@ -621,7 +631,7 @@ def action_methodology():
         print(f"      {C.GRAY}{d}{C.RESET}\n")
     print(f"  {C.BOLD}Nicole Hurey{C.RESET} {C.GRAY}— Licensed Investigator · OSINT Researcher{C.RESET}")
     print(f"  {C.CYAN}nicole@paradoxindex.com{C.RESET} · {C.CYAN}theosintvault@gmail.com{C.RESET}")
-    prompt("\nEnter...")
+    pause("\nEnter...")
 
 
 def action_help():
@@ -639,6 +649,9 @@ def action_help():
         ("--copy <dork>", "csak vágólap"),
         ("--open <dork>", "csak böngésző"),
         ("--operators", "operátor-referencia"),
+        ("--usecases", "high-value use case-ek"),
+        ("--workflow", "nyomozási lánc"),
+        ("--methodology", "metodológia & szerző"),
         ("--examples", "példák"),
         ("--selftest", "környezet-ellenőrzés"),
         ("--tools", "18 OSINT eszköz (Stodelov)"),
@@ -664,7 +677,7 @@ def action_help():
     print(f"\n{C.CYAN}▸ Platform:{C.RESET} {platform.system()} {platform.release()}")
     print(f"{C.CYAN}▸ Python:{C.RESET} {sys.version.split()[0]}")
     print(f"{C.CYAN}▸ Vágólap:{C.RESET} {'elérhető' if clipboard_available() else 'NEM'}")
-    prompt("\nEnter...")
+    pause("\nEnter...")
 
 
 def action_examples():
@@ -683,7 +696,7 @@ def action_examples():
     for t, cmd in ex:
         print(f"  {C.BOLD}{t}{C.RESET}")
         print(f"  {C.CYAN}{cmd}{C.RESET}\n")
-    prompt("Enter...")
+    pause("Enter...")
 
 
 def action_selftest():
@@ -698,7 +711,7 @@ def action_selftest():
     print(f"  {C.GRAY}Vágólap teszt:{C.RESET} ", end="")
     if copy_to_clipboard("osint_selftest"): ok("működik")
     else: warn("nem működik")
-    prompt("\nEnter...")
+    pause("\nEnter...")
 
 
 # ══════════════════════════════════════════════════════
@@ -711,6 +724,7 @@ def action_tools():
         print(f"  {C.YELLOW}[{i:02d}]{C.RESET} {C.BOLD}{name}{C.RESET} {C.GRAY}— {cat}{C.RESET}")
         print(f"       {C.CYAN}{url}{C.RESET}")
         print(f"       {C.GRAY}{desc}{C.RESET}\n")
+    if CLI_MODE: return
     print(f"  {C.GRAY}[0]{C.RESET} Vissza")
     hr()
     ch = prompt(f"Eszköz megnyitása (0-{len(OSINT_TOOLS)}):")
@@ -721,7 +735,7 @@ def action_tools():
             _, url, _, _ = OSINT_TOOLS[i]
             if copy_to_clipboard(url): ok("URL vágólapra.")
             if open_google(url): ok("Megnyitva.")
-            prompt("Enter...")
+            pause("Enter...")
     except ValueError:
         warn("Érvénytelen.")
 
@@ -734,7 +748,7 @@ def action_mitre():
         for it in items:
             print(f"       {C.GRAY}• {it}{C.RESET}")
         print()
-    prompt("Enter...")
+    pause("Enter...")
 
 
 def action_framework():
@@ -743,7 +757,7 @@ def action_framework():
     for i, name in enumerate(OSINT_FRAMEWORK, 1):
         print(f"  {C.YELLOW}[{i:02d}]{C.RESET} {name}")
     print(f"\n  {C.GRAY}Forrás: osintframework.com{C.RESET}")
-    prompt("Enter...")
+    pause("Enter...")
 
 
 def action_recs():
@@ -751,7 +765,7 @@ def action_recs():
     print(f"{C.BOLD}  11 AJÁNLÁS — KISZIVÁRGÁS ELLEN{C.RESET}\n")
     for i, r in enumerate(PAPER_RECS, 1):
         print(f"  {C.YELLOW}[{i:02d}]{C.RESET} {r}\n")
-    prompt("Enter...")
+    pause("Enter...")
 
 
 def action_paper():
@@ -760,9 +774,9 @@ def action_paper():
     print(f"  {C.CYAN}{PAPER_CITATION}{C.RESET}\n")
     print(f"  {C.GRAY}URL: {PAPER_URL}{C.RESET}")
     print(f"  {C.GRAY}Open Access — CC BY-NC-ND 4.0 · BICA 2022{C.RESET}\n")
-    if prompt("Megnyitás? (i/n):").lower() in ("i", "igen", "y", "yes"):
+    if not CLI_MODE and prompt("Megnyitás? (i/n):").lower() in ("i", "igen", "y", "yes"):
         if open_google(PAPER_URL): ok("Megnyitva.")
-    prompt("Enter...")
+    pause("Enter...")
 
 
 # ══════════════════════════════════════════════════════
@@ -786,7 +800,7 @@ def action_ti():
     for n, url, d in TI_FREE_SOURCES:
         print(f"  {C.YELLOW}•{C.RESET} {C.BOLD}{n}{C.RESET} — {C.CYAN}{url}{C.RESET}")
         print(f"      {C.GRAY}{d}{C.RESET}")
-    prompt("\nEnter...")
+    pause("\nEnter...")
 
 
 def action_tracking():
@@ -796,7 +810,7 @@ def action_tracking():
     for n, d in TRACKING_METHODS: print(f"  {C.YELLOW}{n:<22}{C.RESET} {C.GRAY}{d}{C.RESET}")
     print(f"\n{C.BOLD}Ellenintézkedések:{C.RESET}")
     for n, d in TRACKING_COUNTERMEASURES: print(f"  {C.CYAN}{n:<18}{C.RESET} {d}")
-    prompt("\nEnter...")
+    pause("\nEnter...")
 
 
 def action_practical():
@@ -805,7 +819,7 @@ def action_practical():
     for i, (step, d) in enumerate(PRACTICAL_STEPS, 1):
         print(f"  {C.YELLOW}[{i}]{C.RESET} {C.BOLD}{step}{C.RESET}")
         print(f"      {C.GRAY}{d}{C.RESET}\n")
-    prompt("Enter...")
+    pause("Enter...")
 
 
 def action_metadata():
@@ -815,7 +829,7 @@ def action_metadata():
         print(f"  {C.BOLD}{n}{C.RESET}")
         print(f"      {C.CYAN}{url}{C.RESET}")
         print(f"      {C.GRAY}{d}{C.RESET}\n")
-    prompt("Enter...")
+    pause("Enter...")
 
 
 def action_ai():
@@ -824,7 +838,7 @@ def action_ai():
     for n, d in AI_OSINT:
         print(f"  {C.YELLOW}{n}{C.RESET}")
         print(f"      {C.GRAY}{d}{C.RESET}\n")
-    prompt("Enter...")
+    pause("Enter...")
 
 
 def action_socmint():
@@ -833,7 +847,7 @@ def action_socmint():
     for n, d in SOCMINT:
         print(f"  {C.YELLOW}{n}{C.RESET}")
         print(f"      {C.GRAY}{d}{C.RESET}\n")
-    prompt("Enter...")
+    pause("Enter...")
 
 
 def action_weblayers():
@@ -845,7 +859,7 @@ def action_weblayers():
     for n, url in TOR_SEARCH_ENGINES:
         print(f"  {C.CYAN}• {n}{C.RESET} — {url}")
     print(f"\n  {C.GRAY}TOR Browser: https://www.torproject.org{C.RESET}")
-    prompt("\nEnter...")
+    pause("\nEnter...")
 
 
 def action_forensics():
@@ -857,7 +871,7 @@ def action_forensics():
     for n, d in OSINT_FOR_FORENSICS:
         print(f"  {C.CYAN}{n}{C.RESET}")
         print(f"      {C.GRAY}{d}{C.RESET}\n")
-    prompt("Enter...")
+    pause("Enter...")
 
 
 def action_legal():
@@ -868,7 +882,7 @@ def action_legal():
     for n, url in LEGAL_INTL:
         print(f"  {C.CYAN}{n}{C.RESET}")
         print(f"      {C.GRAY}{url}{C.RESET}")
-    prompt("\nEnter...")
+    pause("\nEnter...")
 
 
 def action_book():
@@ -882,7 +896,7 @@ def action_book():
     print(f"  {C.GRAY}Fejezetek: {b['chapters']}{C.RESET}\n")
     print(f"  {C.BOLD}Fejezetek:{C.RESET}")
     for ch in BOOK_CHAPTERS: print(f"    {C.GRAY}• {ch}{C.RESET}")
-    prompt("\nEnter...")
+    pause("\nEnter...")
 
 
 # ══════════════════════════════════════════════════════
@@ -898,6 +912,8 @@ def find_category(name: str):
 ACTIONS = {
     "--operators": action_operators, "--build": action_builder,
     "--examples": action_examples, "--selftest": action_selftest,
+    "--usecases": action_usecases, "--workflow": action_workflow,
+    "--methodology": action_methodology,
     "--tools": action_tools, "--mitre": action_mitre,
     "--framework": action_framework, "--recs": action_recs,
     "--paper": action_paper, "--ti": action_ti,
@@ -910,8 +926,10 @@ ACTIONS = {
 
 
 def cli_main():
+    global CLI_MODE
     args = sys.argv[1:]
     if not args: return None
+    CLI_MODE = args[0] != "--build"
     cmd = args[0]
     if cmd in ("-h", "--help"): action_help(); return 0
     if cmd == "--version":
