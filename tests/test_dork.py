@@ -3,7 +3,10 @@
 Run:  python -m unittest discover -s tests -v
 """
 import io
+import json
+import csv
 import os
+import tempfile
 import subprocess
 import sys
 import unittest
@@ -26,6 +29,11 @@ def run(args, stdin=""):
     return subprocess.run([sys.executable, SCRIPT] + args, input=stdin.encode("utf-8"),
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           env=ENV, timeout=30)
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
 
 
 def isbn13_ok(s):
@@ -217,6 +225,7 @@ class InteractiveBase(unittest.TestCase):
              mock.patch("dork.clear_screen"), \
              mock.patch("dork._INPUT_CLOSED", False), \
              mock.patch("dork.CLI_MODE", False), \
+             mock.patch("dork.ENGINE", "google"), \
              redirect_stdout(out):
             fn()
         return out.getvalue(), cp, og
@@ -324,7 +333,8 @@ class TestCLI(unittest.TestCase):
         for f in self.FLAGS:
             if f not in ("-h", "--tor"):
                 self.assertIn(f, out)
-        for f in ("--category", "--build", "--search", "--copy", "--open"):
+        for f in ("--category", "--build", "--search", "--copy", "--open", "--target",
+                  "--recon", "--username", "--find", "--export", "--engine"):
             self.assertIn(f, out)
 
     def test_category(self):
@@ -375,6 +385,232 @@ class TestCLI(unittest.TestCase):
         script = "".join(f"{k}\n0\n\n0\n" for k in [m[0] for m in dork.MENU if m]) + "0\n"
         r = run([], script)
         self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+
+
+class TestTargetPack(unittest.TestCase):
+    def test_normalize_domain(self):
+        self.assertEqual(dork.normalize_domain("https://www.Example.com/a?b"), "example.com")
+        self.assertEqual(dork.normalize_domain("sub.example.co.uk"), "sub.example.co.uk")
+        self.assertEqual(dork.normalize_domain("example.com:8443"), "example.com")
+        self.assertEqual(dork.normalize_domain("example.hu."), "example.hu")
+        self.assertEqual(dork.normalize_domain("www.hu"), "www.hu")
+        for bad in ("", "nincs pont", "localhost", "-bad.com", "a..b.com", "x" * 64 + ".com",
+                    'evil.com" OR "', "1.2.3.4"):
+            self.assertIsNone(dork.normalize_domain(bad), bad)
+
+    def test_company(self):
+        self.assertEqual(dork.company_of("www.acme.hu"), "acme")
+        self.assertEqual(dork.company_of("acme.co.uk"), "acme")
+
+    def test_every_dork_is_targeted(self):
+        rows = dork.all_dorks("acme.hu")
+        self.assertEqual(len(rows), 28)
+        for cat, d, _ in rows:
+            self.assertTrue("acme.hu" in d or "acme" in d, d)
+            self.assertNotIn("example.com", d)
+            self.assertNotIn("[Company Name]", d)
+            self.assertNotIn("site:.gov", d)
+            self.assertNotIn("site:.edu", d)
+            self.assertEqual(d.count('"') % 2, 0, d)
+
+    def test_rules(self):
+        p = dork.personalize
+        self.assertEqual(p('site:pastebin.com "password"', "acme.hu"), 'site:pastebin.com "password" "acme.hu"')
+        self.assertEqual(p('site:.gov filetype:pdf "x"', "acme.hu"), 'site:acme.hu filetype:pdf "x"')
+        self.assertEqual(p('filetype:sql "x"', "acme.hu"), 'site:acme.hu filetype:sql "x"')
+        self.assertEqual(p('intitle:"index of" site:example.com', "acme.hu"), 'intitle:"index of" site:acme.hu')
+        self.assertEqual(p('site:linkedin.com intitle:"at [Company Name]"', "acme.hu"),
+                         'site:linkedin.com intitle:"at acme"')
+        # an exclusion such as -site:google.com must survive
+        self.assertEqual(p('inurl:admin -site:google.com', "acme.hu"),
+                         'site:acme.hu inurl:admin -site:google.com')
+
+    def test_find(self):
+        self.assertEqual(len(dork.find_dorks("S3")), 2)
+        self.assertTrue(dork.find_dorks("PASSWORD"))
+        self.assertTrue(any(c == "Operator" for c, _, _ in dork.find_dorks("intitle")))
+        self.assertTrue(dork.find_dorks("bizalmas"))  # Hungarian description
+        self.assertEqual(dork.find_dorks(""), [])
+        self.assertEqual(dork.find_dorks("zzzznincs"), [])
+
+
+class TestLinks(unittest.TestCase):
+    def check_urls(self, links, must_contain):
+        self.assertTrue(links)
+        for name, u in links:
+            p = urllib.parse.urlparse(u)
+            self.assertEqual(p.scheme, "https", u)
+            self.assertTrue(p.netloc and " " not in u, u)
+            self.assertIn(must_contain, urllib.parse.unquote(u), u)
+            self.assertTrue(dork.is_url(u))
+
+    def test_recon(self):
+        links = dork.recon_links("acme.hu")
+        self.assertEqual(len(links), 12)
+        self.check_urls(links, "acme.hu")
+        self.assertIn("https://crt.sh/?q=%25.acme.hu", [u for _, u in links])
+
+    def test_username(self):
+        for good in ("john_doe", "@john.doe", "J-D-99"):
+            self.assertTrue(dork.valid_username(good), good)
+        for bad in ("", "a b", "x/../y", "é", "a" * 41, "<script>"):
+            self.assertFalse(dork.valid_username(bad), bad)
+        links = dork.username_links("@john_doe")
+        self.assertEqual(len(links), len(dork.USERNAME_SITES) + 1)
+        self.check_urls(links, "john_doe")
+        self.assertIn("https://github.com/john_doe", [u for _, u in links])
+
+    def test_engines(self):
+        for key, (name, base) in dork.SEARCH_ENGINES.items():
+            u = dork.search_url('site:x.com "a b"', key)
+            self.assertTrue(u.startswith(base))
+            q = urllib.parse.urlparse(u).query
+            self.assertIn('site:x.com "a b"', [v for vals in urllib.parse.parse_qs(q).values() for v in vals])
+
+    def test_open_uses_selected_engine(self):
+        with mock.patch("dork.ENGINE", "ddg"), \
+             mock.patch("dork.shutil.which", return_value=None), \
+             mock.patch("dork.webbrowser.open", return_value=True) as wb:
+            dork.open_google("site:x.com")
+            dork.open_google("https://crt.sh/?q=%25.x.com")
+        self.assertTrue(wb.call_args_list[0][0][0].startswith("https://duckduckgo.com/?q="))
+        self.assertEqual(wb.call_args_list[1][0][0], "https://crt.sh/?q=%25.x.com")
+
+
+class TestExport(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def path(self, name):
+        return os.path.join(self.tmp.name, name)
+
+    def test_txt(self):
+        self.assertEqual(dork.export_dorks(self.path("a.txt")), 28)
+        lines = [l for l in read(self.path("a.txt")).splitlines()
+                 if l and not l.startswith("#")]
+        self.assertEqual(lines, [d for _, d, _ in dork.all_dorks()])
+
+    def test_md(self):
+        dork.export_dorks(self.path("a.md"), "acme.hu")
+        text = read(self.path("a.md"))
+        self.assertIn("acme.hu", text.splitlines()[0])
+        self.assertEqual(text.count("\n| "), 28 + 1)
+
+    def test_csv(self):
+        dork.export_dorks(self.path("a.csv"), "acme.hu")
+        with open(self.path("a.csv"), encoding="utf-8", newline="") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 28)
+        self.assertEqual(rows[0]["dork"], dork.personalize(dork.CATEGORIES[0][2][0][0], "acme.hu"))
+        self.assertTrue(all(r["search_url"].startswith("https://") for r in rows))
+
+    def test_json(self):
+        dork.export_dorks(self.path("a.JSON"))
+        data = json.loads(read(self.path("a.JSON")))
+        self.assertEqual(len(data), 28)
+        self.assertEqual(set(data[0]), {"category", "dork", "description", "search_url"})
+        self.assertIn("címek", read(self.path("a.JSON")))  # UTF-8, not \u escapes
+
+    def test_bad_extension(self):
+        with self.assertRaises(ValueError):
+            dork.export_dorks(self.path("a.pdf"))
+        with self.assertRaises(ValueError):
+            dork.export_dorks(self.path("noext"))
+        self.assertFalse(os.path.exists(self.path("a.pdf")))
+
+    def test_bad_dir(self):
+        with self.assertRaises(OSError):
+            dork.export_dorks(self.path("nincs/ilyen/mappa.txt"))
+
+
+class TestExtensionMenus(InteractiveBase):
+    def test_target_pick(self):
+        out, cp, og = self.drive(dork.action_target, ["rossz", "https://www.acme.hu/", "15", "i", "", "0"])
+        self.assertIn("Érvénytelen domain", out)
+        cp.assert_called_once_with('site:pastebin.com "password" "username" "acme.hu"')
+        og.assert_called_once()
+
+    def test_recon_pick_and_all(self):
+        out, cp, og = self.drive(dork.action_recon, ["acme.hu", "3", "a", "x", "0"])
+        cp.assert_called_once_with("https://crt.sh/?q=%25.acme.hu")
+        self.assertEqual(og.call_count, 1 + 12)
+        self.assertIn("12/12 megnyitva", out)
+
+    def test_username(self):
+        out, cp, og = self.drive(dork.action_username, ["a b", "john_doe", "1", "0"])
+        self.assertIn("Csak betű", out)
+        cp.assert_called_once_with("https://github.com/john_doe")
+
+    def test_find(self):
+        out, cp, _ = self.drive(dork.action_find, ["s3", "2", "n", "", "0"])
+        cp.assert_called_once_with('inurl:s3.amazonaws.com "AllUsers" OR "public"')
+        out, _, _ = self.drive(dork.action_find, ["zzzz", ""])
+        self.assertIn("Nincs találat", out)
+
+    def test_export(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "x.csv")
+            out, _, _ = self.drive(dork.action_export, [p, "acme.hu", ""])
+            self.assertIn("28 dork kiírva", out)
+            self.assertIn("acme.hu", read(p))
+            out, _, _ = self.drive(dork.action_export, [os.path.join(t, "x.pdf"), "", ""])
+            self.assertIn("Ismeretlen formátum", out)
+
+    def test_engine_switch(self):
+        out, _, _ = self.drive(lambda: (dork.action_engine(), print("NOW=" + dork.ENGINE)), ["3", ""])
+        self.assertIn("NOW=ddg", out)
+        out, _, _ = self.drive(dork.action_engine, ["9", ""])
+        self.assertIn("Érvénytelen", out)
+
+
+class TestExtensionCLI(unittest.TestCase):
+    def out(self, args, rc=0):
+        r = run(args)
+        self.assertEqual(r.returncode, rc, (args, r.stdout, r.stderr))
+        return r.stdout.decode("utf-8")
+
+    def test_target(self):
+        o = self.out(["--target", "https://www.acme.hu/"])
+        self.assertIn('site:pastebin.com "password" "username" "acme.hu"', o)
+        self.assertNotIn("example.com", o)
+        self.assertNotIn("▸", o)
+
+    def test_target_with_list_and_category(self):
+        self.assertIn("site:acme.hu", self.out(["--list", "--target", "acme.hu"]))
+        o = self.out(["--target", "acme.hu", "--category", "Infra"])
+        self.assertIn("site:acme.hu", o)
+        self.assertNotIn("Cloud", o)
+
+    def test_export_cli(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "out.json")
+            self.out(["--export", p, "--target", "acme.hu"])
+            self.assertEqual(len(json.loads(read(p))), 28)
+            self.out(["--export", os.path.join(t, "x.exe")], rc=1)
+        self.out(["--export"], rc=1)
+
+    def test_recon_username_find(self):
+        self.assertIn("crt.sh", self.out(["--recon", "acme.hu"]))
+        self.assertIn("https://github.com/john_doe", self.out(["--username", "john_doe"]))
+        self.assertIn("2 találat", self.out(["--find", "s3"]))
+        self.out(["--find", "zzzznincs"], rc=1)
+        self.out(["--recon", "nem domain"], rc=1)
+        self.out(["--username", "a/b"], rc=1)
+        for f in ("--recon", "--username", "--find"):
+            self.out([f], rc=1)
+
+    def test_engine(self):
+        self.assertIn("Kereső: DuckDuckGo", self.out(["--engine", "DDG", "--recon", "acme.hu"]))
+        self.assertIn("https://www.bing.com/search?q=", self.out(["--engine", "bing", "--recon", "acme.hu"]))
+        self.out(["--engine", "altavista", "--list"], rc=1)
+        self.out(["--list", "--engine"], rc=1)
+        self.out(["--target", "rossz", "--list"], rc=1)
+        r = run(["--engine", "bing"], "0\n")  # interactive with that engine
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("Kereső: Bing", r.stdout.decode("utf-8"))
 
 
 if __name__ == "__main__":

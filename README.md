@@ -26,6 +26,27 @@ python3 dork.py --help   # az összes kapcsoló
 | `--ti`, `--tracking`, `--practical`, `--metadata`, `--ai`, `--socmint`, `--weblayers`, `--forensics`, `--legal`, `--book` | Khera, Prasad & Kwanoran (2024) |
 | `--selftest` | ellenőrzi a Pythont, a platformot és a vágólapot |
 
+### Új funkciók (v2.1)
+
+| Kapcsoló | Menü | Mit csinál |
+|---|---|---|
+| `--target <domain>` | 25 | mind a 28 dorkot egy domainre szabja; a `--list`, `--category` és `--export` mellé is megadható |
+| `--recon <domain>` | 26 | 12 passzív recon-link (Wayback, crt.sh, Shodan, Censys, VirusTotal, WHOIS …) |
+| `--username <név>` | 27 | profil-linkek 14 platformon (GitHub, X, Instagram, TikTok, Reddit …); nem ellenőrzi, hogy a profil létezik-e |
+| `--find <szó>` | 28 | keresés a dorkok, leírások és operátorok között |
+| `--export <fájl>` | 29 | mentés `.txt`, `.md`, `.csv` vagy `.json` fájlba (a CSV/JSON a kész keresési linket is tartalmazza) |
+| `--engine <név>` | 30 | keresőmotor: `google` (alapértelmezett), `bing`, `ddg`, `yandex` |
+
+Példák:
+
+```bash
+python3 dork.py --target example.com
+python3 dork.py --export example.csv --target example.com
+python3 dork.py --recon example.com --engine ddg
+python3 dork.py --username john_doe
+python3 dork.py --find password
+```
+
 A kapcsolós mód nem törli a képernyőt és nem vár Enterre, így a kimenet fájlba vagy csővezetékbe irányítható
 (pl. `python3 dork.py --list > dorkok.txt`). A színeket a `NO_COLOR=1` környezeti változó kapcsolja ki.
 

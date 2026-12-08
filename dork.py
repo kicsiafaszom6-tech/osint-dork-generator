@@ -13,8 +13,8 @@ Sources:
     River Publishers.
   • OSINT Vault (Nicole Hurey) — dork methodology.
 """
-import sys, os, platform, shutil, subprocess, webbrowser, urllib.parse
-from typing import List
+import sys, os, re, csv, json, platform, shutil, subprocess, webbrowser, urllib.parse
+from typing import List, Optional, Tuple
 
 try:
     sys.stdout.reconfigure(encoding='utf-8')
@@ -452,14 +452,33 @@ def clipboard_available() -> bool:
 # ══════════════════════════════════════════════════════
 # GOOGLE
 # ══════════════════════════════════════════════════════
+SEARCH_ENGINES = {
+    "google": ("Google", "https://www.google.com/search?q="),
+    "bing": ("Bing", "https://www.bing.com/search?q="),
+    "ddg": ("DuckDuckGo", "https://duckduckgo.com/?q="),
+    "yandex": ("Yandex", "https://yandex.com/search/?text="),
+}
+ENGINE = "google"
+
+
+def engine_name() -> str:
+    return SEARCH_ENGINES[ENGINE][0]
+
+
+def search_url(query: str, engine: Optional[str] = None) -> str:
+    return SEARCH_ENGINES[engine or ENGINE][1] + urllib.parse.quote_plus(query.strip())
+
+
+def is_url(text: str) -> bool:
+    t = text.strip()
+    return t.lower().startswith(("http://", "https://")) and " " not in t
+
+
 def open_google(query: str) -> bool:
-    # Only a bare http(s) URL is opened directly; anything else (including a
-    # dork that merely contains "://", e.g. inurl:"http://...") is searched.
+    """Open a URL directly, or search anything else with the selected engine
+    (a dork that merely contains "://", e.g. inurl:"http://...", is searched)."""
     q = query.strip()
-    if q.lower().startswith(("http://", "https://")) and " " not in q:
-        url = q
-    else:
-        url = "https://www.google.com/search?q=" + urllib.parse.quote_plus(q)
+    url = q if is_url(q) else search_url(q)
     if shutil.which("termux-open-url"):
         try:
             if subprocess.run(["termux-open-url", url], stdout=subprocess.DEVNULL,
@@ -491,8 +510,8 @@ def header():
     if not CLI_MODE:
         clear_screen()
     hr('═', color=C.CYAN)
-    print(f"{C.BOLD}{C.CYAN}  THE OSINT VAULT {C.RESET}{C.GRAY}—{C.RESET} {C.BOLD}Google Dork Generator v2.0{C.RESET}")
-    print(f"  {C.GRAY}CLI · Helyi futtatás · Khera 2024 + Stodelov 2022{C.RESET}")
+    print(f"{C.BOLD}{C.CYAN}  THE OSINT VAULT {C.RESET}{C.GRAY}—{C.RESET} {C.BOLD}Google Dork Generator v2.1{C.RESET}")
+    print(f"  {C.GRAY}CLI · Helyi futtatás · Khera 2024 + Stodelov 2022 · Kereső: {engine_name()}{C.RESET}")
     hr('═', color=C.CYAN)
 
 
@@ -539,7 +558,7 @@ def handle_dork(dork: str, desc: str = ""):
     print()
     if copy_to_clipboard(dork): ok("Vágólapra másolva.")
     else: warn("Vágólap nem elérhető — másold kézzel.")
-    if prompt("Megnyitod a Google-ben? (i/n):").lower() in ("i", "igen", "y", "yes"):
+    if prompt(f"Megnyitod: {engine_name()}? (i/n):").lower() in ("i", "igen", "y", "yes"):
         if open_google(dork): ok("Böngésző megnyitva.")
         else: warn("Nem sikerült böngészőt nyitni.")
     pause("Enter a folytatáshoz...")
@@ -703,6 +722,12 @@ def action_help():
         ("--forensics", "Digital Forensics"),
         ("--legal", "Legal APAC"),
         ("--book", "Khera 2024 info"),
+        ("--target <domain>", "célzott dork-csomag (--list/--category/--export mellé is)"),
+        ("--recon <domain>", "passzív domain-recon linkek"),
+        ("--username <név>", "profil-linkek 14 platformon"),
+        ("--find <szó>", "keresés a dorkok és operátorok között"),
+        ("--export <fájl>", "mentés .txt/.md/.csv/.json fájlba"),
+        ("--engine <név>", "google / bing / ddg / yandex"),
         ("--version", "verzió"),
         ("-h, --help", "ez a súgó"),
     ]
@@ -936,6 +961,295 @@ def action_book():
 
 
 # ══════════════════════════════════════════════════════
+# EXTENSIONS — target pack, recon, username, find, export
+# ══════════════════════════════════════════════════════
+# Hosts that are third-party platforms: a dork scoped to them gets the target
+# as a keyword instead of having its site: replaced.
+THIRD_PARTY = ("facebook.com", "linkedin.com", "twitter.com", "x.com", "pastebin.com",
+               "github.com", "trello.com", "amazonaws.com", "googleapis.com",
+               "windows.net", "digitaloceanspaces.com")
+
+_DOMAIN_RE = re.compile(r"^(?=.{1,253}$)(?:(?!-)[a-z0-9-]{1,63}(?<!-)\.)+[a-z]{2,63}$")
+_USER_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
+_SITE_RE = re.compile(r"(?<![\w-])site:(\S+)")
+
+
+def normalize_domain(text: str) -> Optional[str]:
+    """'https://www.Example.com/x' -> 'example.com'; None if not a domain."""
+    d = clean_site(text or "").rstrip(".")
+    if ":" in d: d = d.split(":", 1)[0]
+    if d.startswith("www.") and d.count(".") >= 2: d = d[4:]  # site: covers subdomains
+    return d if _DOMAIN_RE.match(d) else None
+
+
+def company_of(domain: str) -> str:
+    labels = [l for l in domain.split(".") if l != "www"]
+    return labels[0] if labels else domain
+
+
+def personalize(dork: str, domain: str) -> str:
+    """Adapt a library dork to one target domain."""
+    q = dork.replace("example.com", domain)
+    named = "[Company Name]" in q
+    q = q.replace("[Company Name]", company_of(domain))
+    if domain in q or named:
+        return q
+    if any(h in q for h in THIRD_PARTY):
+        return f'{q} "{domain}"'
+    if _SITE_RE.search(q):
+        return _SITE_RE.sub(f"site:{domain}", q)
+    return f"site:{domain} {q}"
+
+
+def all_dorks(domain: Optional[str] = None) -> List[Tuple[str, str, str]]:
+    """[(category, dork, description)], optionally personalized."""
+    return [(n, personalize(d, domain) if domain else d, desc)
+            for n, _, items in CATEGORIES for d, desc in items]
+
+
+def find_dorks(term: str) -> List[Tuple[str, str, str]]:
+    t = term.strip().casefold()
+    if not t: return []
+    hits = [r for r in all_dorks() if any(t in x.casefold() for x in r)]
+    hits += [("Operator", ex, f"{op} — {desc}") for op, ex, desc in OPERATORS
+             if any(t in x.casefold() for x in (op, ex, desc))]
+    return hits
+
+
+def recon_links(domain: str) -> List[Tuple[str, str]]:
+    d = domain
+    q = urllib.parse.quote
+    return [
+        ("Wayback Machine", f"https://web.archive.org/web/*/{d}/*"),
+        ("archive.today", f"https://archive.ph/{d}"),
+        ("crt.sh (tanúsítványok, aldomainek)", f"https://crt.sh/?q={q('%.' + d)}"),
+        ("Shodan", f"https://www.shodan.io/search?query={q('hostname:' + d)}"),
+        ("Censys", f"https://search.censys.io/search?resource=hosts&q={q(d)}"),
+        ("VirusTotal", f"https://www.virustotal.com/gui/domain/{d}"),
+        ("SecurityTrails DNS", f"https://securitytrails.com/domain/{d}/dns"),
+        ("DomainTools WHOIS", f"https://whois.domaintools.com/{d}"),
+        ("urlscan.io", f"https://urlscan.io/search/#domain:{d}"),
+        ("BuiltWith (technológiák)", f"https://builtwith.com/{d}"),
+        (f"{engine_name()}: aldomainek", search_url(f"site:*.{d} -site:www.{d}")),
+        (f"{engine_name()}: dokumentumok", search_url(f"site:{d} filetype:pdf OR filetype:docx OR filetype:xlsx")),
+    ]
+
+
+USERNAME_SITES = [
+    ("GitHub", "https://github.com/{}"),
+    ("GitLab", "https://gitlab.com/{}"),
+    ("X / Twitter", "https://x.com/{}"),
+    ("Instagram", "https://www.instagram.com/{}/"),
+    ("TikTok", "https://www.tiktok.com/@{}"),
+    ("Facebook", "https://www.facebook.com/{}"),
+    ("Reddit", "https://www.reddit.com/user/{}"),
+    ("YouTube", "https://www.youtube.com/@{}"),
+    ("Telegram", "https://t.me/{}"),
+    ("Medium", "https://medium.com/@{}"),
+    ("Pinterest", "https://www.pinterest.com/{}/"),
+    ("Twitch", "https://www.twitch.tv/{}"),
+    ("Keybase", "https://keybase.io/{}"),
+    ("Hacker News", "https://news.ycombinator.com/user?id={}"),
+]
+
+
+def valid_username(u: str) -> bool:
+    return bool(_USER_RE.match((u or "").strip().lstrip("@")))
+
+
+def username_links(user: str) -> List[Tuple[str, str]]:
+    u = user.strip().lstrip("@")
+    links = [(n, t.format(urllib.parse.quote(u))) for n, t in USERNAME_SITES]
+    links.append((f"{engine_name()}: \"{u}\"", search_url(f'"{u}"')))
+    return links
+
+
+EXPORT_FORMATS = (".txt", ".md", ".csv", ".json")
+
+
+def export_dorks(path: str, domain: Optional[str] = None) -> int:
+    """Write the dork library (personalized if domain) to path; format by extension.
+    Returns the number of dorks written. Raises ValueError on unknown extension."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in EXPORT_FORMATS:
+        raise ValueError(f"Ismeretlen formátum: {ext or '(nincs)'} — {', '.join(EXPORT_FORMATS)}")
+    rows = all_dorks(domain)
+    title = f"OSINT Vault dorkok — {domain}" if domain else "OSINT Vault dorkok"
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        if ext == ".txt":
+            f.write(f"# {title}\n")
+            last = None
+            for cat, d, desc in rows:
+                if cat != last:
+                    f.write(f"\n# {cat}\n"); last = cat
+                f.write(f"{d}\n")
+        elif ext == ".md":
+            f.write(f"# {title}\n\n| Kategória | Dork | Leírás |\n|---|---|---|\n")
+            for cat, d, desc in rows:
+                f.write(f"| {cat} | `{d}` | {desc.replace('|', '/')} |\n")
+        elif ext == ".csv":
+            w = csv.writer(f)
+            w.writerow(["category", "dork", "description", "search_url"])
+            for cat, d, desc in rows:
+                w.writerow([cat, d, desc, search_url(d)])
+        else:
+            json.dump([{"category": c, "dork": d, "description": x, "search_url": search_url(d)}
+                       for c, d, x in rows], f, ensure_ascii=False, indent=2)
+            f.write("\n")
+    return len(rows)
+
+
+def print_links(links):
+    for i, (n, url) in enumerate(links, 1):
+        print(f"  {C.YELLOW}[{i:02d}]{C.RESET} {C.BOLD}{n}{C.RESET}")
+        print(f"       {C.CYAN}{url}{C.RESET}")
+
+
+def pick_links(links):
+    """Interactive: open one link by number, or all with 'a'."""
+    while True:
+        ch = prompt(f"Megnyitás (1-{len(links)}, a = mind, 0 = vissza):").lower()
+        if ch in ("0", ""): return
+        if ch == "a":
+            opened = sum(1 for _, u in links if open_google(u))
+            ok(f"{opened}/{len(links)} megnyitva.")
+            continue
+        try:
+            i = int(ch) - 1
+        except ValueError:
+            warn("Érvénytelen."); continue
+        if 0 <= i < len(links):
+            url = links[i][1]
+            if copy_to_clipboard(url): ok("URL vágólapra.")
+            if open_google(url): ok("Megnyitva.")
+            else: warn("Nem sikerült böngészőt nyitni.")
+        else:
+            warn("Érvénytelen.")
+
+
+def ask_domain() -> Optional[str]:
+    while True:
+        v = prompt("Cél domain (pl. example.com, 0 = vissza):")
+        if v in ("0", ""): return None
+        d = normalize_domain(v)
+        if d: return d
+        warn("Érvénytelen domain.")
+
+
+def print_dork_rows(rows):
+    last = None
+    for i, (cat, d, desc) in enumerate(rows, 1):
+        if cat != last:
+            print(f"\n  {C.BOLD}{cat}{C.RESET}"); last = cat
+        print(f"  {C.YELLOW}[{i:02d}]{C.RESET} {C.CYAN}{d}{C.RESET}")
+        print(f"       {C.GRAY}{desc}{C.RESET}")
+
+
+def pick_dork(rows):
+    while True:
+        ch = prompt(f"Dork (1-{len(rows)}, 0 = vissza):")
+        if ch in ("0", ""): return
+        try:
+            i = int(ch) - 1
+        except ValueError:
+            warn("Érvénytelen."); continue
+        if 0 <= i < len(rows): handle_dork(rows[i][1], rows[i][2])
+        else: warn("Érvénytelen.")
+
+
+def action_target(domain: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  CÉLZOTT DORK-CSOMAG{C.RESET} {C.GRAY}— a 28 dork egy domainre szabva{C.RESET}\n")
+    domain = domain or ask_domain()
+    if not domain: return
+    rows = all_dorks(domain)
+    print(f"  {C.GRAY}Cél:{C.RESET} {C.BOLD}{domain}{C.RESET}")
+    print_dork_rows(rows)
+    print()
+    if not CLI_MODE: pick_dork(rows)
+
+
+def action_recon(domain: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  DOMAIN RECON LINKEK{C.RESET} {C.GRAY}— passzív források, a célt nem éri forgalom{C.RESET}\n")
+    domain = domain or ask_domain()
+    if not domain: return
+    print(f"  {C.GRAY}Cél:{C.RESET} {C.BOLD}{domain}{C.RESET}\n")
+    links = recon_links(domain)
+    print_links(links)
+    print()
+    if not CLI_MODE: pick_links(links)
+
+
+def action_username(user: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  FELHASZNÁLÓNÉV-KERESÉS{C.RESET} {C.GRAY}— profil-linkek, nem ellenőrzi, létezik-e{C.RESET}\n")
+    while not user:
+        v = prompt("Felhasználónév (0 = vissza):")
+        if v in ("0", ""): return
+        if valid_username(v): user = v
+        else: warn("Csak betű, szám, pont, kötőjel és aláhúzás (max. 40).")
+    links = username_links(user)
+    print_links(links)
+    print(f"\n  {C.GRAY}Automatikus ellenőrzéshez: Sherlock / Maigret.{C.RESET}\n")
+    if not CLI_MODE: pick_links(links)
+
+
+def action_find(term: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  KERESÉS A DORKOK KÖZÖTT{C.RESET}\n")
+    if term is None:
+        term = prompt("Keresett szó (pl. password, pdf, S3):")
+        if term in ("0", ""): return
+    rows = find_dorks(term)
+    if not rows:
+        warn(f"Nincs találat: {term}"); pause(); return
+    print(f"  {C.GRAY}{len(rows)} találat erre: {C.RESET}{C.BOLD}{term}{C.RESET}")
+    print_dork_rows(rows)
+    print()
+    if not CLI_MODE: pick_dork(rows)
+
+
+def action_export():
+    header()
+    print(f"{C.BOLD}  EXPORTÁLÁS{C.RESET} {C.GRAY}— {' / '.join(EXPORT_FORMATS)}{C.RESET}\n")
+    path = prompt("Fájlnév (pl. dorkok.csv, 0 = vissza):")
+    if path in ("0", ""): return
+    domain = None
+    v = prompt("Célzott csomag? Domain vagy Enter = általános:")
+    if v and v != "0":
+        domain = normalize_domain(v)
+        if not domain:
+            warn("Érvénytelen domain."); pause(); return
+    try:
+        n = export_dorks(path, domain)
+        ok(f"{n} dork kiírva: {os.path.abspath(path)}")
+    except (ValueError, OSError) as e:
+        err(str(e))
+    pause()
+
+
+def action_engine():
+    global ENGINE
+    header()
+    print(f"{C.BOLD}  KERESŐMOTOR{C.RESET} {C.GRAY}— jelenleg: {engine_name()}{C.RESET}\n")
+    keys = list(SEARCH_ENGINES)
+    for i, k in enumerate(keys, 1):
+        mark = " ◂" if k == ENGINE else ""
+        print(f"  {C.YELLOW}[{i}]{C.RESET} {SEARCH_ENGINES[k][0]}{C.GREEN}{mark}{C.RESET}")
+    print(f"\n  {C.GRAY}A dork-operátorokat a Google támogatja a legjobban.{C.RESET}\n")
+    ch = prompt(f"Válassz (1-{len(keys)}, 0 = vissza):")
+    try:
+        i = int(ch) - 1
+    except ValueError:
+        invalid(); return
+    if 0 <= i < len(keys):
+        ENGINE = keys[i]; ok(f"Keresőmotor: {engine_name()}"); pause()
+    elif ch != "0":
+        invalid()
+
+
+# ══════════════════════════════════════════════════════
 # CLI
 # ══════════════════════════════════════════════════════
 def find_category(name: str):
@@ -963,25 +1277,78 @@ ACTIONS = {
 }
 
 
+def _take_option(args: List[str], name: str):
+    """Remove '--name value' from args. Returns (value, error)."""
+    if name not in args: return None, None
+    i = args.index(name)
+    if i + 1 >= len(args) or args[i + 1].startswith("--"):
+        return None, f"A(z) {name} kapcsolóhoz érték kell. Használd: --help"
+    v = args[i + 1]
+    del args[i:i + 2]
+    return v, None
+
+
 def cli_main():
-    global CLI_MODE
+    global CLI_MODE, ENGINE
     args = sys.argv[1:]
     if not args: return None
+    engine, e1 = _take_option(args, "--engine")
+    target, e2 = _take_option(args, "--target")
+    if e1 or e2:
+        err(e1 or e2); return 1
+    if engine is not None:
+        if engine.lower() not in SEARCH_ENGINES:
+            err(f"Ismeretlen keresőmotor: {engine} ({'/'.join(SEARCH_ENGINES)})"); return 1
+        ENGINE = engine.lower()
+    if target is not None:
+        domain = normalize_domain(target)
+        if not domain: err(f"Érvénytelen domain: {target}"); return 1
+    else:
+        domain = None
+    if not args:
+        if domain is None: return None   # only --engine: interactive with that engine
+        args = ["--target-pack"]
     CLI_MODE = args[0] != "--build"
     cmd = args[0]
+    if cmd == "--target-pack":
+        action_target(domain); return 0
+    if cmd == "--export":
+        if len(args) < 2: err("A(z) --export kapcsolóhoz fájlnév kell."); return 1
+        try:
+            n = export_dorks(args[1], domain)
+        except (ValueError, OSError) as e:
+            err(str(e)); return 1
+        ok(f"{n} dork kiírva: {args[1]}"); return 0
+    if cmd in ("--recon", "--username", "--find"):
+        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell. Használd: --help"); return 1
+        val = " ".join(args[1:])
+        if cmd == "--recon":
+            d = normalize_domain(val)
+            if not d: err(f"Érvénytelen domain: {val}"); return 1
+            action_recon(d); return 0
+        if cmd == "--username":
+            if not valid_username(val): err(f"Érvénytelen felhasználónév: {val}"); return 1
+            action_username(val); return 0
+        if not find_dorks(val):
+            warn(f"Nincs találat: {val}"); return 1
+        action_find(val); return 0
     if cmd in ("-h", "--help"): action_help(); return 0
     if cmd == "--version":
-        print("The OSINT Vault — Google Dork Generator v2.0 (CLI)"); return 0
+        print("The OSINT Vault — Google Dork Generator v2.1 (CLI)"); return 0
     if cmd == "--list":
         for n, hu, items in CATEGORIES:
             print(f"\n{C.BOLD}{n}{C.RESET} {C.GRAY}({hu}){C.RESET}")
-            for d, desc in items: print(f"  {C.CYAN}{d}{C.RESET}\n    {C.GRAY}{desc}{C.RESET}")
+            for d, desc in items:
+                if domain: d = personalize(d, domain)
+                print(f"  {C.CYAN}{d}{C.RESET}\n    {C.GRAY}{desc}{C.RESET}")
         return 0
     if cmd == "--category" and len(args) > 1:
         cat = find_category(args[1])
         if not cat: err(f"Nincs ilyen: {args[1]}"); return 1
         print(f"\n{C.BOLD}{cat[0]}{C.RESET} {C.GRAY}({cat[1]}){C.RESET}")
-        for d, desc in cat[2]: print(f"  {C.CYAN}{d}{C.RESET}\n    {C.GRAY}{desc}{C.RESET}")
+        for d, desc in cat[2]:
+            if domain: d = personalize(d, domain)
+            print(f"  {C.CYAN}{d}{C.RESET}\n    {C.GRAY}{desc}{C.RESET}")
         return 0
     if cmd in ("--copy", "--open", "--search") and len(args) > 1:
         dork = " ".join(args[1:])
@@ -1031,6 +1398,13 @@ MENU = [
     ("22", C.GREEN, "Digital Forensics", action_forensics),
     ("23", C.GREEN, "Legal (APAC)", action_legal),
     ("24", C.GREEN, "Book info (Khera)", action_book),
+    None,
+    ("25", C.BLUE, "Célzott dork-csomag (domain)", action_target),
+    ("26", C.BLUE, "Domain recon linkek", action_recon),
+    ("27", C.BLUE, "Felhasználónév-keresés", action_username),
+    ("28", C.BLUE, "Keresés a dorkok között", action_find),
+    ("29", C.BLUE, "Exportálás (txt/md/csv/json)", action_export),
+    ("30", C.BLUE, "Keresőmotor váltása", action_engine),
 ]
 
 
