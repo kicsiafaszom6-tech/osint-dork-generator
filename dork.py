@@ -405,7 +405,8 @@ def copy_to_clipboard(text: str) -> bool:
                 return True
             except Exception:
                 pass
-            p = subprocess.run("clip", input=text.encode("utf-8"), shell=True)
+            # clip.exe expects UTF-16 (with BOM) — UTF-8 would garble accented chars
+            p = subprocess.run("clip", input=text.encode("utf-16"), shell=True)
             if p.returncode == 0: return True
         elif s == "Darwin":
             if subprocess.run("pbcopy", input=text.encode("utf-8")).returncode == 0:
@@ -450,12 +451,17 @@ def clipboard_available() -> bool:
 # GOOGLE
 # ══════════════════════════════════════════════════════
 def open_google(query: str) -> bool:
-    if "://" not in query:
-        query = "https://www.google.com/search?q=" + urllib.parse.quote_plus(query)
-    url = query
+    # Only a bare http(s) URL is opened directly; anything else (including a
+    # dork that merely contains "://", e.g. inurl:"http://...") is searched.
+    q = query.strip()
+    if q.lower().startswith(("http://", "https://")) and " " not in q:
+        url = q
+    else:
+        url = "https://www.google.com/search?q=" + urllib.parse.quote_plus(q)
     if shutil.which("termux-open-url"):
         try:
-            subprocess.run(["termux-open-url", url]); return True
+            if subprocess.run(["termux-open-url", url]).returncode == 0:
+                return True
         except Exception:
             pass
     try:
@@ -932,6 +938,9 @@ def cli_main():
         return 0
     if cmd in ACTIONS:
         ACTIONS[cmd](); return 0
+    if cmd in ("--category", "--copy", "--open", "--search"):
+        err(f"A(z) {cmd} kapcsolóhoz érték kell. Használd: --help")
+        return 1
     err(f"Ismeretlen parancs: {cmd}. Használd: --help")
     return 1
 
