@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-The OSINT Vault — Google Dork Generator (CLI/TUI) v2.0
+The OSINT Vault — Google Dork Generator (CLI/TUI) v2.1
 Cross-platform: Termux (Android), Windows, Linux, macOS
 No external dependencies — only Python 3.7+ stdlib.
 
@@ -13,7 +13,7 @@ Sources:
     River Publishers.
   • OSINT Vault (Nicole Hurey) — dork methodology.
 """
-import sys, os, re, csv, json, platform, shutil, subprocess, webbrowser, urllib.parse
+import sys, os, io, re, csv, json, platform, shutil, subprocess, webbrowser, urllib.parse
 from typing import List, Optional, Tuple
 
 try:
@@ -23,6 +23,9 @@ except Exception:
     pass
 if os.name == 'nt':
     os.system('')
+
+
+VERSION = "2.1"
 
 
 # ── Colors ─────────────────────────────────────────────
@@ -461,8 +464,8 @@ SEARCH_ENGINES = {
 ENGINE = "google"
 
 
-def engine_name() -> str:
-    return SEARCH_ENGINES[ENGINE][0]
+def engine_name(engine: Optional[str] = None) -> str:
+    return SEARCH_ENGINES[engine or ENGINE][0]
 
 
 def search_url(query: str, engine: Optional[str] = None) -> str:
@@ -510,7 +513,7 @@ def header():
     if not CLI_MODE:
         clear_screen()
     hr('═', color=C.CYAN)
-    print(f"{C.BOLD}{C.CYAN}  THE OSINT VAULT {C.RESET}{C.GRAY}—{C.RESET} {C.BOLD}Google Dork Generator v2.1{C.RESET}")
+    print(f"{C.BOLD}{C.CYAN}  THE OSINT VAULT {C.RESET}{C.GRAY}—{C.RESET} {C.BOLD}Google Dork Generator v{VERSION}{C.RESET}")
     print(f"  {C.GRAY}CLI · Helyi futtatás · Khera 2024 + Stodelov 2022 · Kereső: {engine_name()}{C.RESET}")
     hr('═', color=C.CYAN)
 
@@ -610,39 +613,54 @@ def clean_site(v: str) -> str:
     return v.split("/", 1)[0].lower()
 
 
+def _quote_if_space(v: str) -> str:
+    if " " in v and not (v.startswith('"') and v.endswith('"')):
+        return f'"{v}"'
+    return v
+
+
+def build_query(site: str = "", filetype: str = "", intitle: str = "", inurl: str = "",
+                phrase: str = "", or_: str = "", exclude: str = "", extra: str = "") -> str:
+    """Assemble a dork from builder fields (empty / "0" fields are skipped)."""
+    f = {k: ("" if (v or "").strip() == "0" else (v or "").strip()) for k, v in dict(
+        site=site, filetype=filetype, intitle=intitle, inurl=inurl, phrase=phrase,
+        or_=or_, exclude=exclude, extra=extra).items()}
+    parts: List[str] = []
+    if clean_site(f["site"]): parts.append("site:" + clean_site(f["site"]))
+    ft = f["filetype"].lstrip(".").lower()
+    if ft: parts.append("filetype:" + ft)
+    if f["intitle"]: parts.append("intitle:" + _quote_if_space(f["intitle"]))
+    if f["inurl"]: parts.append("inurl:" + _quote_if_space(f["inurl"]))
+    ph = f["phrase"].strip('"')
+    if ph: parts.append(f'"{ph}"')
+    if f["or_"]: parts.append(("OR " if parts else "") + f["or_"])
+    for w in f["exclude"].split(","):
+        w = w.strip()
+        if w: parts.append(w if w.startswith("-") else f"-{w}")
+    if f["extra"]: parts.append(f["extra"])
+    return " ".join(parts)
+
+
 def action_builder():
     header()
     print(f"{C.BOLD}  CUSTOM DORK BUILDER{C.RESET}")
     print(f"  {C.GRAY}Enter (vagy 0) = mező kihagyása.{C.RESET}\n")
-    parts: List[str] = []
-
-    def ask(label, prefix="", placeholder="", quote=False, clean=None):
-        v = prompt(f"{label}" + (f" ({placeholder})" if placeholder else "") + ":").strip()
-        if _INPUT_CLOSED or v == "0": v = ""
-        if clean: v = clean(v)
-        if not v: return
-        if quote and " " in v and not (v.startswith('"') and v.endswith('"')):
-            v = f'"{v}"'
-        parts.append(f"{prefix}{v}" if prefix else v)
-
-    ask("site: domain/aldomain", "site:", "example.com", clean=clean_site)
-    ask("filetype: (pdf/xlsx/docx/sql/env/log/txt/pptx/csv)", "filetype:", "pdf",
-        clean=lambda v: v.lstrip(".").lower())
-    ask("intitle: címben keresett szó", "intitle:", "index of", quote=True)
-    ask("inurl: URL-ben keresett szó", "inurl:", "admin", quote=True)
-    ask('"pontos kifejezés" (idézőjel nélkül)', clean=lambda v: f'"{v.strip(chr(34))}"' if v.strip('"') else "")
-    ask("OR alternatíva", "OR " if parts else "")
-    exc = prompt("kizárandó szavak (-szó, vesszővel):").strip()
-    if exc and exc != "0" and not _INPUT_CLOSED:
-        for w in exc.split(","):
-            w = w.strip()
-            if w: parts.append(w if w.startswith("-") else f"-{w}")
-    ask("extra szabad szöveg")
-    if _INPUT_CLOSED and not parts:
+    fields = {}
+    for key, label in (("site", "site: domain/aldomain (example.com)"),
+                       ("filetype", "filetype: (pdf/xlsx/docx/sql/env/log/txt/pptx/csv)"),
+                       ("intitle", "intitle: címben keresett szó (index of)"),
+                       ("inurl", "inurl: URL-ben keresett szó (admin)"),
+                       ("phrase", '"pontos kifejezés" (idézőjel nélkül)'),
+                       ("or_", "OR alternatíva"),
+                       ("exclude", "kizárandó szavak (-szó, vesszővel)"),
+                       ("extra", "extra szabad szöveg")):
+        v = prompt(label + ":")
+        fields[key] = "" if _INPUT_CLOSED else v
+    q = build_query(**fields)
+    if _INPUT_CLOSED and not q:
         return
-    if not parts:
+    if not q:
         warn("Üres lekérdezés."); pause("Enter..."); return
-    q = " ".join(parts)
     print()
     hr()
     print(f"{C.BOLD}Eredmény:{C.RESET}\n  {C.CYAN}{q}{C.RESET}")
@@ -728,6 +746,7 @@ def action_help():
         ("--find <szó>", "keresés a dorkok és operátorok között"),
         ("--export <fájl>", "mentés .txt/.md/.csv/.json fájlba"),
         ("--engine <név>", "google / bing / ddg / yandex"),
+        ("--serve", "webes felület (--host, --port; jelszó: OSINT_VAULT_PASSWORD)"),
         ("--version", "verzió"),
         ("-h, --help", "ez a súgó"),
     ]
@@ -1016,8 +1035,9 @@ def find_dorks(term: str) -> List[Tuple[str, str, str]]:
     return hits
 
 
-def recon_links(domain: str) -> List[Tuple[str, str]]:
+def recon_links(domain: str, engine: Optional[str] = None) -> List[Tuple[str, str]]:
     d = domain
+    en = engine_name(engine)
     q = urllib.parse.quote
     return [
         ("Wayback Machine", f"https://web.archive.org/web/*/{d}/*"),
@@ -1030,8 +1050,8 @@ def recon_links(domain: str) -> List[Tuple[str, str]]:
         ("DomainTools WHOIS", f"https://whois.domaintools.com/{d}"),
         ("urlscan.io", f"https://urlscan.io/search/#domain:{d}"),
         ("BuiltWith (technológiák)", f"https://builtwith.com/{d}"),
-        (f"{engine_name()}: aldomainek", search_url(f"site:*.{d} -site:www.{d}")),
-        (f"{engine_name()}: dokumentumok", search_url(f"site:{d} filetype:pdf OR filetype:docx OR filetype:xlsx")),
+        (f"{en}: aldomainek", search_url(f"site:*.{d} -site:www.{d}", engine)),
+        (f"{en}: dokumentumok", search_url(f"site:{d} filetype:pdf OR filetype:docx OR filetype:xlsx", engine)),
     ]
 
 
@@ -1057,10 +1077,10 @@ def valid_username(u: str) -> bool:
     return bool(_USER_RE.match((u or "").strip().lstrip("@")))
 
 
-def username_links(user: str) -> List[Tuple[str, str]]:
+def username_links(user: str, engine: Optional[str] = None) -> List[Tuple[str, str]]:
     u = user.strip().lstrip("@")
     links = [(n, t.format(urllib.parse.quote(u))) for n, t in USERNAME_SITES]
-    links.append((f"{engine_name()}: \"{u}\"", search_url(f'"{u}"')))
+    links.append((f"{engine_name(engine)}: \"{u}\"", search_url(f'"{u}"', engine)))
     return links
 
 
@@ -1073,30 +1093,41 @@ def export_dorks(path: str, domain: Optional[str] = None) -> int:
     ext = os.path.splitext(path)[1].lower()
     if ext not in EXPORT_FORMATS:
         raise ValueError(f"Ismeretlen formátum: {ext or '(nincs)'} — {', '.join(EXPORT_FORMATS)}")
+    text = render_export(ext, domain)
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+    return len(all_dorks())
+
+
+def render_export(ext: str, domain: Optional[str] = None, engine: Optional[str] = None) -> str:
+    """Return the dork library as .txt/.md/.csv/.json text."""
+    ext = ext.lower() if ext.startswith(".") else "." + ext.lower()
+    if ext not in EXPORT_FORMATS:
+        raise ValueError(f"Ismeretlen formátum: {ext} — {', '.join(EXPORT_FORMATS)}")
     rows = all_dorks(domain)
     title = f"OSINT Vault dorkok — {domain}" if domain else "OSINT Vault dorkok"
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        if ext == ".txt":
-            f.write(f"# {title}\n")
-            last = None
-            for cat, d, desc in rows:
-                if cat != last:
-                    f.write(f"\n# {cat}\n"); last = cat
-                f.write(f"{d}\n")
-        elif ext == ".md":
-            f.write(f"# {title}\n\n| Kategória | Dork | Leírás |\n|---|---|---|\n")
-            for cat, d, desc in rows:
-                f.write(f"| {cat} | `{d}` | {desc.replace('|', '/')} |\n")
-        elif ext == ".csv":
-            w = csv.writer(f)
-            w.writerow(["category", "dork", "description", "search_url"])
-            for cat, d, desc in rows:
-                w.writerow([cat, d, desc, search_url(d)])
-        else:
-            json.dump([{"category": c, "dork": d, "description": x, "search_url": search_url(d)}
-                       for c, d, x in rows], f, ensure_ascii=False, indent=2)
-            f.write("\n")
-    return len(rows)
+    f = io.StringIO(newline="")
+    if ext == ".txt":
+        f.write(f"# {title}\n")
+        last = None
+        for cat, d, desc in rows:
+            if cat != last:
+                f.write(f"\n# {cat}\n"); last = cat
+            f.write(f"{d}\n")
+    elif ext == ".md":
+        f.write(f"# {title}\n\n| Kategória | Dork | Leírás |\n|---|---|---|\n")
+        for cat, d, desc in rows:
+            f.write(f"| {cat} | `{d}` | {desc.replace('|', '/')} |\n")
+    elif ext == ".csv":
+        w = csv.writer(f)
+        w.writerow(["category", "dork", "description", "search_url"])
+        for cat, d, desc in rows:
+            w.writerow([cat, d, desc, search_url(d, engine)])
+    else:
+        json.dump([{"category": c, "dork": d, "description": x, "search_url": search_url(d, engine)}
+                   for c, d, x in rows], f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    return f.getvalue()
 
 
 def print_links(links):
@@ -1250,6 +1281,424 @@ def action_engine():
 
 
 # ══════════════════════════════════════════════════════
+# WEB — built-in web interface (python dork.py --serve)
+# ══════════════════════════════════════════════════════
+WEB_PAGE = r"""<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The OSINT Vault — Dork Generator</title>
+<style>
+:root{--bg:#0f1419;--panel:#171e26;--line:#26313d;--text:#e6edf3;--mute:#8b98a5;--acc:#4fc3f7;--ok:#66bb6a;--warn:#ffb74d}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text)}
+header{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+h1{font-size:18px;margin:0}h1 span{color:var(--mute);font-weight:400}
+main{max-width:980px;margin:0 auto;padding:12px 16px 40px}
+nav{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 14px}
+nav button,.btn{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer;text-decoration:none;display:inline-block}
+nav button[aria-selected=true]{border-color:var(--acc);color:var(--acc)}
+.btn.small{padding:4px 10px;font-size:13px}
+input,select{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;width:100%}
+label{display:block;color:var(--mute);font-size:13px;margin:8px 0 3px}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:8px 0}
+.cat{color:var(--acc);font-weight:600;margin:16px 0 4px}
+code{font-family:ui-monospace,Consolas,monospace;color:var(--acc);overflow-wrap:anywhere}
+.desc{color:var(--mute);font-size:13px}
+.acts{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+.msg{color:var(--warn);min-height:1.5em}
+.okmsg{color:var(--ok)}
+[hidden]{display:none!important}
+footer{color:var(--mute);font-size:12px;text-align:center;margin-top:30px}
+</style>
+</head>
+<body>
+<header>
+  <h1>THE OSINT VAULT <span>— Dork Generator</span></h1>
+  <div style="min-width:160px"><select id="engine" aria-label="Keresőmotor"></select></div>
+</header>
+<main>
+<nav role="tablist">
+  <button data-tab="dorks" aria-selected="true">Dorkok</button>
+  <button data-tab="build">Builder</button>
+  <button data-tab="recon">Domain recon</button>
+  <button data-tab="user">Felhasználónév</button>
+  <button data-tab="ops">Operátorok</button>
+  <button data-tab="export">Export</button>
+</nav>
+
+<section id="tab-dorks">
+  <div class="row">
+    <div><label for="target">Cél domain (opcionális)</label><input id="target" placeholder="example.com" autocomplete="off"></div>
+    <div><label for="q">Keresés a dorkok között</label><input id="q" placeholder="password, pdf, S3…" autocomplete="off"></div>
+  </div>
+  <p class="msg" id="dorks-msg"></p>
+  <div id="dorks-list"></div>
+</section>
+
+<section id="tab-build" hidden>
+  <form id="build-form" class="row" autocomplete="off">
+    <div><label>site:</label><input name="site" placeholder="example.com"></div>
+    <div><label>filetype:</label><input name="filetype" placeholder="pdf"></div>
+    <div><label>intitle:</label><input name="intitle" placeholder="index of"></div>
+    <div><label>inurl:</label><input name="inurl" placeholder="admin"></div>
+    <div><label>"pontos kifejezés"</label><input name="phrase"></div>
+    <div><label>OR alternatíva</label><input name="or_"></div>
+    <div><label>kizárandó szavak (vesszővel)</label><input name="exclude"></div>
+    <div><label>extra szöveg</label><input name="extra"></div>
+  </form>
+  <div class="card"><div class="desc">Eredmény</div><code id="build-out">—</code>
+    <div class="acts" id="build-acts" hidden></div></div>
+</section>
+
+<section id="tab-recon" hidden>
+  <label for="recon-domain">Domain</label><input id="recon-domain" placeholder="example.com" autocomplete="off">
+  <p class="msg" id="recon-msg"></p><div id="recon-list"></div>
+</section>
+
+<section id="tab-user" hidden>
+  <label for="uname">Felhasználónév</label><input id="uname" placeholder="john_doe" autocomplete="off">
+  <p class="desc">Csak linkeket készít, nem ellenőrzi, hogy a profil létezik-e.</p>
+  <p class="msg" id="user-msg"></p><div id="user-list"></div>
+</section>
+
+<section id="tab-ops" hidden><div id="ops-list"></div></section>
+
+<section id="tab-export" hidden>
+  <p class="desc">A dork-könyvtár letöltése. A „Dorkok” fülön megadott cél domain és a kiválasztott keresőmotor is érvényes.</p>
+  <div class="acts" id="export-acts"></div>
+</section>
+<footer>Csak oktatási célra, vagy olyan rendszerekhez, amelyek vizsgálatára jogosult vagy.</footer>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const enc = encodeURIComponent;
+const timers = {};
+const debounce = (key, fn) => { clearTimeout(timers[key]); timers[key] = setTimeout(fn, 250); };
+const engine = () => $("engine").value || "google";
+const seq = {};  // drop responses that arrive after a newer request
+const ticket = (key) => (seq[key] = (seq[key] || 0) + 1);
+const stale = (key, t) => seq[key] !== t;
+
+async function api(path) {
+  const r = await fetch(path, {headers: {"Accept": "application/json"}});
+  const data = await r.json().catch(() => ({error: "Hibás válasz a szervertől."}));
+  if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+  return data;
+}
+
+function copyBtn(text) {
+  const b = el("button", "btn small", "Másolás");
+  b.type = "button";
+  b.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(text); }
+    catch (_) { const t = el("textarea"); t.value = text; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); }
+    b.textContent = "Másolva ✓"; setTimeout(() => (b.textContent = "Másolás"), 1500);
+  });
+  return b;
+}
+function openLink(url, label) {
+  const a = el("a", "btn small", label || "Megnyitás");
+  a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer";
+  return a;
+}
+function dorkCard(d) {
+  const c = el("div", "card");
+  c.appendChild(el("code", "", d.dork));
+  if (d.description) c.appendChild(el("div", "desc", d.description));
+  const acts = el("div", "acts");
+  acts.append(openLink(d.search_url, "Keresés"), copyBtn(d.dork));
+  c.appendChild(acts);
+  return c;
+}
+function linkCard(l) {
+  const c = el("div", "card");
+  c.appendChild(el("div", "", l.name));
+  c.appendChild(el("code", "", l.url));
+  const acts = el("div", "acts"); acts.append(openLink(l.url), copyBtn(l.url)); c.appendChild(acts);
+  return c;
+}
+
+async function loadDorks() {
+  const list = $("dorks-list"), msg = $("dorks-msg"), t = ticket("dorks");
+  try {
+    const d = await api(`/api/dorks?target=${enc($("target").value.trim())}&q=${enc($("q").value.trim())}&engine=${enc(engine())}`);
+    if (stale("dorks", t)) return;
+    list.replaceChildren(); msg.textContent = "";
+    msg.className = "msg okmsg";
+    msg.textContent = `${d.rows.length} dork` + (d.target ? ` — cél: ${d.target}` : "");
+    let last = null;
+    for (const r of d.rows) {
+      if (r.category !== last) { list.appendChild(el("div", "cat", r.category)); last = r.category; }
+      list.appendChild(dorkCard(r));
+    }
+  } catch (e) { if (stale("dorks", t)) return; msg.className = "msg"; msg.textContent = e.message; list.replaceChildren(); }
+}
+async function loadBuild() {
+  const params = new URLSearchParams(new FormData($("build-form")));
+  params.set("engine", engine());
+  const t = ticket("build");
+  const d = await api("/api/build?" + params.toString()).catch(() => null);
+  if (stale("build", t)) return;
+  const acts = $("build-acts");
+  if (!d || !d.query) { $("build-out").textContent = "—"; acts.hidden = true; return; }
+  $("build-out").textContent = d.query;
+  acts.replaceChildren(openLink(d.search_url, "Keresés"), copyBtn(d.query)); acts.hidden = false;
+}
+async function loadLinks(kind) {
+  const isRecon = kind === "recon";
+  const v = (isRecon ? $("recon-domain") : $("uname")).value.trim();
+  const list = $(isRecon ? "recon-list" : "user-list"), msg = $(isRecon ? "recon-msg" : "user-msg");
+  const t = ticket(kind);
+  list.replaceChildren(); msg.textContent = "";
+  if (!v) return;
+  try {
+    const d = await api(isRecon ? `/api/recon?domain=${enc(v)}&engine=${enc(engine())}`
+                                : `/api/username?u=${enc(v)}&engine=${enc(engine())}`);
+    if (stale(kind, t)) return;
+    list.replaceChildren();
+    d.links.forEach((l) => list.appendChild(linkCard(l)));
+  } catch (e) { if (!stale(kind, t)) msg.textContent = e.message; }
+}
+function renderExport() {
+  const box = $("export-acts"); box.replaceChildren();
+  for (const ext of ["txt", "md", "csv", "json"]) {
+    const a = el("a", "btn", "." + ext);
+    a.href = `/export.${ext}?target=${enc($("target").value.trim())}&engine=${enc(engine())}`;
+    a.setAttribute("download", "");
+    box.appendChild(a);
+  }
+}
+async function init() {
+  const meta = await api("/api/meta");
+  for (const [key, name] of Object.entries(meta.engines)) {
+    const o = el("option", "", name); o.value = key; $("engine").appendChild(o);
+  }
+  const ops = $("ops-list");
+  for (const o of meta.operators) {
+    const c = el("div", "card");
+    c.append(el("div", "", o.operator), el("code", "", o.example), el("div", "desc", o.description));
+    ops.appendChild(c);
+  }
+  document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => {
+    document.querySelectorAll("nav button").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
+    document.querySelectorAll("main > section").forEach((s) => (s.hidden = s.id !== "tab-" + b.dataset.tab));
+    if (b.dataset.tab === "export") renderExport();
+  }));
+  $("target").addEventListener("input", () => debounce("dorks", loadDorks));
+  $("q").addEventListener("input", () => debounce("dorks", loadDorks));
+  $("build-form").addEventListener("input", () => debounce("build", loadBuild));
+  $("recon-domain").addEventListener("input", () => debounce("recon", () => loadLinks("recon")));
+  $("uname").addEventListener("input", () => debounce("user", () => loadLinks("user")));
+  $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); renderExport(); });
+  loadDorks();
+}
+init().catch((e) => { $("dorks-msg").textContent = "Hiba: " + e.message; });
+</script>
+</body>
+</html>
+"""
+
+_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": ("default-src 'none'; script-src 'unsafe-inline'; "
+                                "style-src 'unsafe-inline'; connect-src 'self'; img-src data:; "
+                                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+}
+_EXPORT_TYPES = {".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv",
+                 ".json": "application/json"}
+
+
+def _engine_param(qs) -> str:
+    e = (qs.get("engine", [""])[0] or ENGINE).lower()
+    return e if e in SEARCH_ENGINES else ENGINE
+
+
+def web_route(path: str):
+    """Pure request router: path (with query) -> (status, content_type, body_bytes, extra_headers).
+    Kept free of sockets so it can be unit-tested directly."""
+    u = urllib.parse.urlsplit(path)
+    qs = urllib.parse.parse_qs(u.query, keep_blank_values=True)
+    arg = lambda k: (qs.get(k, [""])[0] or "").strip()[:300]
+    short = lambda v: v if len(v) <= 60 else v[:57] + "..."
+
+    def js(obj, status=200):
+        return status, "application/json; charset=utf-8", \
+            json.dumps(obj, ensure_ascii=False).encode("utf-8"), {}
+
+    def bad(msg, status=400):
+        return js({"error": msg}, status)
+
+    eng = _engine_param(qs)
+    route = u.path.rstrip("/") or "/"
+    if route == "/":
+        return 200, "text/html; charset=utf-8", WEB_PAGE.encode("utf-8"), {}
+    if route == "/healthz":
+        return 200, "text/plain; charset=utf-8", b"ok", {}
+    if route == "/api/meta":
+        return js({"version": VERSION,
+                   "engines": {k: v[0] for k, v in SEARCH_ENGINES.items()},
+                   "default_engine": ENGINE,
+                   "categories": [{"name": n, "hu": hu, "count": len(items)} for n, hu, items in CATEGORIES],
+                   "operators": [{"operator": o, "example": e, "description": d} for o, e, d in OPERATORS]})
+    if route == "/api/dorks":
+        target = arg("target")
+        domain = None
+        if target:
+            domain = normalize_domain(target)
+            if not domain: return bad(f"Érvénytelen domain: {short(target)}")
+        term = arg("q")
+        rows = all_dorks(domain)
+        if term:
+            t = term.casefold()
+            rows = [r for r in rows if any(t in x.casefold() for x in r)]
+        return js({"target": domain, "q": term, "engine": eng,
+                   "rows": [{"category": c, "dork": d, "description": x, "search_url": search_url(d, eng)}
+                            for c, d, x in rows]})
+    if route == "/api/build":
+        q = build_query(**{k: arg(k) for k in ("site", "filetype", "intitle", "inurl",
+                                               "phrase", "or_", "exclude", "extra")})
+        return js({"query": q, "search_url": search_url(q, eng) if q else ""})
+    if route == "/api/recon":
+        domain = normalize_domain(arg("domain"))
+        if not domain: return bad(f"Érvénytelen domain: {short(arg('domain'))}")
+        return js({"domain": domain, "links": [{"name": n, "url": l} for n, l in recon_links(domain, eng)]})
+    if route == "/api/username":
+        user = arg("u")
+        if not valid_username(user):
+            return bad("Csak betű, szám, pont, kötőjel és aláhúzás (max. 40).")
+        return js({"username": user.lstrip("@"),
+                   "links": [{"name": n, "url": l} for n, l in username_links(user, eng)]})
+    if route.startswith("/export."):
+        ext = "." + route.rsplit(".", 1)[1].lower()
+        if ext not in _EXPORT_TYPES: return bad(f"Ismeretlen formátum: {ext}", 404)
+        target = arg("target")
+        domain = None
+        if target:
+            domain = normalize_domain(target)
+            if not domain: return bad(f"Érvénytelen domain: {short(target)}")
+        name = f"dorks-{domain}{ext}" if domain else f"dorks{ext}"
+        body = render_export(ext, domain, eng).encode("utf-8")
+        return 200, _EXPORT_TYPES[ext] + "; charset=utf-8", body, \
+            {"Content-Disposition": f'attachment; filename="{name}"'}
+    return bad("Nem található.", 404)
+
+
+def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[str] = None,
+                quiet: bool = False):
+    """Create (not start) the HTTP server. port=0 picks a free port."""
+    import base64, hmac
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    expected = None
+    if password:
+        expected = password.encode("utf-8")
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "OSINTVault/" + VERSION
+
+        def version_string(self):
+            return self.server_version
+
+        def log_message(self, fmt, *a):
+            if not quiet:
+                sys.stderr.write(f"{self.address_string()} - {fmt % a}\n")
+
+        def _authorized(self) -> bool:
+            if expected is None: return True
+            if urllib.parse.urlsplit(self.path).path == "/healthz": return True  # for health checks
+            h = self.headers.get("Authorization", "")
+            if not h.startswith("Basic "): return False
+            try:
+                raw = base64.b64decode(h[6:].strip(), validate=True)
+            except Exception:
+                return False
+            pw = raw.split(b":", 1)[1] if b":" in raw else b""
+            return hmac.compare_digest(pw, expected)
+
+        def _reply(self, head_only=False):
+            if not self._authorized():
+                status, ctype, body, extra = 401, "text/plain; charset=utf-8", "Jelszó szükséges.".encode("utf-8"), \
+                    {"WWW-Authenticate": 'Basic realm="OSINT Vault", charset="UTF-8"'}
+            else:
+                try:
+                    status, ctype, body, extra = web_route(self.path)
+                except Exception as e:  # never kill the server on a bad request
+                    status, ctype, body, extra = 500, "application/json; charset=utf-8", \
+                        json.dumps({"error": f"Belső hiba: {type(e).__name__}"}).encode("utf-8"), {}
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in list(_SECURITY_HEADERS.items()) + list(extra.items()):
+                self.send_header(k, v)
+            self.end_headers()
+            if not head_only:
+                self.wfile.write(body)
+
+        def do_GET(self): self._reply()
+        def do_HEAD(self): self._reply(head_only=True)
+
+        def _not_allowed(self):
+            body = b'{"error": "Method not allowed"}'
+            self.send_response(405)
+            self.send_header("Allow", "GET, HEAD")
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        do_POST = do_PUT = do_DELETE = do_PATCH = _not_allowed
+
+    ThreadingHTTPServer.daemon_threads = True
+    ThreadingHTTPServer.allow_reuse_address = True
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+def serve(host: str = "127.0.0.1", port: int = 8080, password: Optional[str] = None) -> int:
+    try:
+        srv = make_server(host, port, password)
+    except OSError as e:
+        err(f"A szerver nem indult el ({host}:{port}): {e}")
+        return 1
+    real_port = srv.server_address[1]
+    shown = "localhost" if host in ("127.0.0.1", "::1", "localhost") else host
+    ok(f"Webes felület: http://{shown}:{real_port}/   (leállítás: Ctrl+C)")
+    if host not in ("127.0.0.1", "::1", "localhost"):
+        if password:
+            ok("Jelszóval védve (bármilyen felhasználónév + a jelszó).")
+        else:
+            warn("Más gépekről is elérhető, jelszó nélkül! Állíts be OSINT_VAULT_PASSWORD-öt.")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print()
+    finally:
+        srv.server_close()
+    ok("Szerver leállítva.")
+    return 0
+
+
+def action_serve():
+    header()
+    print(f"{C.BOLD}  WEBES FELÜLET{C.RESET} {C.GRAY}— böngészőből használható, telefonról is{C.RESET}\n")
+    p = prompt("Port (Enter = 8080, 0 = vissza):")
+    if p == "0": return
+    try:
+        port = int(p) if p else 8080
+        if not 1 <= port <= 65535: raise ValueError
+    except ValueError:
+        invalid("Érvénytelen port."); return
+    serve("127.0.0.1", port, os.environ.get("OSINT_VAULT_PASSWORD") or None)
+    pause()
+
+
+# ══════════════════════════════════════════════════════
 # CLI
 # ══════════════════════════════════════════════════════
 def find_category(name: str):
@@ -1294,8 +1743,12 @@ def cli_main():
     if not args: return None
     engine, e1 = _take_option(args, "--engine")
     target, e2 = _take_option(args, "--target")
-    if e1 or e2:
-        err(e1 or e2); return 1
+    host, e3 = _take_option(args, "--host")
+    port_s, e4 = _take_option(args, "--port")
+    if e1 or e2 or e3 or e4:
+        err(e1 or e2 or e3 or e4); return 1
+    if (host is not None or port_s is not None) and args[:1] != ["--serve"]:
+        err("A --host és a --port csak a --serve mellett használható."); return 1
     if engine is not None:
         if engine.lower() not in SEARCH_ENGINES:
             err(f"Ismeretlen keresőmotor: {engine} ({'/'.join(SEARCH_ENGINES)})"); return 1
@@ -1310,6 +1763,15 @@ def cli_main():
         args = ["--target-pack"]
     CLI_MODE = args[0] != "--build"
     cmd = args[0]
+    if cmd == "--serve":
+        if len(args) > 1: err(f"Ismeretlen paraméter: {args[1]}"); return 1
+        try:
+            port = int(port_s) if port_s is not None else int(os.environ.get("PORT", "8080"))
+            if not 0 <= port <= 65535: raise ValueError
+        except ValueError:
+            err(f"Érvénytelen port: {port_s if port_s is not None else os.environ.get('PORT')}"); return 1
+        return serve(host or os.environ.get("HOST", "127.0.0.1"), port,
+                     os.environ.get("OSINT_VAULT_PASSWORD") or None)
     if cmd == "--target-pack":
         action_target(domain); return 0
     if cmd == "--export":
@@ -1334,7 +1796,7 @@ def cli_main():
         action_find(val); return 0
     if cmd in ("-h", "--help"): action_help(); return 0
     if cmd == "--version":
-        print("The OSINT Vault — Google Dork Generator v2.1 (CLI)"); return 0
+        print(f"The OSINT Vault — Google Dork Generator v{VERSION} (CLI)"); return 0
     if cmd == "--list":
         for n, hu, items in CATEGORIES:
             print(f"\n{C.BOLD}{n}{C.RESET} {C.GRAY}({hu}){C.RESET}")
@@ -1405,6 +1867,7 @@ MENU = [
     ("28", C.BLUE, "Keresés a dorkok között", action_find),
     ("29", C.BLUE, "Exportálás (txt/md/csv/json)", action_export),
     ("30", C.BLUE, "Keresőmotor váltása", action_engine),
+    ("31", C.BLUE, "Webes felület indítása", action_serve),
 ]
 
 

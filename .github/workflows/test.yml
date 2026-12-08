@@ -28,3 +28,23 @@ jobs:
         run: python -m py_compile dork.py
       - name: Unit tests
         run: python -m unittest discover -s tests -v
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t osint-vault .
+      - name: Run and probe
+        run: |
+          docker run -d --name ov -p 8080:8080 -e OSINT_VAULT_PASSWORD=ci-secret osint-vault
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8080/healthz && break; sleep 1; done
+          echo
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)" = 401
+          curl -fs -u x:ci-secret http://127.0.0.1:8080/ | grep -q "THE OSINT VAULT"
+          curl -fs -u x:ci-secret "http://127.0.0.1:8080/api/dorks?target=example.com" | python3 -c "import json,sys; assert len(json.load(sys.stdin)['rows']) == 28"
+          for i in $(seq 1 20); do s=$(docker inspect -f '{{.State.Health.Status}}' ov); [ "$s" = healthy ] && break; sleep 3; done
+          docker inspect -f '{{.State.Health.Status}}' ov | grep -qx healthy
+      - name: Logs
+        if: always()
+        run: docker logs ov || true

@@ -50,6 +50,48 @@ python3 dork.py --find password
 A kapcsolós mód nem törli a képernyőt és nem vár Enterre, így a kimenet fájlba vagy csővezetékbe irányítható
 (pl. `python3 dork.py --list > dorkok.txt`). A színeket a `NO_COLOR=1` környezeti változó kapcsolja ki.
 
+## Webes felület (v2.1)
+
+A program webszerverként is fut, így böngészőből (telefonról is) használható. Ez sem igényel semmilyen telepítést.
+
+```bash
+python3 dork.py --serve                 # http://localhost:8080 — csak erről a gépről érhető el
+python3 dork.py --serve --port 9000
+```
+
+Fülek: Dorkok (cél domain + szűrés), Builder, Domain recon, Felhasználónév, Operátorok, Export.
+Minden találatnál van **Keresés** (új lapon nyílik a választott keresőmotorral) és **Másolás** gomb.
+Az interaktív menüben a 31-es pont indítja.
+
+### Szerverre telepítés
+
+Ha más gépekről (például a telefonodról vagy az internetről) is elérhetővé teszed, **mindig állíts be jelszót**.
+A böngésző ilyenkor bejelentkezést kér: a felhasználónév bármi lehet, a jelszó az, amit megadtál.
+
+Dockerrel:
+
+```bash
+docker build -t osint-vault .
+docker run -d --restart unless-stopped -p 8080:8080 \
+  -e OSINT_VAULT_PASSWORD='valami-eros-jelszo' --name osint-vault osint-vault
+```
+
+Docker nélkül (Linux szerveren):
+
+```bash
+OSINT_VAULT_PASSWORD='valami-eros-jelszo' python3 dork.py --serve --host 0.0.0.0 --port 8080
+```
+
+| Beállítás | Alapérték | Jelentés |
+|---|---|---|
+| `--host` / `HOST` | `127.0.0.1` | melyik címen figyeljen (`0.0.0.0` = minden hálózat) |
+| `--port` / `PORT` | `8080` | port |
+| `OSINT_VAULT_PASSWORD` | — | jelszó (HTTP Basic); ha üres, nincs védelem |
+
+A `/healthz` végpont jelszó nélkül is válaszol (`ok`), ezt használhatja a Docker vagy egy terheléselosztó.
+A szerver csak linkeket és lekérdezéseket készít: a keresést a böngésződ végzi, a szerver maga nem kér le semmit a célokról.
+Interneten érdemes HTTPS-t adó proxy (pl. Caddy vagy nginx) mögé tenni.
+
 ## Vágólap
 
 Sorrendben próbálja: `pyperclip` (ha telepítve van) → Windows: tkinter / `clip` → macOS: `pbcopy` →
@@ -62,7 +104,7 @@ Termuxon a `pkg install termux-api` és a Termux:API alkalmazás kell hozzá.
 python3 -m unittest discover -s tests -v
 ```
 
-A tesztek nem nyitnak böngészőt és nem írnak a vágólapra. A GitHub Actions Linuxon, Windowson és macOS-en is lefuttatja őket.
+A tesztek nem nyitnak böngészőt és nem írnak a vágólapra; a webszervert egy szabad helyi porton indítják. A GitHub Actions Linuxon, Windowson és macOS-en is lefuttatja őket, és a Docker-képet is felépíti és kipróbálja.
 
 ## Jogi megjegyzés
 

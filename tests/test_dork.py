@@ -334,7 +334,7 @@ class TestCLI(unittest.TestCase):
             if f not in ("-h", "--tor"):
                 self.assertIn(f, out)
         for f in ("--category", "--build", "--search", "--copy", "--open", "--target",
-                  "--recon", "--username", "--find", "--export", "--engine"):
+                  "--recon", "--username", "--find", "--export", "--engine", "--serve"):
             self.assertIn(f, out)
 
     def test_category(self):
@@ -611,6 +611,183 @@ class TestExtensionCLI(unittest.TestCase):
         r = run(["--engine", "bing"], "0\n")  # interactive with that engine
         self.assertEqual(r.returncode, 0)
         self.assertIn("Kereső: Bing", r.stdout.decode("utf-8"))
+
+
+class TestWebRoutes(unittest.TestCase):
+    def get(self, path, status=200):
+        st, ctype, body, extra = dork.web_route(path)
+        self.assertEqual(st, status, (path, body[:200]))
+        return ctype, body, extra
+
+    def js(self, path, status=200):
+        ctype, body, _ = self.get(path, status)
+        self.assertTrue(ctype.startswith("application/json"))
+        return json.loads(body.decode("utf-8"))
+
+    def test_page(self):
+        ctype, body, _ = self.get("/")
+        self.assertTrue(ctype.startswith("text/html"))
+        html = body.decode("utf-8")
+        self.assertIn("<!DOCTYPE html>", html)
+        self.assertNotIn("innerHTML", html)  # all dynamic text goes through textContent
+        self.assertEqual(self.get("/healthz")[1], b"ok")
+
+    def test_meta(self):
+        m = self.js("/api/meta")
+        self.assertEqual(m["version"], dork.VERSION)
+        self.assertEqual(set(m["engines"]), set(dork.SEARCH_ENGINES))
+        self.assertEqual(len(m["operators"]), len(dork.OPERATORS))
+        self.assertEqual(sum(c["count"] for c in m["categories"]), 28)
+
+    def test_dorks(self):
+        self.assertEqual(len(self.js("/api/dorks")["rows"]), 28)
+        d = self.js("/api/dorks?target=https%3A%2F%2Fwww.acme.hu%2F&q=PASTEBIN&engine=bing")
+        self.assertEqual(d["target"], "acme.hu")
+        self.assertEqual(len(d["rows"]), 1)
+        self.assertTrue(d["rows"][0]["search_url"].startswith("https://www.bing.com/search?q="))
+        self.assertIn("acme.hu", d["rows"][0]["dork"])
+        self.assertEqual(self.js("/api/dorks?q=zzzz")["rows"], [])
+        self.assertIn("error", self.js("/api/dorks?target=rossz", 400))
+        # unknown engine falls back to the default instead of failing
+        self.assertTrue(self.js("/api/dorks?engine=xx")["rows"][0]["search_url"].startswith("https://www.google.com/"))
+
+    def test_build(self):
+        d = self.js("/api/build?site=https://example.com/x&filetype=.PDF&intitle=index+of&exclude=a,-b&or_=c")
+        self.assertEqual(d["query"], 'site:example.com filetype:pdf intitle:"index of" OR c -a -b')
+        self.assertTrue(d["search_url"].startswith("https://"))
+        self.assertEqual(self.js("/api/build"), {"query": "", "search_url": ""})
+
+    def test_recon_username(self):
+        self.assertEqual(len(self.js("/api/recon?domain=acme.hu")["links"]), 12)
+        self.js("/api/recon?domain=", 400)
+        self.js("/api/recon?domain=%3Cscript%3E", 400)
+        u = self.js("/api/username?u=%40john_doe&engine=ddg")
+        self.assertEqual(u["username"], "john_doe")
+        self.assertTrue(u["links"][-1]["url"].startswith("https://duckduckgo.com/"))
+        self.js("/api/username?u=a%20b", 400)
+
+    def test_export(self):
+        for ext in ("txt", "md", "csv", "json"):
+            with self.subTest(ext=ext):
+                ctype, body, extra = self.get(f"/export.{ext}?target=acme.hu")
+                self.assertIn('filename="dorks-acme.hu.' + ext, extra["Content-Disposition"])
+                self.assertIn("acme.hu", body.decode("utf-8"))
+        self.assertEqual(len(json.loads(self.get("/export.json")[1])), 28)
+        self.get("/export.exe", 404)
+        self.get("/export.json?target=rossz", 400)
+
+    def test_unknown_and_long_input(self):
+        self.get("/nincs", 404)
+        self.get("/api/", 404)
+        e = self.js("/api/dorks?target=" + "a" * 5000, 400)["error"]
+        self.assertLess(len(e), 120)
+
+    def test_render_export_matches_file(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "x.csv")
+            dork.export_dorks(p, "acme.hu")
+            with open(p, encoding="utf-8", newline="") as f:
+                self.assertEqual(f.read(), dork.render_export(".csv", "acme.hu"))
+
+
+class TestWebServer(unittest.TestCase):
+    """Real HTTP server on a free local port."""
+
+    def start(self, password=None):
+        import threading
+        srv = dork.make_server("127.0.0.1", 0, password=password, quiet=True)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        return "http://127.0.0.1:%d" % srv.server_address[1]
+
+    def req(self, url, method="GET", headers=None):
+        import urllib.request, urllib.error
+        r = urllib.request.Request(url, method=method, headers=headers or {})
+        try:
+            with urllib.request.urlopen(r, timeout=10) as resp:
+                return resp.status, dict(resp.headers), resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), e.read()
+
+    def test_get_and_headers(self):
+        base = self.start()
+        st, h, body = self.req(base + "/")
+        self.assertEqual(st, 200)
+        self.assertEqual(h["X-Content-Type-Options"], "nosniff")
+        self.assertIn("frame-ancestors 'none'", h["Content-Security-Policy"])
+        self.assertEqual(h["Server"], "OSINTVault/" + dork.VERSION)
+        self.assertEqual(int(h["Content-Length"]), len(body))
+        st, _, body = self.req(base + "/api/dorks?target=acme.hu")
+        self.assertEqual(st, 200)
+        self.assertEqual(len(json.loads(body)["rows"]), 28)
+
+    def test_methods(self):
+        base = self.start()
+        st, h, body = self.req(base + "/", "HEAD")
+        self.assertEqual((st, body), (200, b""))
+        st, h, _ = self.req(base + "/", "POST")
+        self.assertEqual(st, 405)
+        self.assertEqual(h["Allow"], "GET, HEAD")
+
+    def test_internal_error_is_contained(self):
+        base = self.start()
+        with mock.patch("dork.all_dorks", side_effect=RuntimeError("x")):
+            st, _, body = self.req(base + "/api/dorks")
+        self.assertEqual(st, 500)
+        self.assertIn("RuntimeError", json.loads(body)["error"])
+        self.assertEqual(self.req(base + "/healthz")[0], 200)  # still alive
+
+    def test_password(self):
+        import base64
+        base = self.start(password="titok-é")
+        st, h, _ = self.req(base + "/")
+        self.assertEqual(st, 401)
+        self.assertIn("Basic", h["WWW-Authenticate"])
+        auth = lambda s: {"Authorization": "Basic " + base64.b64encode(s.encode("utf-8")).decode()}
+        self.assertEqual(self.req(base + "/", headers=auth("bárki:titok-é"))[0], 200)
+        self.assertEqual(self.req(base + "/", headers=auth("x:rossz"))[0], 401)
+        self.assertEqual(self.req(base + "/", headers=auth("titok-é"))[0], 401)   # no colon
+        self.assertEqual(self.req(base + "/", headers={"Authorization": "Basic !!!"})[0], 401)
+        self.assertEqual(self.req(base + "/", headers={"Authorization": "Bearer x"})[0], 401)
+        self.assertEqual(self.req(base + "/healthz")[0], 200)          # health check stays open
+        self.assertEqual(self.req(base + "/api/dorks")[0], 401)
+
+    def test_serve_cli_errors(self):
+        self.assertEqual(run(["--serve", "--port", "99999"]).returncode, 1)
+        self.assertEqual(run(["--serve", "--port", "abc"]).returncode, 1)
+        self.assertEqual(run(["--serve", "extra"]).returncode, 1)
+        self.assertEqual(run(["--list", "--port", "80"]).returncode, 1)
+        self.assertEqual(run(["--serve", "--port"]).returncode, 1)
+
+    def test_serve_port_in_use(self):
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0)); s.listen(1)
+        self.addCleanup(s.close)
+        r = run(["--serve", "--port", str(s.getsockname()[1])])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("nem indult el", r.stdout.decode("utf-8"))
+
+    def test_serve_process(self):
+        """Start the real CLI server process, fetch a page, stop it."""
+        import socket, time, urllib.request
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
+        p = subprocess.Popen([sys.executable, SCRIPT, "--serve", "--port", str(port)],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ENV)
+        try:
+            body = None
+            for _ in range(100):
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=2) as r:
+                        body = r.read(); break
+                except OSError:
+                    time.sleep(0.1)
+            self.assertEqual(body, b"ok")
+        finally:
+            p.terminate()
+            p.communicate(timeout=10)
 
 
 if __name__ == "__main__":
