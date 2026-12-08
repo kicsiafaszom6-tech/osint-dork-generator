@@ -75,7 +75,7 @@ CATEGORIES = [
     ]),
     ("Exposure", "Kitettség / Kiszivárgás", [
         ('site:pastebin.com "password" "username"', "Jelszavak Pastebinen"),
-        ('site:github.com "api_key" OR "secret_key" filename:.env', "API-kulcsok GitHubon"),
+        ('site:github.com ".env" "api_key" OR "secret_key"', "API-kulcsok GitHubon"),
         ('filetype:sql "INSERT INTO" "password"', "SQL-dumpok"),
         ('intext:"BEGIN RSA PRIVATE KEY" filetype:txt', "RSA privát kulcsok"),
         ('site:trello.com "password" OR "token" "private"', "Trello-táblák"),
@@ -405,10 +405,10 @@ def copy_to_clipboard(text: str) -> bool:
             except Exception:
                 pass
             # clip.exe expects UTF-16 (with BOM) — UTF-8 would garble accented chars
-            p = subprocess.run("clip", input=text.encode("utf-16"), shell=True)
+            p = subprocess.run("clip", input=text.encode("utf-16"), shell=True, timeout=5)
             if p.returncode == 0: return True
         elif s == "Darwin":
-            if subprocess.run("pbcopy", input=text.encode("utf-8")).returncode == 0:
+            if subprocess.run("pbcopy", input=text.encode("utf-8"), timeout=5).returncode == 0:
                 return True
         else:
             for cmd in (["termux-clipboard-set"], ["wl-copy"],
@@ -416,7 +416,10 @@ def copy_to_clipboard(text: str) -> bool:
                         ["xsel", "--clipboard", "--input"]):
                 if shutil.which(cmd[0]):
                     try:
-                        if subprocess.run(cmd, input=text.encode("utf-8")).returncode == 0:
+                        if subprocess.run(cmd, input=text.encode("utf-8"),
+                                          stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL,
+                                          timeout=5).returncode == 0:
                             return True
                     except Exception:
                         pass
@@ -459,7 +462,8 @@ def open_google(query: str) -> bool:
         url = "https://www.google.com/search?q=" + urllib.parse.quote_plus(q)
     if shutil.which("termux-open-url"):
         try:
-            if subprocess.run(["termux-open-url", url]).returncode == 0:
+            if subprocess.run(["termux-open-url", url], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=10).returncode == 0:
                 return True
         except Exception:
             pass
@@ -472,7 +476,9 @@ def open_google(query: str) -> bool:
 # ══════════════════════════════════════════════════════
 # UI
 # ══════════════════════════════════════════════════════
-def clear_screen(): os.system('cls' if os.name == 'nt' else 'clear')
+def clear_screen():
+    if sys.stdout.isatty():
+        os.system('cls' if os.name == 'nt' else 'clear')
 def hr(c='─', w=62, color=None): print(f"{C.GRAY if color is None else color}{c*w}{C.RESET}")
 
 
@@ -490,16 +496,33 @@ def header():
     hr('═', color=C.CYAN)
 
 
+_INPUT_CLOSED = False
+
+
 def prompt(msg: str) -> str:
+    """Read a line. On Ctrl+C / end of input it returns "0" (= back / exit)."""
+    global _INPUT_CLOSED
+    if _INPUT_CLOSED:
+        return "0"
     try:
         return input(f"{C.YELLOW}▸ {msg}{C.RESET} ").strip()
-    except (EOFError, KeyboardInterrupt):
+    except EOFError:
+        _INPUT_CLOSED = True
+        print()
+        return "0"
+    except KeyboardInterrupt:
+        print()
         return "0"
 
 
 def pause(msg: str = "Enter..."):
     if not CLI_MODE:
         prompt(msg)
+
+
+def invalid(m="Érvénytelen választás."):
+    warn(m)
+    pause()
 
 
 def ok(m): print(f"{C.GREEN}[✓]{C.RESET} {m}")
@@ -535,9 +558,10 @@ def action_dork_library():
         if ch == "0": return
         try:
             i = int(ch) - 1
-            if 0 <= i < len(CATEGORIES): action_category(CATEGORIES[i])
         except ValueError:
-            warn("Érvénytelen.")
+            invalid(); continue
+        if 0 <= i < len(CATEGORIES): action_category(CATEGORIES[i])
+        else: invalid()
 
 
 def action_category(cat):
@@ -554,39 +578,49 @@ def action_category(cat):
         if ch == "0": return
         try:
             i = int(ch) - 1
-            if 0 <= i < len(items): handle_dork(items[i][0], items[i][1])
         except ValueError:
-            warn("Érvénytelen.")
+            invalid(); continue
+        if 0 <= i < len(items): handle_dork(items[i][0], items[i][1])
+        else: invalid()
+
+
+def clean_site(v: str) -> str:
+    """'https://www.Example.com/path' -> 'www.example.com'"""
+    v = v.strip()
+    if "://" in v: v = v.split("://", 1)[1]
+    return v.split("/", 1)[0].lower()
 
 
 def action_builder():
     header()
     print(f"{C.BOLD}  CUSTOM DORK BUILDER{C.RESET}")
-    print(f"  {C.GRAY}Enter = kihagyás.{C.RESET}\n")
+    print(f"  {C.GRAY}Enter (vagy 0) = mező kihagyása.{C.RESET}\n")
     parts: List[str] = []
 
-    def ask(label, prefix="", placeholder="", quote=False):
+    def ask(label, prefix="", placeholder="", quote=False, clean=None):
         v = prompt(f"{label}" + (f" ({placeholder})" if placeholder else "") + ":").strip()
+        if _INPUT_CLOSED or v == "0": v = ""
+        if clean: v = clean(v)
         if not v: return
         if quote and " " in v and not (v.startswith('"') and v.endswith('"')):
             v = f'"{v}"'
         parts.append(f"{prefix}{v}" if prefix else v)
 
-    ask("site: domain/aldomain", "site:", "example.com")
-    ask("filetype: (pdf/xlsx/docx/sql/env/log/txt/pptx/csv)", "filetype:", "pdf")
+    ask("site: domain/aldomain", "site:", "example.com", clean=clean_site)
+    ask("filetype: (pdf/xlsx/docx/sql/env/log/txt/pptx/csv)", "filetype:", "pdf",
+        clean=lambda v: v.lstrip(".").lower())
     ask("intitle: címben keresett szó", "intitle:", "index of", quote=True)
     ask("inurl: URL-ben keresett szó", "inurl:", "admin", quote=True)
-    phrase = prompt('"pontos kifejezés" (idézőjel nélkül):').strip()
-    if phrase: parts.append(f'"{phrase}"')
+    ask('"pontos kifejezés" (idézőjel nélkül)', clean=lambda v: f'"{v.strip(chr(34))}"' if v.strip('"') else "")
+    ask("OR alternatíva", "OR " if parts else "")
     exc = prompt("kizárandó szavak (-szó, vesszővel):").strip()
-    if exc:
+    if exc and exc != "0" and not _INPUT_CLOSED:
         for w in exc.split(","):
             w = w.strip()
             if w: parts.append(w if w.startswith("-") else f"-{w}")
-    orv = prompt("OR alternatíva:").strip()
-    if orv: parts.append(f"OR {orv}")
-    extra = prompt("extra szabad szöveg:").strip()
-    if extra: parts.append(extra)
+    ask("extra szabad szöveg")
+    if _INPUT_CLOSED and not parts:
+        return
     if not parts:
         warn("Üres lekérdezés."); pause("Enter..."); return
     q = " ".join(parts)
@@ -643,7 +677,7 @@ def action_help():
     print(f"{C.CYAN}▸ CLI flagek:{C.RESET}")
     rows = [
         ("--list", "28 dork listázása"),
-        ("--category <Név>", "egy kategória (Identity/Document/Infra/Exposure/Records/Cloud)"),
+        ("--category <Név|1-6>", "egy kategória (Identity/Document/Infra/Exposure/Records/Cloud)"),
         ("--build", "interaktív dork builder"),
         ("--search <dork>", "vágólapra másol + Google megnyit"),
         ("--copy <dork>", "csak vágólap"),
@@ -731,13 +765,15 @@ def action_tools():
     if ch in ("", "0"): return
     try:
         i = int(ch) - 1
-        if 0 <= i < len(OSINT_TOOLS):
-            _, url, _, _ = OSINT_TOOLS[i]
-            if copy_to_clipboard(url): ok("URL vágólapra.")
-            if open_google(url): ok("Megnyitva.")
-            pause("Enter...")
     except ValueError:
-        warn("Érvénytelen.")
+        invalid(); return
+    if not 0 <= i < len(OSINT_TOOLS):
+        invalid(); return
+    _, url, _, _ = OSINT_TOOLS[i]
+    if copy_to_clipboard(url): ok("URL vágólapra.")
+    if open_google(url): ok("Megnyitva.")
+    else: warn("Nem sikerült böngészőt nyitni.")
+    pause("Enter...")
 
 
 def action_mitre():
@@ -903,7 +939,9 @@ def action_book():
 # CLI
 # ══════════════════════════════════════════════════════
 def find_category(name: str):
-    name = name.lower()
+    name = name.strip().lower()
+    if name.isdigit() and 1 <= int(name) <= len(CATEGORIES):
+        return CATEGORIES[int(name) - 1]
     for c in CATEGORIES:
         if name == c[0].lower() or name == c[1].lower(): return c
     return None
@@ -1016,7 +1054,7 @@ def main():
             return
         fn = handlers.get(ch)
         if fn: fn()
-        else: warn("Érvénytelen választás.")
+        else: invalid()
 
 
 if __name__ == "__main__":
