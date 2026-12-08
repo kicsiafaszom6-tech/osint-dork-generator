@@ -11,7 +11,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.8", "3.10", "3.13"]
+        python: ["3.9", "3.11", "3.13"]
+        include:
+          # oldest Python still installable; Linux runners no longer ship 3.8
+          - os: windows-latest
+            python: "3.8"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
