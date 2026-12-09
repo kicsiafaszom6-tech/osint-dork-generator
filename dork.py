@@ -746,6 +746,9 @@ def action_help():
         ("--find <szó>", "keresés a dorkok és operátorok között"),
         ("--export <fájl>", "mentés .txt/.md/.csv/.json fájlba"),
         ("--engine <név>", "google / bing / ddg / yandex"),
+        ("--emails <név> <domain>", "lehetséges e-mail-címek + kereső dorkok"),
+        ("--decode <szöveg>", "Base64/URL/hex/bináris/HTML/JWT/ROT13 + hash-típus"),
+        ("--encode <szöveg>", "kódolás az összes formátumba"),
         ("--serve", "webes felület (--host, --port; jelszó: OSINT_VAULT_PASSWORD)"),
         ("--version", "verzió"),
         ("-h, --help", "ez a súgó"),
@@ -1281,6 +1284,219 @@ def action_engine():
 
 
 # ══════════════════════════════════════════════════════
+# EXTENSIONS — e-mail formats, decoder / encoder, hash identification
+# ══════════════════════════════════════════════════════
+def ascii_slug(text: str) -> str:
+    """'Kovács-Nagy Péter' -> 'kovacsnagypeter' (accents removed, a-z0-9 only)."""
+    import unicodedata
+    t = unicodedata.normalize("NFKD", text or "")
+    t = "".join(ch for ch in t if not unicodedata.combining(ch)).lower()
+    return re.sub(r"[^a-z0-9]", "", t)
+
+
+def email_candidates(full_name: str, domain: str) -> List[str]:
+    """Common corporate address formats for 'Firstname Lastname' at domain.
+    Order matters: the first word is taken as the first name, the last word as the family name."""
+    tokens = [ascii_slug(t) for t in re.split(r"[\s,]+", full_name or "")]
+    tokens = [t for t in tokens if t]
+    if not tokens: return []
+    f = tokens[0]
+    if len(tokens) == 1:
+        locals_ = [f]
+    else:
+        l = tokens[-1]
+        locals_ = [f"{f}.{l}", f"{f}{l}", f"{f[0]}.{l}", f"{f[0]}{l}", f"{f}_{l}", f"{f}-{l}",
+                   f"{f}", f"{l}", f"{l}.{f}", f"{l}{f}", f"{l}.{f[0]}", f"{l}{f[0]}",
+                   f"{f}.{l[0]}", f"{f}{l[0]}", f"{f[0]}{l[0]}"]
+    seen, out = set(), []
+    for lp in locals_:
+        if lp not in seen:
+            seen.add(lp); out.append(f"{lp}@{domain}")
+    return out
+
+
+def email_dorks(full_name: str, domain: str) -> List[Tuple[str, str]]:
+    name = " ".join((full_name or "").split())
+    rows = [(f'"@{domain}"', "Bármely nyilvános cím ezen a domainen"),
+            (f'"@{domain}" filetype:pdf OR filetype:docx OR filetype:xlsx', "Címek dokumentumokban"),
+            (f'site:{domain} "mailto:"', "mailto-linkek a domainen"),
+            (f'site:linkedin.com "{company_of(domain)}"', "Munkatársak a LinkedInen")]
+    if name:
+        rows.insert(0, (f'"{name}" "@{domain}"', "A személy címe"))
+    return rows
+
+
+_PRINTABLE_EXTRA = set("\t\n\r")
+
+
+def _readable(b: bytes) -> Optional[str]:
+    """Decode bytes as UTF-8 only if the result is clearly text."""
+    try:
+        t = b.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if not t.strip(): return None
+    if any(not ch.isprintable() and ch not in _PRINTABLE_EXTRA for ch in t): return None
+    return t
+
+
+def _b64(text: str, urlsafe: bool) -> Optional[str]:
+    import base64, binascii
+    s = re.sub(r"\s+", "", text)
+    alphabet = r"A-Za-z0-9\-_" if urlsafe else r"A-Za-z0-9+/"
+    if len(s) < 2 or not re.fullmatch(rf"[{alphabet}]+={{0,2}}", s): return None
+    if not urlsafe and len(s) % 4: return None
+    s += "=" * (-len(s) % 4)
+    try:
+        raw = base64.urlsafe_b64decode(s) if urlsafe else base64.b64decode(s, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return _readable(raw)
+
+
+def _jwt(text: str) -> Optional[str]:
+    parts = text.strip().split(".")
+    if len(parts) != 3 or not all(parts[:2]): return None
+    out = []
+    for name, seg in zip(("header", "payload"), parts[:2]):
+        dec = _b64(seg, urlsafe=True)
+        if dec is None: return None
+        try:
+            obj = json.loads(dec)
+        except ValueError:
+            return None
+        out.append(f"{name}: {json.dumps(obj, ensure_ascii=False)}")
+    return "\n".join(out) + "\n(az aláírást nem ellenőrzi)"
+
+
+def decode_all(text: str) -> List[Tuple[str, str]]:
+    """Try every supported decoding; return [(method, result)] for the readable ones."""
+    import codecs, html
+    t = (text or "").strip()
+    if not t: return []
+    res: List[Tuple[str, str]] = []
+    jwt = _jwt(t)
+    if jwt: res.append(("JWT", jwt))
+    if "%" in t or "+" in t:
+        u = urllib.parse.unquote_plus(t)
+        if u != t: res.append(("URL", u))
+    if "&" in t and ";" in t:
+        h = html.unescape(t)
+        if h != t: res.append(("HTML-entitás", h))
+    if not jwt:
+        for name, safe in (("Base64", False), ("Base64url", True)):
+            d = _b64(t, safe)
+            if d is not None and (name, d) not in res and all(d != r for _, r in res):
+                res.append((name, d))
+    hx = re.sub(r"^0x|[\s:]", "", t, flags=re.I)
+    if len(hx) >= 2 and len(hx) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", hx):
+        d = _readable(bytes.fromhex(hx))
+        if d is not None: res.append(("Hex", d))
+    bits = re.sub(r"\s", "", t)
+    if len(bits) >= 8 and len(bits) % 8 == 0 and re.fullmatch(r"[01]+", bits):
+        d = _readable(int(bits, 2).to_bytes(len(bits) // 8, "big"))
+        if d is not None: res.append(("Bináris", d))
+    # ROT13 always "succeeds", so it is offered only when nothing else matched
+    if not res and not identify_hash(t) and re.search(r"[A-Za-z]", t):
+        res.append(("ROT13", codecs.encode(t, "rot_13")))
+    return res
+
+
+def encode_all(text: str) -> List[Tuple[str, str]]:
+    import base64, codecs, html
+    t = text or ""
+    if not t: return []
+    b = t.encode("utf-8")
+    return [("Base64", base64.b64encode(b).decode()),
+            ("Base64url", base64.urlsafe_b64encode(b).decode().rstrip("=")),
+            ("URL", urllib.parse.quote(t, safe="")),
+            ("Hex", b.hex()),
+            ("Bináris", " ".join(f"{x:08b}" for x in b)),
+            ("HTML-entitás", html.escape(t, quote=True)),
+            ("ROT13", codecs.encode(t, "rot_13"))]
+
+
+_HASH_HEX = {32: "MD5 / NTLM / MD4", 40: "SHA-1 / RIPEMD-160", 56: "SHA-224 / SHA3-224",
+             64: "SHA-256 / SHA3-256 / BLAKE2s", 96: "SHA-384 / SHA3-384",
+             128: "SHA-512 / SHA3-512 / BLAKE2b / Whirlpool"}
+_HASH_FORMATS = [
+    (r"\$2[abxy]\$\d{2}\$[./A-Za-z0-9]{53}", "bcrypt"),
+    (r"\$argon2(id|i|d)\$.+", "Argon2"),
+    (r"\$6\$[^$]+\$[./A-Za-z0-9]{86}", "SHA-512 crypt (Linux /etc/shadow)"),
+    (r"\$5\$[^$]+\$[./A-Za-z0-9]{43}", "SHA-256 crypt"),
+    (r"\$1\$[^$]{0,8}\$[./A-Za-z0-9]{22}", "MD5 crypt"),
+    (r"\$y\$.+", "yescrypt"),
+    (r"pbkdf2_sha256\$\d+\$.+", "PBKDF2-SHA256 (Django)"),
+    (r"\{SSHA\}.+", "Salted SHA-1 (LDAP)"),
+]
+
+
+def identify_hash(text: str) -> List[str]:
+    """Likely hash types by format/length. Length alone cannot be certain."""
+    t = (text or "").strip()
+    for rx, name in _HASH_FORMATS:
+        if re.fullmatch(rx, t): return [name]
+    if re.fullmatch(r"[0-9a-fA-F]+", t) and len(t) in _HASH_HEX:
+        return [_HASH_HEX[len(t)]]
+    return []
+
+
+def action_emails(name: Optional[str] = None, domain: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  E-MAIL FORMÁTUMOK{C.RESET} {C.GRAY}— lehetséges címek, nem ellenőrzi, hogy léteznek-e{C.RESET}\n")
+    if name is None:
+        name = prompt("Név (Keresztnév Vezetéknév, 0 = vissza):")
+        if name in ("0", "") or not ascii_slug(name): return
+    if domain is None:
+        domain = ask_domain()
+        if not domain: return
+    emails = email_candidates(name, domain)
+    for e in emails:
+        print(f"  {C.CYAN}{e}{C.RESET}")
+    print(f"\n{C.BOLD}Kereső dorkok:{C.RESET}")
+    rows = [("E-mail", d, desc) for d, desc in email_dorks(name, domain)]
+    print_dork_rows(rows)
+    print()
+    if not CLI_MODE:
+        if copy_to_clipboard("\n".join(emails)): ok("A címlista a vágólapra került.")
+        pick_dork(rows)
+
+
+def print_codec(results, empty_msg):
+    if not results:
+        warn(empty_msg); return
+    for name, val in results:
+        print(f"  {C.YELLOW}{name}{C.RESET}")
+        for line in val.splitlines() or [""]:
+            print(f"    {C.CYAN}{line}{C.RESET}")
+
+
+def action_codec(mode: Optional[str] = None, text: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  DEKÓDOLÓ / KÓDOLÓ{C.RESET} {C.GRAY}— Base64, URL, hex, bináris, HTML, ROT13, JWT, hash{C.RESET}\n")
+    if mode is None:
+        mode = prompt("[1] Dekódolás  [2] Kódolás  [0] Vissza:")
+        if mode not in ("1", "2"):
+            if mode != "0": invalid()
+            return
+        mode = "decode" if mode == "1" else "encode"
+    if text is None:
+        text = prompt("Szöveg:")
+        if text in ("0", ""): return
+    if mode == "decode":
+        hashes = identify_hash(text)
+        if hashes:
+            print(f"  {C.BOLD}Lehetséges hash:{C.RESET} {C.GREEN}{', '.join(hashes)}{C.RESET}")
+            print(f"  {C.GRAY}A hash egyirányú: nem dekódolható, csak összevethető.{C.RESET}\n")
+        results = decode_all(text)
+        if results or not hashes:
+            print_codec(results, "Nem találtam olvasható dekódolást.")
+    else:
+        print_codec(encode_all(text), "Üres szöveg.")
+    pause()
+
+
+# ══════════════════════════════════════════════════════
 # WEB — built-in web interface (python dork.py --serve)
 # ══════════════════════════════════════════════════════
 WEB_PAGE = r"""<!DOCTYPE html>
@@ -1304,6 +1520,8 @@ nav{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 14px}
 nav button,.btn{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer;text-decoration:none;display:inline-block}
 nav button[aria-selected=true]{border-color:var(--acc);color:var(--acc)}
 .btn.small{padding:4px 10px;font-size:13px}
+textarea{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:14px ui-monospace,Consolas,monospace;width:100%;resize:vertical}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0 0;font:13px ui-monospace,Consolas,monospace;color:var(--acc)}
 input,select{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;width:100%}
 label{display:block;color:var(--mute);font-size:13px;margin:8px 0 3px}
 .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
@@ -1335,6 +1553,9 @@ details .item a{color:var(--acc);overflow-wrap:anywhere}
   <button data-tab="recon">Domain recon</button>
   <button data-tab="user">Felhasználónév</button>
   <button data-tab="ops">Operátorok</button>
+  <button data-tab="email">E-mail</button>
+  <button data-tab="codec">Kódolás</button>
+  <button data-tab="fav">Kedvencek</button>
   <button data-tab="ref">Tudástár</button>
   <button data-tab="export">Export</button>
 </nav>
@@ -1375,6 +1596,30 @@ details .item a{color:var(--acc);overflow-wrap:anywhere}
 </section>
 
 <section id="tab-ops" hidden><div id="ops-list"></div></section>
+
+<section id="tab-email" hidden>
+  <div class="row">
+    <div><label for="em-name">Név (Keresztnév Vezetéknév)</label><input id="em-name" placeholder="Péter Kovács" autocomplete="off"></div>
+    <div><label for="em-domain">Domain</label><input id="em-domain" placeholder="example.com" autocomplete="off"></div>
+  </div>
+  <p class="desc">Lehetséges címformátumok, nem ellenőrzi, hogy léteznek-e.</p>
+  <p class="msg" id="em-msg"></p>
+  <div id="em-out"></div>
+</section>
+
+<section id="tab-codec" hidden>
+  <label for="cd-text">Szöveg</label>
+  <textarea id="cd-text" rows="4" placeholder="aGVsbG8=, %C3%A9, 68656c6c6f, eyJ…, 5d41402a…"></textarea>
+  <div class="acts"><label style="margin:0"><input type="radio" name="cd-mode" value="decode" checked style="width:auto"> Dekódolás</label>
+    <label style="margin:0"><input type="radio" name="cd-mode" value="encode" style="width:auto"> Kódolás</label></div>
+  <p class="msg" id="cd-msg"></p><div id="cd-out"></div>
+</section>
+
+<section id="tab-fav" hidden>
+  <p class="desc">A ★ gombbal mentett dorkok. Csak ebben a böngészőben tárolódnak.</p>
+  <div class="acts" id="fav-acts"></div>
+  <p class="msg" id="fav-msg"></p><div id="fav-list"></div>
+</section>
 
 <section id="tab-ref" hidden>
   <label for="ref-q">Keresés a tudástárban</label><input id="ref-q" placeholder="MITRE, Shodan, GDPR…" autocomplete="off">
@@ -1426,9 +1671,50 @@ function dorkCard(d) {
   c.appendChild(el("code", "", d.dork));
   if (d.description) c.appendChild(el("div", "desc", d.description));
   const acts = el("div", "acts");
-  acts.append(openLink(d.search_url, "Keresés"), copyBtn(d.dork));
+  acts.append(openLink(d.search_url, "Keresés"), copyBtn(d.dork), favBtn(d));
   c.appendChild(acts);
   return c;
+}
+// ── favourites (localStorage) ──
+const FAV_KEY = "osint-vault-favs";
+function favs() {
+  try { const v = JSON.parse(localStorage.getItem(FAV_KEY) || "[]"); return Array.isArray(v) ? v.filter((x) => x && typeof x.dork === "string") : []; }
+  catch (_) { return []; }
+}
+function saveFavs(list) {
+  try { localStorage.setItem(FAV_KEY, JSON.stringify(list)); return true; } catch (_) { return false; }
+}
+const isFav = (dork) => favs().some((f) => f.dork === dork);
+function favBtn(d) {
+  const b = el("button", "btn small"); b.type = "button";
+  const paint = () => { const on = isFav(d.dork); b.textContent = on ? "★ Mentve" : "☆ Kedvenc"; b.setAttribute("aria-pressed", String(on)); };
+  b.addEventListener("click", () => {
+    const list = favs();
+    const i = list.findIndex((f) => f.dork === d.dork);
+    if (i >= 0) list.splice(i, 1);
+    else list.push({dork: d.dork, description: d.description || "", category: d.category || ""});
+    saveFavs(list); paint();
+    if (!$("tab-fav").hidden) renderFavs();
+  });
+  paint();
+  return b;
+}
+function renderFavs() {
+  const list = $("fav-list"), acts = $("fav-acts"), msg = $("fav-msg"), items = favs();
+  list.replaceChildren(); acts.replaceChildren();
+  msg.className = items.length ? "msg okmsg" : "msg";
+  msg.textContent = items.length ? `${items.length} mentett dork` : "Még nincs kedvenc. A Dorkok fülön a ☆ gombbal menthetsz.";
+  for (const f of items) {
+    list.appendChild(dorkCard({dork: f.dork, description: f.description, category: f.category,
+      search_url: SEARCH[engine()] + enc(f.dork).replace(/%20/g, "+")}));
+  }
+  if (!items.length) return;
+  const dl = el("a", "btn", "Letöltés (.txt)");
+  dl.href = "data:text/plain;charset=utf-8," + enc(items.map((f) => f.dork).join("\n") + "\n");
+  dl.setAttribute("download", "kedvencek.txt");
+  const clr = el("button", "btn", "Összes törlése"); clr.type = "button";
+  clr.addEventListener("click", () => { if (confirm("Biztosan törlöd az összes kedvencet?")) { saveFavs([]); renderFavs(); } });
+  acts.append(dl, copyBtn(items.map((f) => f.dork).join("\n")), clr);
 }
 function linkCard(l) {
   const c = el("div", "card");
@@ -1508,6 +1794,43 @@ async function loadRef() {
     }
   } catch (e) { if (!stale("ref", t)) msg.textContent = e.message; }
 }
+async function loadEmails() {
+  const name = $("em-name").value.trim(), dom = $("em-domain").value.trim();
+  const out = $("em-out"), msg = $("em-msg"), t = ticket("email");
+  out.replaceChildren(); msg.textContent = "";
+  if (!name || !dom) return;
+  try {
+    const d = await api(`/api/emails?name=${enc(name)}&domain=${enc(dom)}&engine=${enc(engine())}`);
+    if (stale("email", t)) return;
+    out.replaceChildren();
+    const c = el("div", "card");
+    c.appendChild(el("div", "desc", `${d.emails.length} lehetséges cím`));
+    c.appendChild(el("pre", "", d.emails.join("\n")));
+    const acts = el("div", "acts"); acts.appendChild(copyBtn(d.emails.join("\n"))); c.appendChild(acts);
+    out.appendChild(c);
+    out.appendChild(el("div", "cat", "Kereső dorkok"));
+    d.dorks.forEach((x) => out.appendChild(dorkCard(x)));
+  } catch (e) { if (!stale("email", t)) msg.textContent = e.message; }
+}
+async function loadCodec() {
+  const text = $("cd-text").value, mode = document.querySelector("input[name=cd-mode]:checked").value;
+  const out = $("cd-out"), msg = $("cd-msg"), t = ticket("codec");
+  if (!text.trim()) { out.replaceChildren(); msg.textContent = ""; return; }
+  try {
+    const d = await api(`/api/${mode}?text=${enc(text)}`);
+    if (stale("codec", t)) return;
+    out.replaceChildren();
+    msg.className = "msg okmsg";
+    msg.textContent = d.hash && d.hash.length ? "Lehetséges hash: " + d.hash.join(", ") + " (egyirányú, nem dekódolható)" : "";
+    if (!d.results.length && !msg.textContent) { msg.className = "msg"; msg.textContent = "Nem találtam olvasható dekódolást."; }
+    for (const r of d.results) {
+      const c = el("div", "card");
+      c.append(el("div", "desc", r.method), el("pre", "", r.value));
+      const acts = el("div", "acts"); acts.appendChild(copyBtn(r.value)); c.appendChild(acts);
+      out.appendChild(c);
+    }
+  } catch (e) { if (!stale("codec", t)) msg.textContent = e.message; }
+}
 function renderExport() {
   const box = $("export-acts"); box.replaceChildren();
   for (const ext of ["txt", "md", "csv", "json"]) {
@@ -1517,8 +1840,10 @@ function renderExport() {
     box.appendChild(a);
   }
 }
+const SEARCH = {};
 async function init() {
   const meta = await api("/api/meta");
+  Object.assign(SEARCH, meta.search_urls);
   for (const [key, name] of Object.entries(meta.engines)) {
     const o = el("option", "", name); o.value = key; $("engine").appendChild(o);
   }
@@ -1532,6 +1857,7 @@ async function init() {
     document.querySelectorAll("nav button").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
     document.querySelectorAll("main > section").forEach((s) => (s.hidden = s.id !== "tab-" + b.dataset.tab));
     if (b.dataset.tab === "export") renderExport();
+    if (b.dataset.tab === "fav") renderFavs();
     if (b.dataset.tab === "ref" && !$("ref-list").childElementCount) loadRef();
   }));
   $("target").addEventListener("input", () => debounce("dorks", loadDorks));
@@ -1540,7 +1866,11 @@ async function init() {
   $("recon-domain").addEventListener("input", () => debounce("recon", () => loadLinks("recon")));
   $("uname").addEventListener("input", () => debounce("user", () => loadLinks("user")));
   $("ref-q").addEventListener("input", () => debounce("ref", loadRef));
-  $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); renderExport(); });
+  $("em-name").addEventListener("input", () => debounce("email", loadEmails));
+  $("em-domain").addEventListener("input", () => debounce("email", loadEmails));
+  $("cd-text").addEventListener("input", () => debounce("codec", loadCodec));
+  document.querySelectorAll("input[name=cd-mode]").forEach((r) => r.addEventListener("change", loadCodec));
+  $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
   loadDorks();
 }
 init().catch((e) => { $("dorks-msg").textContent = "Hiba: " + e.message; });
@@ -1726,6 +2056,20 @@ def web_route(path: str):
     if route in ("/icon-192.png", "/icon-512.png", "/apple-touch-icon.png", "/favicon.ico"):
         size = {"/icon-512.png": 512, "/apple-touch-icon.png": 180}.get(route, 192)
         return 200, "image/png", png_icon(size), {}
+    if route == "/api/emails":
+        domain = normalize_domain(arg("domain"))
+        if not domain: return bad(f"Érvénytelen domain: {short(arg('domain'))}")
+        name = arg("name")
+        if not ascii_slug(name): return bad("Adj meg egy nevet (Keresztnév Vezetéknév).")
+        return js({"name": name, "domain": domain, "emails": email_candidates(name, domain),
+                   "dorks": [{"category": "E-mail", "dork": d, "description": x, "search_url": search_url(d, eng)}
+                             for d, x in email_dorks(name, domain)]})
+    if route in ("/api/decode", "/api/encode"):
+        text = (qs.get("text", [""])[0] or "")[:4000]
+        if route == "/api/encode":
+            return js({"results": [{"method": m, "value": v} for m, v in encode_all(text)]})
+        return js({"hash": identify_hash(text),
+                   "results": [{"method": m, "value": v} for m, v in decode_all(text)]})
     if route == "/api/reference":
         secs = reference_sections()
         term = arg("q").casefold()
@@ -1739,6 +2083,7 @@ def web_route(path: str):
     if route == "/api/meta":
         return js({"version": VERSION,
                    "engines": {k: v[0] for k, v in SEARCH_ENGINES.items()},
+                   "search_urls": {k: v[1] for k, v in SEARCH_ENGINES.items()},
                    "default_engine": ENGINE,
                    "categories": [{"name": n, "hu": hu, "count": len(items)} for n, hu, items in CATEGORIES],
                    "operators": [{"operator": o, "example": e, "description": d} for o, e, d in OPERATORS]})
@@ -1976,6 +2321,19 @@ def cli_main():
         except (ValueError, OSError) as e:
             err(str(e)); return 1
         ok(f"{n} dork kiírva: {args[1]}"); return 0
+    if cmd == "--emails":
+        if len(args) < 3:
+            err('Használat: --emails "Keresztnév Vezetéknév" domain.hu'); return 1
+        d = normalize_domain(args[-1])
+        if not d: err(f"Érvénytelen domain: {args[-1]}"); return 1
+        name = " ".join(args[1:-1])
+        if not ascii_slug(name): err(f"Érvénytelen név: {name}"); return 1
+        action_emails(name, d); return 0
+    if cmd in ("--decode", "--encode"):
+        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz szöveg kell."); return 1
+        text = " ".join(args[1:])
+        action_codec(cmd[2:], text)
+        return 0 if (decode_all(text) or identify_hash(text)) or cmd == "--encode" else 1
     if cmd in ("--recon", "--username", "--find"):
         if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell. Használd: --help"); return 1
         val = " ".join(args[1:])
@@ -2063,6 +2421,8 @@ MENU = [
     ("29", C.BLUE, "Exportálás (txt/md/csv/json)", action_export),
     ("30", C.BLUE, "Keresőmotor váltása", action_engine),
     ("31", C.BLUE, "Webes felület indítása", action_serve),
+    ("32", C.BLUE, "E-mail formátumok", action_emails),
+    ("33", C.BLUE, "Dekódoló / kódoló / hash", action_codec),
 ]
 
 

@@ -36,6 +36,10 @@ python3 dork.py --help   # az összes kapcsoló
 | `--find <szó>` | 28 | keresés a dorkok, leírások és operátorok között |
 | `--export <fájl>` | 29 | mentés `.txt`, `.md`, `.csv` vagy `.json` fájlba (a CSV/JSON a kész keresési linket is tartalmazza) |
 | `--engine <név>` | 30 | keresőmotor: `google` (alapértelmezett), `bing`, `ddg`, `yandex` |
+| `--serve` | 31 | webes felület (lásd lent) |
+| `--emails "<Keresztnév Vezetéknév>" <domain>` | 32 | 15 lehetséges céges e-mail-formátum (ékezetmentesítve) + kereső dorkok |
+| `--decode <szöveg>` | 33 | Base64, Base64url, URL, hex, bináris, HTML-entitás, JWT, ROT13 felismerése és visszafejtése; hash-típus azonosítása (MD5, SHA-1/256/512, bcrypt, Argon2, shadow …) |
+| `--encode <szöveg>` | 33 | kódolás az összes fenti formátumba |
 
 Példák:
 
@@ -45,7 +49,12 @@ python3 dork.py --export example.csv --target example.com
 python3 dork.py --recon example.com --engine ddg
 python3 dork.py --username john_doe
 python3 dork.py --find password
+python3 dork.py --emails "Péter Kovács" example.com
+python3 dork.py --decode aGVsbG8gdmlsw6Fn
 ```
+
+A hash-azonosítás a formátum és a hossz alapján tippel (pl. a 32 hexa karakter lehet MD5 vagy NTLM is);
+a hash egyirányú, nem visszafejthető.
 
 A kapcsolós mód nem törli a képernyőt és nem vár Enterre, így a kimenet fájlba vagy csővezetékbe irányítható
 (pl. `python3 dork.py --list > dorkok.txt`). A színeket a `NO_COLOR=1` környezeti változó kapcsolja ki.
@@ -59,7 +68,9 @@ python3 dork.py --serve                 # http://localhost:8080 — csak erről 
 python3 dork.py --serve --port 9000
 ```
 
-Fülek: Dorkok (cél domain + szűrés), Builder, Domain recon, Felhasználónév, Operátorok, Tudástár, Export.
+Fülek: Dorkok (cél domain + szűrés), Builder, Domain recon, Felhasználónév, Operátorok, E-mail, Kódolás,
+Kedvencek, Tudástár, Export. A **☆ Kedvenc** gombbal dorkokat menthetsz; ezek csak a böngésződben tárolódnak
+(localStorage), és a Kedvencek fülön letölthetők.
 A **Tudástár** a terminálos menü összes referencia-anyagát tartalmazza (eszközök, MITRE, Threat Intelligence,
 tracking, forensics, jog, forráskönyv stb.), kereshetően.
 

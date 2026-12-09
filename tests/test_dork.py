@@ -4,6 +4,7 @@ Run:  python -m unittest discover -s tests -v
 """
 import io
 import json
+import re
 import csv
 import os
 import tempfile
@@ -858,6 +859,131 @@ class TestKnowledgeBaseAndPWA(unittest.TestCase):
         html = dork.web_route("/")[2].decode()
         self.assertIn('rel="manifest"', html)
         self.assertIn('data-tab="ref"', html)
+
+
+class TestEmailsAndCodec(unittest.TestCase):
+    def test_slug(self):
+        self.assertEqual(dork.ascii_slug("Kovács-Nagy Őrs Ügyes"), "kovacsnagyorsugyes")
+        self.assertEqual(dork.ascii_slug("  ...  "), "")
+
+    def test_email_candidates(self):
+        e = dork.email_candidates("Péter Kovács", "acme.hu")
+        self.assertEqual(e[:4], ["peter.kovacs@acme.hu", "peterkovacs@acme.hu",
+                                 "p.kovacs@acme.hu", "pkovacs@acme.hu"])
+        self.assertEqual(len(e), len(set(e)))
+        self.assertTrue(all(re.fullmatch(r"[a-z0-9._-]+@acme\.hu", x) for x in e))
+        self.assertEqual(dork.email_candidates("Áron", "acme.hu"), ["aron@acme.hu"])
+        self.assertEqual(dork.email_candidates("  ", "acme.hu"), [])
+        # middle names: first + last word are used
+        self.assertEqual(dork.email_candidates("Anna Mária Szabó", "x.hu")[0], "anna.szabo@x.hu")
+        # one-letter names must not produce duplicates
+        e = dork.email_candidates("A B", "x.hu")
+        self.assertEqual(len(e), len(set(e)))
+
+    def test_email_dorks(self):
+        rows = dork.email_dorks("Péter Kovács", "acme.hu")
+        self.assertEqual(rows[0][0], '"Péter Kovács" "@acme.hu"')
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(len(dork.email_dorks("", "acme.hu")), 4)
+        for d, _ in rows:
+            self.assertEqual(d.count('"') % 2, 0)
+
+    def dec(self, text):
+        return dict(dork.decode_all(text))
+
+    def test_decode(self):
+        self.assertEqual(self.dec("aGVsbG8gdmlsw6Fn"), {"Base64": "hello világ"})
+        self.assertEqual(self.dec("aGVsbG8_"), {"Base64url": "hello?"})
+        self.assertEqual(self.dec("hello%20vil%C3%A1g")["URL"], "hello világ")
+        self.assertEqual(self.dec("0x68:65:6c:6c:6f")["Hex"], "hello")
+        self.assertEqual(self.dec("01101000 01101001")["Bináris"], "hi")
+        self.assertEqual(self.dec("&lt;b&gt; &amp;")["HTML-entitás"], "<b> &")
+        self.assertEqual(self.dec("uryyb"), {"ROT13": "hello"})
+        jwt = self.dec("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig")["JWT"]
+        self.assertIn('"alg": "HS256"', jwt)
+        self.assertIn('"sub": "123"', jwt)
+        # no false positives
+        self.assertEqual(self.dec(""), {})
+        self.assertEqual(self.dec("§§§"), {})
+        self.assertNotIn("Hex", self.dec("deadbeef"))            # not readable text
+        self.assertEqual(self.dec("5d41402abc4b2a76b9719d911017c592"), {})  # a hash: no ROT13 noise
+        self.assertNotIn("JWT", self.dec("a.b.c"))
+
+    def test_encode_roundtrip(self):
+        for text in ("Hé! árvíztűrő tükörfúrógép", "a&b <c> \"d\"", "x"):
+            enc = dict(dork.encode_all(text))
+            self.assertEqual(len(enc), 7)
+            for method in ("Base64", "Base64url", "URL", "Hex", "Bináris", "HTML-entitás"):
+                with self.subTest(text=text, method=method):
+                    back = dict(dork.decode_all(enc[method]))
+                    if enc[method] == text:      # e.g. HTML escaping of plain text is a no-op
+                        continue
+                    self.assertIn(text, back.values(), (method, enc[method], back))
+        self.assertEqual(dork.encode_all(""), [])
+
+    def test_identify_hash(self):
+        import hashlib
+        h = lambda name: getattr(hashlib, name)(b"x").hexdigest()
+        self.assertEqual(dork.identify_hash(h("md5")), ["MD5 / NTLM / MD4"])
+        self.assertEqual(dork.identify_hash(h("sha1").upper()), ["SHA-1 / RIPEMD-160"])
+        self.assertEqual(dork.identify_hash(h("sha256")), ["SHA-256 / SHA3-256 / BLAKE2s"])
+        self.assertEqual(dork.identify_hash(h("sha512")), ["SHA-512 / SHA3-512 / BLAKE2b / Whirlpool"])
+        self.assertEqual(dork.identify_hash("$2b$12$" + "a" * 53), ["bcrypt"])
+        self.assertEqual(dork.identify_hash("$argon2id$v=19$m=65536,t=3,p=4$abc$def"), ["Argon2"])
+        self.assertEqual(dork.identify_hash("$6$salt$" + "a" * 86), ["SHA-512 crypt (Linux /etc/shadow)"])
+        self.assertEqual(dork.identify_hash("hello"), [])
+        self.assertEqual(dork.identify_hash("abc"), [])
+
+    def test_web_routes(self):
+        get = lambda p, st=200: (lambda r: (self.assertEqual(r[0], st, r[2][:200]), json.loads(r[2]))[1])(dork.web_route(p))
+        d = get("/api/emails?name=P%C3%A9ter+Kov%C3%A1cs&domain=www.acme.hu&engine=bing")
+        self.assertEqual(d["domain"], "acme.hu")
+        self.assertEqual(d["emails"][0], "peter.kovacs@acme.hu")
+        self.assertTrue(d["dorks"][0]["search_url"].startswith("https://www.bing.com/"))
+        get("/api/emails?name=&domain=acme.hu", 400)
+        get("/api/emails?name=x&domain=rossz", 400)
+        d = get("/api/decode?text=5d41402abc4b2a76b9719d911017c592")
+        self.assertEqual((d["hash"], d["results"]), (["MD5 / NTLM / MD4"], []))
+        d = get("/api/decode?text=aGVsbG8%3D")
+        self.assertEqual(d["results"], [{"method": "Base64", "value": "hello"}])
+        self.assertEqual(len(get("/api/encode?text=x")["results"]), 7)
+        self.assertEqual(get("/api/encode?text=")["results"], [])
+        long = get("/api/encode?text=" + "a" * 10000)["results"][0]["value"]
+        self.assertLessEqual(len(long), 4000 * 4 // 3 + 4)          # input capped at 4000 chars
+        m = get("/api/meta")
+        self.assertEqual(set(m["search_urls"]), set(dork.SEARCH_ENGINES))
+
+    def test_cli(self):
+        r = run(["--emails", "Péter", "Kovács", "acme.hu"])
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("peter.kovacs@acme.hu", r.stdout.decode("utf-8"))
+        self.assertEqual(run(["--emails", "acme.hu"]).returncode, 1)
+        self.assertEqual(run(["--emails", "Péter", "rossz"]).returncode, 1)
+        self.assertEqual(run(["--emails", "...", "acme.hu"]).returncode, 1)
+        r = run(["--decode", "aGVsbG8gdmlsw6Fn"])
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("hello világ", r.stdout.decode("utf-8"))
+        r = run(["--decode", "5d41402abc4b2a76b9719d911017c592"])
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("MD5", r.stdout.decode("utf-8"))
+        self.assertEqual(run(["--decode", "§§§"]).returncode, 1)
+        r = run(["--encode", "Hé!"])
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("SMOpIQ==", r.stdout.decode("utf-8"))
+        self.assertEqual(run(["--decode"]).returncode, 1)
+        self.assertEqual(run(["--encode"]).returncode, 1)
+
+    def test_menus(self):
+        drive = InteractiveBase.drive
+        t = InteractiveBase(); t.drive = drive.__get__(t)
+        out, cp, _ = t.drive(dork.action_emails, ["Péter Kovács", "acme.hu", "0"])
+        self.assertIn("peter.kovacs@acme.hu", cp.call_args_list[0][0][0])
+        out, _, _ = t.drive(dork.action_codec, ["1", "aGVsbG8=", ""])
+        self.assertIn("hello", out)
+        out, _, _ = t.drive(dork.action_codec, ["2", "x", ""])
+        self.assertIn("eA==", out)
+        out, _, _ = t.drive(dork.action_codec, ["9", ""])
+        self.assertIn("Érvénytelen", out)
 
 
 if __name__ == "__main__":
