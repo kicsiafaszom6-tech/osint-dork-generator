@@ -96,6 +96,10 @@ jobs:
           for site in https://github.com https://www.python.org http://neverssl.com; do
             echo "::group::$site"; python dork.py --webcheck "$site" || [ $? -eq 2 ]; echo "::endgroup::"
           done
+          echo "::group::subdomains"; python dork.py --subdomains python.org | tail -25; echo "::endgroup::"
+          echo "::group::wayback"; python dork.py --wayback python.org | head -40; echo "::endgroup::"
+          echo "::group::robots"; python dork.py --robots https://www.python.org | head -40; echo "::endgroup::"
+          echo "::group::update check"; python dork.py --check-update || true; echo "::endgroup::"
 
   publish:
     # Only main, and only after every test above passed: the server's updater receives tested images only.

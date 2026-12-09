@@ -26,7 +26,7 @@ python3 dork.py --help   # az összes kapcsoló
 | `--ti`, `--tracking`, `--practical`, `--metadata`, `--ai`, `--socmint`, `--weblayers`, `--forensics`, `--legal`, `--book` | Khera, Prasad & Kwanoran (2024) |
 | `--selftest` | ellenőrzi a Pythont, a platformot és a vágólapot |
 
-### Új funkciók (v2.1)
+### Új funkciók (v2.1–v3.0)
 
 | Kapcsoló | Menü | Mit csinál |
 |---|---|---|
@@ -51,7 +51,11 @@ python3 dork.py --help   # az összes kapcsoló
 | `--exif <kép>` | 41 | JPEG/TIFF metaadat: gyártó, típus, objektív, sorozatszám, dátum, expozíció, GPS + térképlinkek; a weben a kép nem töltődik fel |
 | `--time <érték>` | 42 | Unix (s/ms/µs), Windows FILETIME, WebKit/Chrome, ISO 8601, EXIF-dátum, e-mail dátum vagy `most` → UTC, Budapest, New York (nyári időszámítással), hét napja, relatív idő |
 | `--note <szöveg>` / `--notes` | 43 | nyomozási napló időbélyeggel, Markdown fájlba (`~/osint-naplo.md`, vagy `OSINT_VAULT_NOTES`); a weben a böngészőben tárolva, minden dorknál „Naplóba” gomb |
-| `--webcheck <url>` | 44 | **weboldal-ellenőrző**: ténylegesen lekéri az oldalt, és csak ellenőrzött hibát jelez, bizonyítékkal (a szerver válasza) és a hibás oldal linkjével: HTTPS és tanúsítvány, HTTP→HTTPS átirányítás, biztonsági fejlécek, sütik, CORS, verziószivárgás, könyvtárlistázás, vegyes tartalom, nyilvános `.git`/`.env`/adatbázis-mentés/`phpinfo` (tartalom-aláírással és kontrollkéréssel, hogy ne legyen téves találat). Kilépési kód: 2, ha súlyos hibát talált. Csak saját vagy engedéllyel vizsgált oldalra! |
+| `--webcheck <url>` | 44 | **weboldal-ellenőrző**: ténylegesen lekéri az oldalt, és csak ellenőrzött hibát jelez, bizonyítékkal (a szerver válasza) és a hibás oldal linkjével: HTTPS és tanúsítvány, HTTP→HTTPS átirányítás, biztonsági fejlécek, sütik, CORS, verziószivárgás, könyvtárlistázás, vegyes tartalom, nyilvános `.git`/`.env`/adatbázis-mentés/`phpinfo` (tartalom-aláírással és kontrollkéréssel, hogy ne legyen téves találat). A válaszból felismert **technológiákat** is listázza (szerver, nyelv, CMS, keretrendszer, CDN, analitika), mindegyiket a forrás-fejléccel/kódrészlettel. Kilépési kód: 2, ha súlyos hibát talált. Csak saját vagy engedéllyel vizsgált oldalra! |
+| `--subdomains <domain>` | 45 | **aldomain-kereső** a nyilvános tanúsítvány-naplókból (crt.sh): minden név valódi tanúsítványban szerepelt; első/utolsó tanúsítvány dátuma, aktív/lejárt, ★ az érzékeny nevekre (admin, dev, vpn, staging, git …) |
+| `--wayback <domain>` | 46 | **archívum** (Wayback Machine): első és utolsó mentés, évenként egy mentés, és az archivált dokumentumok, adatbázis-mentések, konfigurációs fájlok, amiket az oldalról már levettek |
+| `--robots <url>` | 47 | **robots.txt + sitemap**: a keresők elől elrejtett útvonalak, a sitemap(ek) összes URL-je (sitemap-index és `.gz` is), ★ az érdekes útvonalakra |
+| `--update` / `--check-update` | 48 | **frissítés** a GitHubról: csak a `main` ág tesztelt, hibátlanul lefordítható változatát telepíti, a régit `dork.py.bak`-ként megtartja, régebbi verzióra soha nem ír vissza |
 
 Példák:
 
@@ -74,7 +78,9 @@ a hash egyirányú, nem visszafejthető.
 A kapcsolós mód nem törli a képernyőt és nem vár Enterre, így a kimenet fájlba vagy csővezetékbe irányítható
 (pl. `python3 dork.py --list > dorkok.txt`). A színeket a `NO_COLOR=1` környezeti változó kapcsolja ki.
 
-## Webes felület (v2.1)
+## Webes felület (v3.0)
+
+**Mindig friss:** a nyitva hagyott oldal 5 percenként (és amikor visszaváltasz a lapra) megnézi, van-e új verzió a szerveren. Ha van, alul megjelenik az „Új verzió érhető el – Frissítés” sáv; ha a lap a háttérben volt, magától újratölt. A kedvencek és a napló megmaradnak.
 
 A program webszerverként is fut, így böngészőből (telefonról is) használható. Ez sem igényel semmilyen telepítést.
 

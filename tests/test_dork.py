@@ -906,7 +906,7 @@ class TestKnowledgeBaseAndPWA(unittest.TestCase):
         st, ctype, body, extra = dork.web_route("/sw.js")
         self.assertEqual(st, 200)
         self.assertIn("javascript", ctype)
-        self.assertIn(dork.VERSION, body.decode())
+        self.assertIn("osint-vault-" + dork.BUILD, body.decode())     # cache name follows every page change
         csp = dork._CSP
         self.assertIn("manifest-src 'self'", csp)
         self.assertIn("worker-src 'self'", csp)
@@ -1537,14 +1537,27 @@ class _SiteHandler(http.server.BaseHTTPRequestHandler):
                 self.send_response(200); self.end_headers(); self.wfile.write(files[p]); return
             if p == "/":
                 self.send_response(200)
-                for k, v in (("Content-Type", "text/html"), ("Server", "nginx/1.18.0"), ("X-Powered-By", "PHP/7.4.3"),
+                for k, v in (("Content-Type", "text/html"), ("X-Powered-By", "PHP/7.4.3"),
                              ("Set-Cookie", "session=abc; Path=/")):
                     self.send_header(k, v)
                 origin = self.headers.get("Origin", "")
                 if re.fullmatch(r"https://[A-Za-z0-9.-]{1,100}", origin):      # reflect any (valid) origin
                     self.send_header("Access-Control-Allow-Origin", origin)
                     self.send_header("Access-Control-Allow-Credentials", "true")
-                self.end_headers(); self.wfile.write(b"<html><head><title>Index of /</title></head></html>"); return
+                self.end_headers(); self.wfile.write(b'<html><head><title>Index of /</title><meta name="generator" '
+                                                     b'content="WordPress 5.8.1"><link href="/wp-content/x.css"></head></html>'); return
+            self.send_response(404); self.end_headers(); return
+        if mode == "robots":
+            import gzip
+            sm = (b"<urlset><url><loc>%s/about</loc></url><url><loc> %s/admin/panel </loc></url>"
+                  b"<url><loc>%s/backup/2023.zip</loc></url></urlset>") % ((self.server.base.encode(),) * 3)
+            files = {"/robots.txt": (b"# comment\nUser-agent: *\nUser-agent: Googlebot\nDisallow: /admin/\n"
+                                     b"Disallow: /tmp*.php$\nAllow: /public\n\nUser-agent: BadBot\nDisallow: /\n"
+                                     b"Sitemap: /sitemap_index.xml\n"),
+                     "/sitemap_index.xml": b"<sitemapindex><sitemap><loc>/sm1.xml.gz</loc></sitemap></sitemapindex>",
+                     "/sm1.xml.gz": gzip.compress(sm)}
+            if p in files:
+                self.send_response(200); self.end_headers(); self.wfile.write(files[p]); return
             self.send_response(404); self.end_headers(); return
         if mode == "catchall":
             self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers()
@@ -1560,7 +1573,201 @@ class _SiteHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(b"<!doctype html><html></html>")
 
     def version_string(self):
-        return "nginx" if self.server.mode == "good" else "BaseHTTP"
+        return {"good": "nginx", "vuln": "nginx/1.18.0"}.get(self.server.mode, "BaseHTTP")
+
+
+class FakeHeaders(dict):
+    def get_all(self, k):
+        v = self.get(k)
+        return v if isinstance(v, list) else ([v] if v else None)
+
+
+class TestNewSources(unittest.TestCase):
+    """Subdomains, archive, robots/sitemap, tech fingerprint, self-update, version polling."""
+
+    def fake_get(self, responses):
+        calls = []
+
+        def get(url, timeout=25.0, limit=8000000, cache=True):
+            calls.append(url)
+            for key, val in responses:
+                if key in url: return val
+            return None, "nincs hálózat"
+        return calls, get
+
+    def test_subdomains_from_ct_logs(self):
+        rows = [{"name_value": "www.example.com\n*.dev.example.com", "not_before": "2020-01-01T00:00:00", "not_after": "2099-01-01T00:00:00"},
+                {"name_value": "admin.example.com", "not_before": "2019-05-01", "not_after": "2020-05-01"},
+                {"name_value": "evil.com\nexample.com.evil.com\nbad name.example.com", "not_before": "", "not_after": ""},
+                {"name_value": "WWW.EXAMPLE.COM.", "not_before": "2018-01-01", "not_after": "2019-01-01"}, "junk", {"name_value": 5}]
+        calls, get = self.fake_get([("crt.sh", (json.dumps(rows).encode(), None))])
+        with mock.patch.object(dork, "_http_get", get):
+            r = dork.subdomains("example.com")
+        names = [d["name"] for d in r["subdomains"]]
+        self.assertEqual(names, ["admin.example.com", "dev.example.com", "www.example.com"])
+        www = r["subdomains"][2]
+        self.assertEqual((www["certs"], www["first"], www["last"], www["active"]), (2, "2018-01-01", "2099-01-01", True))
+        self.assertTrue(r["subdomains"][1]["wildcard"])
+        self.assertEqual(r["subdomains"][0]["interesting"], "admin")
+        self.assertFalse(r["subdomains"][0]["active"])
+        self.assertIn("q=%25.example.com", calls[0])
+        for bad in ((b"<html>502</html>", None), (b'{"a":1}', None), (None, "A szolgáltatás nem érhető el: x")):
+            with mock.patch.object(dork, "_http_get", lambda *a, **k: bad):
+                self.assertIn("error", dork.subdomains("example.com"))
+
+    def test_wayback(self):
+        first = [["timestamp", "original", "statuscode"], ["19990101000000", "http://example.com/", "200"]]
+        last = [["timestamp", "original", "statuscode"], ["20260101000000", "https://example.com/", "200"]]
+        years = first + [["20100505000000", "http://example.com/", "200"]]
+        files = [["timestamp", "original", "mimetype"], ["20150101000000", "http://example.com/old/backup.sql", "text/plain"], ["bad"]]
+        calls, get = self.fake_get([("&limit=1", (json.dumps(first).encode(), None)), ("limit=-1", (json.dumps(last).encode(), None)),
+                                    ("collapse=timestamp", (json.dumps(years).encode(), None)), ("matchType=prefix", (json.dumps(files).encode(), None))])
+        with mock.patch.object(dork, "_http_get", get):
+            r = dork.wayback("example.com")
+        self.assertEqual(r["first"], {"date": "1999-01-01", "url": "https://web.archive.org/web/19990101000000/http://example.com/"})
+        self.assertEqual(r["last"]["date"], "2026-01-01")
+        self.assertEqual([y["year"] for y in r["years"]], ["1999", "2010"])
+        self.assertEqual(r["files"][0]["name"], "http://example.com/old/backup.sql")
+        self.assertEqual(r["unknown"], [])
+        calls, get = self.fake_get([("&limit=1", (json.dumps(first).encode(), None))])
+        with mock.patch.object(dork, "_http_get", get):
+            r = dork.wayback("example.com")
+        self.assertTrue(r["first"] and r["unknown"])            # partial answer, failures named
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (None, "le")):
+            self.assertEqual(dork.wayback("example.com"), {"error": "le"})
+
+    def test_robots_and_sitemap(self):
+        base = TestWebCheck.site("robots")
+        TestWebCheck.servers[-1].base = base
+        r = dork.robots_check(base, allow_private=True)
+        rules = {x["path"]: x for x in r["rules"]}
+        self.assertEqual(rules["/admin/"]["agent"], "*, Googlebot")
+        self.assertEqual(rules["/admin/"]["interesting"], "admin")
+        self.assertEqual(rules["/tmp*.php$"]["url"], base + "/tmp")
+        self.assertEqual(rules["/public"]["type"], "allow")
+        self.assertEqual(rules["/"]["agent"], "BadBot")
+        self.assertEqual(r["total_urls"], 3)
+        self.assertEqual(r["urls"][1], base + "/admin/panel")
+        self.assertEqual([x["why"] for x in r["interesting_urls"]], ["admin", "backup"])
+        self.assertTrue(r["sitemaps"][0].get("index"))
+        self.assertIn("error", dork.robots_check(base))                       # private address: refused by default
+        self.assertIn("error", dork.robots_check("http://["))
+        none = dork.robots_check(TestWebCheck.site("good"), allow_private=True)  # 404 robots, no sitemap
+        self.assertEqual((none["rules"], none["total_urls"]), ([], 0))
+
+    def test_tech_fingerprint(self):
+        h = FakeHeaders({"Server": "nginx/1.18.0", "X-Powered-By": "PHP/7.4.3", "CF-Ray": "abc",
+                         "Set-Cookie": ["PHPSESSID=1; Path=/", "wordpress_logged_in=x"]})
+        body = (b'<html><meta name="generator" content="WordPress 6.4.2" />'
+                b'<link href="/wp-content/themes/x.css"><script src="/js/jquery-3.6.0.min.js"></script>')
+        names = [t["name"] for t in dork.detect_tech(h, body)]
+        for n in ("nginx 1.18.0", "PHP 7.4.3", "Cloudflare", "WordPress", "jQuery 3.6.0"):
+            self.assertIn(n, names)
+        self.assertEqual(names.count("WordPress"), 1)
+        self.assertEqual(names.count("PHP 7.4.3") + names.count("PHP"), 2)    # header with version, cookie without
+        self.assertEqual(dork.detect_tech(FakeHeaders(), b""), [])
+        self.assertEqual(dork.detect_tech(None, b"x" * 10), [])
+
+    def test_web_routes(self):
+        with mock.patch.object(dork, "subdomains", lambda d: {"domain": d, "total": 0, "subdomains": []}):
+            st, _, body, _ = dork.web_route("/api/subdomains?q=https://Example.com/x")
+        self.assertEqual((st, json.loads(body)["domain"]), (200, "example.com"))
+        self.assertEqual(dork.web_route("/api/subdomains?q=")[0], 400)
+        self.assertEqual(dork.web_route("/api/wayback?q=not a domain")[0], 400)
+        with mock.patch.object(dork, "wayback", lambda d: {"error": "le"}):
+            self.assertEqual(dork.web_route("/api/wayback?q=example.com")[0], 502)
+        self.assertEqual(dork.web_route("/api/robots?q=127.0.0.1")[0], 400)    # private target refused
+        taken = [dork._EXT_SLOTS.acquire(blocking=False) for _ in range(4)]
+        try:
+            self.assertEqual(dork.web_route("/api/subdomains?q=example.com")[0], 429)
+        finally:
+            for ok_ in taken:
+                if ok_: dork._EXT_SLOTS.release()
+        v = json.loads(dork.web_route("/api/version")[2])
+        self.assertEqual(v, {"version": dork.VERSION, "build": dork.BUILD})
+        page = dork.web_route("/")[2].decode()
+        self.assertIn(f'const BUILD = "{dork.BUILD}"', page)
+        for tab in ("subs", "archive", "robots"):
+            self.assertIn(f'data-tab="{tab}"', page); self.assertIn(f'id="tab-{tab}"', page)
+
+    def test_http_get_cache_and_errors(self):
+        class R:
+            def __init__(self, b): self.b = b
+            def read(self, n): return self.b[:n]
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+        opened = []
+
+        class Opener:
+            def open(self, req, timeout=None):
+                opened.append(req.full_url)
+                if "big" in req.full_url: return R(b"x" * 20)
+                if "down" in req.full_url: raise dork.urllib.error.URLError("offline")
+                return R(b"ok")
+        dork._EXT_CACHE.clear()
+        with mock.patch.object(dork.urllib.request, "build_opener", lambda *a: Opener()):
+            self.assertEqual(dork._http_get("https://x.test/a"), (b"ok", None))
+            self.assertEqual(dork._http_get("https://x.test/a"), (b"ok", None))
+            self.assertEqual(len(opened), 1)                                       # second answer from cache
+            self.assertEqual(dork._http_get("https://x.test/a", cache=False), (b"ok", None))
+            self.assertIn("Túl nagy", dork._http_get("https://x.test/big", limit=10)[1])
+            self.assertIn("offline", dork._http_get("https://x.test/down")[1])
+        dork._EXT_CACHE.clear()
+
+    @staticmethod
+    def read(path):
+        with open(path, "rb") as f: return f.read()
+
+    def test_self_update(self):
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d)
+        target = os.path.join(d, "dork.py")
+        with open(target, "w") as f: f.write("old")
+        good = b'VERSION = "99.0"\ndef main(): pass\n'
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (good, None)):
+            self.assertEqual(dork.check_update()["status"], "newer")
+            ok_, msg = dork.self_update(target)
+        self.assertTrue(ok_, msg)
+        self.assertEqual(self.read(target), good)
+        self.assertEqual(self.read(target + ".bak"), b"old")
+        for bad, why in ((b"def main(:\n", "hibás"), (b'print("hi")\n', "nem az OSINT Vault"), (b"\xff\xfe", "hibás")):
+            with mock.patch.object(dork, "_http_get", lambda *a, **k: (bad, None)):
+                ok_, msg = dork.self_update(target)
+            self.assertFalse(ok_); self.assertIn(why, msg)
+        self.assertEqual(self.read(target), good)                                 # never overwritten with junk
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (b'VERSION = "0.1"\ndef main(): pass\n', None)):
+            ok_, msg = dork.self_update(target)
+        self.assertFalse(ok_); self.assertIn("régebbi", msg)
+        with open(os.path.abspath(dork.__file__), "rb") as f: me = f.read()
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (me, None)):
+            self.assertEqual(dork.check_update()["status"], "same")
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (None, "offline")):
+            self.assertEqual(dork.self_update(target), (False, "offline"))
+
+    def test_cli_flags(self):
+        def run(*argv):
+            buf = io.StringIO()
+            with mock.patch.object(sys, "argv", ["dork.py", *argv]), redirect_stdout(buf):
+                rc = dork.cli_main()
+            dork.CLI_MODE = False
+            return rc, buf.getvalue()
+        with mock.patch.object(dork, "subdomains", lambda d: {"domain": d, "total": 1, "active": 1, "interesting": 1,
+                               "subdomains": [{"name": "vpn." + d, "first": "2020-01-01", "last": "2099-01-01", "certs": 1,
+                                               "wildcard": False, "active": True, "interesting": "vpn"}], "source": ""}):
+            rc, out = run("--subdomains", "example.com")
+        self.assertEqual(rc, 0); self.assertIn("vpn.example.com", out)
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (None, "offline")):
+            self.assertEqual(run("--wayback", "example.com")[0], 1)
+            self.assertEqual(run("--check-update")[0], 1)
+            self.assertEqual(run("--update")[0], 1)
+        self.assertEqual(run("--subdomains")[0], 1)
+        self.assertEqual(run("--wayback", "no domain")[0], 1)
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (b'VERSION = "99.0"\ndef main(): pass\n', None)):
+            self.assertEqual(run("--check-update")[0], 3)
+        base = TestWebCheck.site("robots"); TestWebCheck.servers[-1].base = base
+        rc, out = run("--robots", base)
+        self.assertEqual(rc, 0); self.assertIn("/admin/", out)
+        keys = [m[0] for m in dork.MENU if m]
+        self.assertEqual(keys[-4:], ["45", "46", "47", "48"])
 
 
 class TestLinearRegexes(unittest.TestCase):
@@ -1622,6 +1829,10 @@ class TestWebCheck(unittest.TestCase):
         self.assertTrue(git["url"].endswith("/.git/HEAD"))
         for f in r["findings"]:
             self.assertTrue(f["evidence"] and f["fix"] and f["url"].startswith("http"), f)
+        tech = {x["name"]: x["evidence"] for x in r["tech"]}
+        self.assertEqual(tech["nginx 1.18.0"], "Server: nginx/1.18.0")
+        self.assertEqual(tech["PHP 7.4.3"], "X-Powered-By: PHP/7.4.3")
+        self.assertIn("WordPress 5.8.1", tech["WordPress"])
 
     def test_catch_all_site_gives_no_false_file_findings(self):
         r = dork.web_check(self.site("catchall") + "/", allow_private=True, timeout=5)

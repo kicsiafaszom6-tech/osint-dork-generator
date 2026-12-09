@@ -26,7 +26,7 @@ if os.name == 'nt':
     os.system('')
 
 
-VERSION = "2.1"
+VERSION = "3.0"
 
 
 # ── Colors ─────────────────────────────────────────────
@@ -765,6 +765,10 @@ def action_help():
         ("--time <érték>", "időbélyeg: Unix, FILETIME, WebKit, ISO, e-mail dátum, most"),
         ("--note <szöveg>", "bejegyzés a nyomozási naplóba (--notes: kiírja)"),
         ("--webcheck <url>", "weboldal biztonsági ellenőrzése: csak ellenőrzött hibák, bizonyítékkal"),
+        ("--subdomains <domain>", "aldomainek tanúsítvány-naplókból (crt.sh)"),
+        ("--wayback <domain>", "Wayback Machine: első/utolsó mentés, évek, elfelejtett fájlok"),
+        ("--robots <url>", "robots.txt szabályok + sitemap URL-ek, érdekes útvonalak"),
+        ("--update", "frissítés a legújabb tesztelt verzióra (--check-update: csak ellenőrzés)"),
         ("--serve", "webes felület (--host, --port; jelszó: OSINT_VAULT_PASSWORD)"),
         ("--version", "verzió"),
         ("-h, --help", "ez a súgó"),
@@ -2909,7 +2913,7 @@ def web_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> di
     if any(f["level"] == "magas" for f in findings) and grade in ("A", "B", "C"): grade = "D"
     return {"input": raw, "final_url": final, "status": status, "chain": chain, "grade": grade, "score": score,
             "findings": findings, "passed": passed, "unknown": unknown,
-            "server": server or None}
+            "server": server or None, "tech": detect_tech(headers, body)}
 
 
 def action_webcheck(raw: Optional[str] = None, result: Optional[dict] = None):
@@ -2937,12 +2941,424 @@ def action_webcheck(raw: Optional[str] = None, result: Optional[dict] = None):
     print()
     for x in r["passed"]: ok(x)
     for x in r["unknown"]: info("Nem ellenőrizhető: " + x)
+    if r.get("tech"):
+        print(f"\n  {C.BOLD}Technológiák{C.RESET} {C.GRAY}(amit a válasz maga elárul){C.RESET}")
+        for t in r["tech"]: print(f"    {C.CYAN}{t['name']:<26}{C.RESET} {C.GRAY}{t['evidence']}{C.RESET}")
     print()
     links = [(f"{f['title']}", f["url"]) for f in r["findings"]]
     if links and not CLI_MODE:
         print_links(links); print(); pick_links(links)
     else:
         pause()
+
+
+# ── technology fingerprint (headers + page source; every hit names its evidence) ──
+_TECH_HEADERS = (   # header, regex on value, name, keep version
+    ("Server", r"(?i)^nginx(?:/([\d.]{1,20}))?", "nginx"), ("Server", r"(?i)^apache(?:/([\d.]{1,20}))?", "Apache"),
+    ("Server", r"(?i)^microsoft-iis(?:/([\d.]{1,20}))?", "Microsoft IIS"), ("Server", r"(?i)^litespeed", "LiteSpeed"),
+    ("Server", r"(?i)^openresty(?:/([\d.]{1,20}))?", "OpenResty"), ("Server", r"(?i)^caddy", "Caddy"),
+    ("Server", r"(?i)^cloudflare", "Cloudflare"), ("Server", r"(?i)^gws", "Google Web Server"),
+    ("Server", r"(?i)^github\.com", "GitHub Pages"), ("Server", r"(?i)^vercel", "Vercel"),
+    ("Server", r"(?i)^netlify", "Netlify"), ("Server", r"(?i)^amazons3", "Amazon S3"),
+    ("X-Powered-By", r"(?i)php(?:/([\d.]{1,20}))?", "PHP"), ("X-Powered-By", r"(?i)express", "Express (Node.js)"),
+    ("X-Powered-By", r"(?i)asp\.net", "ASP.NET"), ("X-Powered-By", r"(?i)next\.js(?: ([\d.]{1,20}))?", "Next.js"),
+    ("X-AspNet-Version", r"([\d.]{1,20})", "ASP.NET"), ("X-Drupal-Cache", r".", "Drupal"),
+    ("X-Shopify-Stage", r".", "Shopify"), ("X-Vercel-Id", r".", "Vercel"), ("X-Amz-Cf-Id", r".", "Amazon CloudFront"),
+    ("CF-Ray", r".", "Cloudflare"), ("X-GitHub-Request-Id", r".", "GitHub Pages"), ("X-Fastly-Request-Id", r".", "Fastly"),
+    ("X-Wix-Request-Id", r".", "Wix"), ("X-Litespeed-Cache", r".", "LiteSpeed Cache"),
+)
+_TECH_COOKIES = (("PHPSESSID", "PHP"), ("JSESSIONID", "Java (servlet)"), ("ASP.NET_SessionId", "ASP.NET"),
+                 ("laravel_session", "Laravel"), ("wordpress_", "WordPress"), ("wp-settings", "WordPress"),
+                 ("_shopify", "Shopify"), ("ci_session", "CodeIgniter"), ("symfony", "Symfony"), ("django", "Django"))
+_TECH_BODY = ((b"/wp-content/", "WordPress"), (b"/wp-includes/", "WordPress"), (b"/_next/static/", "Next.js"),
+              (b"window.__NUXT__", "Nuxt"), (b"/_nuxt/", "Nuxt"), (b"ng-version=", "Angular"),
+              (b"data-reactroot", "React"), (b"cdn.shopify.com", "Shopify"), (b"static.wixstatic.com", "Wix"),
+              (b"squarespace.com", "Squarespace"), (b"/sites/default/files/", "Drupal"), (b"/media/jui/", "Joomla"),
+              (b"googletagmanager.com/gtm.js", "Google Tag Manager"), (b"googletagmanager.com/gtag/js", "Google Analytics"),
+              (b"google-analytics.com/analytics.js", "Google Analytics"), (b"connect.facebook.net", "Meta Pixel"),
+              (b"static.hotjar.com", "Hotjar"), (b"challenges.cloudflare.com", "Cloudflare Turnstile"),
+              (b"www.google.com/recaptcha", "reCAPTCHA"), (b"js.stripe.com", "Stripe"), (b"cdn.jsdelivr.net", "jsDelivr CDN"),
+              (b"/gatsby-", "Gatsby"), (b"data-turbo", "Hotwire Turbo"), (b"__sveltekit", "SvelteKit"),
+              (b"astro-island", "Astro"), (b"/typo3conf/", "TYPO3"), (b"Powered by Ghost", "Ghost"))
+
+
+def detect_tech(headers, body: bytes) -> List[dict]:
+    """Technologies the response itself reveals -> [{"name", "evidence"}]. No guessing: every entry quotes
+    the header, cookie or page fragment it came from."""
+    out: List[dict] = []
+    seen = set()
+
+    def add(name, evidence):
+        if name not in seen:
+            seen.add(name); out.append({"name": name, "evidence": evidence[:160]})
+    if headers is not None:
+        for hname, rx, name in _TECH_HEADERS:
+            v = headers.get(hname)
+            if not v: continue
+            m = re.match(rx, v.strip()[:200])
+            if m:
+                ver = m.group(1) if m.groups() and m.group(1) else ""
+                add(name + (f" {ver}" if ver else ""), f"{hname}: {v.strip()[:120]}")
+        for ck in headers.get_all("Set-Cookie") or []:
+            cname = ck.split("=", 1)[0].strip()
+            for prefix, name in _TECH_COOKIES:
+                if cname.lower().startswith(prefix.lower()):
+                    add(name, f"Set-Cookie: {cname}=…")
+    b = body[:300000] if body else b""
+    low = b.lower()
+    i = low.find(b'name="generator"')
+    if i < 0: i = low.find(b"name='generator'")
+    if i >= 0:
+        start = max(0, low.rfind(b"<meta", 0, i))
+        end = low.find(b">", i)
+        tag = b[start:end + 1 if end >= 0 else i + 300][:400].decode("utf-8", "replace")
+        m = re.search(r"content=[\"']([^\"'<>]{1,80})[\"']", tag, re.I)
+        if m:
+            gen = m.group(1).strip()
+            add(gen.split(" ")[0] if not re.match(r"(?i)wordpress", gen) else "WordPress", f"<meta name=\"generator\" content=\"{gen}\">")
+    for needle, name in _TECH_BODY:
+        j = low.find(needle.lower())
+        if j >= 0:
+            add(name, "Forrásban: …" + b[max(0, j - 20):j + len(needle) + 30].decode("utf-8", "replace").replace("\n", " ") + "…")
+    m = re.search(rb"jquery[.-]?(\d{1,2}\.\d{1,2}\.\d{1,2})(?:\.min)?\.js", low)
+    if m: add(f"jQuery {m.group(1).decode()}", f"Forrásban: {m.group(0).decode()}")
+    return out
+
+
+# ── external OSINT sources: fixed public services, the user's input is only a query parameter ──
+import threading as _threading
+_EXT_SLOTS = _threading.BoundedSemaphore(4)    # at most 4 outgoing lookups at a time
+_EXT_CACHE: dict = {}                            # url -> (time, body); 10 minutes, kind to the free services
+_EXT_TTL = 600
+
+
+def _http_get(url: str, timeout: float = 25.0, limit: int = 8000000, cache: bool = True):
+    """GET a fixed public HTTPS service -> (body, None) or (None, reason). Never raises."""
+    import time
+    hit = _EXT_CACHE.get(url) if cache else None
+    if hit and time.time() - hit[0] < _EXT_TTL: return hit[1], None
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": f"OSINT-Vault/{VERSION}",
+                                                   "Accept": "application/json, text/plain, */*"})
+        opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=_wc_tls()))
+        with opener.open(req, timeout=timeout) as r:
+            body = r.read(limit + 1)
+    except urllib.error.HTTPError as e:
+        return None, f"A szolgáltatás hibát adott (HTTP {e.code}). Próbáld újra később."
+    except urllib.error.URLError as e:
+        return None, f"A szolgáltatás nem érhető el: {e.reason}"
+    except Exception as e:      # timeouts, resets
+        return None, f"A szolgáltatás nem érhető el: {type(e).__name__}: {e}"
+    if len(body) > limit: return None, "Túl nagy válasz (nagyon sok adat): próbálj egy szűkebb domaint."
+    if cache:
+        if len(_EXT_CACHE) > 200: _EXT_CACHE.clear()
+        _EXT_CACHE[url] = (time.time(), body)
+    return body, None
+
+
+_INTERESTING = re.compile(r"(?:^|[^a-z])(admin|administrator|dev|develop|test|testing|staging|stage|uat|qa|preprod|vpn|"
+                          r"git|gitlab|jenkins|jira|confluence|internal|intranet|backup|old|beta|sso|auth|login|remote|"
+                          r"citrix|owa|grafana|kibana|phpmyadmin|private|secret|config|debug|upload|db|sql|api)(?:[^a-z]|$)")
+
+
+def subdomains(domain: str) -> dict:
+    """Subdomains from certificate transparency logs (crt.sh): every name was in a real, public certificate."""
+    import datetime
+    body, e = _http_get(f"https://crt.sh/?q={urllib.parse.quote('%.' + domain)}&output=json", timeout=40, limit=25000000)
+    if e: return {"error": e}
+    try:
+        rows = json.loads(body.decode("utf-8", "replace") or "[]")
+    except ValueError:
+        return {"error": "A crt.sh hibás választ adott (gyakran túlterhelt). Próbáld újra egy perc múlva."}
+    if not isinstance(rows, list): return {"error": "A crt.sh váratlan választ adott."}
+    names: dict = {}
+    for r in rows:
+        if not isinstance(r, dict) or not isinstance(r.get("name_value"), str): continue
+        nb, na = str(r.get("not_before") or "")[:10], str(r.get("not_after") or "")[:10]
+        for n in r["name_value"].split("\n"):
+            n = n.strip().lower().rstrip(".")
+            wild = n.startswith("*.")
+            if wild: n = n[2:]
+            if len(n) > 253 or not (n == domain or n.endswith("." + domain)): continue
+            if not re.fullmatch(r"[a-z0-9._-]+", n): continue
+            d = names.setdefault(n, {"name": n, "first": nb, "last": na, "certs": 0, "wildcard": False})
+            d["certs"] += 1
+            d["wildcard"] = d["wildcard"] or wild
+            if nb and (not d["first"] or nb < d["first"]): d["first"] = nb
+            if na > d["last"]: d["last"] = na
+    today = datetime.date.today().isoformat()
+    subs = sorted(names.values(), key=lambda d: list(reversed(d["name"].split("."))))
+    for d in subs:
+        d["active"] = d["last"] >= today
+        m = _INTERESTING.search(d["name"][:-len(domain)] if d["name"] != domain else "")
+        d["interesting"] = m.group(1) if m else None
+    return {"domain": domain, "total": len(subs), "active": sum(d["active"] for d in subs),
+            "interesting": sum(bool(d["interesting"]) for d in subs), "subdomains": subs,
+            "source": f"https://crt.sh/?q=%25.{domain}"}
+
+
+def _cdx(params: str):
+    body, e = _http_get("https://web.archive.org/cdx/search/cdx?" + params, timeout=40, limit=3000000)
+    if e: return None, e
+    try:
+        rows = json.loads(body.decode("utf-8", "replace") or "[]")
+    except ValueError:
+        return None, "Az archive.org hibás választ adott."
+    if not isinstance(rows, list): return None, "Az archive.org váratlan választ adott."
+    return [r for r in rows[1:] if isinstance(r, list) and r and all(isinstance(x, str) for x in r)], None
+
+
+def _ts_date(ts: str) -> str:
+    return f"{ts[:4]}-{ts[4:6]}-{ts[6:8]}" if len(ts) >= 8 and ts[:8].isdigit() else ts
+
+
+_ARCHIVE_FILES = r"original:.*\.(pdf|docx?|xlsx?|pptx?|csv|txt|sql|bak|zip|rar|7z|tar|gz|env|log|conf|cfg|ini|xml|json|old|backup)$"
+
+
+def wayback(domain: str) -> dict:
+    """What the Internet Archive kept of a domain: first/last capture, one capture per year, archived files."""
+    q = urllib.parse.quote(domain)
+    snap = lambda ts, url: f"https://web.archive.org/web/{ts}/{url}"
+    base = f"url={q}&output=json&fl=timestamp,original,statuscode"
+    first, e1 = _cdx(base + "&limit=1")
+    last, e2 = _cdx(base + "&limit=-1")
+    years, e3 = _cdx(base + "&collapse=timestamp:4")
+    files, e4 = _cdx(f"url={q}/*&matchType=prefix&output=json&fl=timestamp,original,mimetype&collapse=urlkey&limit=300"
+                     f"&filter=statuscode:200&filter={urllib.parse.quote(_ARCHIVE_FILES)}")
+    if e1 and e2 and e3 and e4: return {"error": e1}
+    out = {"domain": domain, "first": None, "last": None, "years": [], "files": [], "unknown": [],
+           "links": {"Naptár (archive.org)": f"https://web.archive.org/web/*/{domain}",
+                     "Összes archivált URL": f"https://web.archive.org/web/*/{domain}/*",
+                     "archive.today": f"https://archive.ph/{domain}"}}
+    if first: out["first"] = {"date": _ts_date(first[0][0]), "url": snap(first[0][0], first[0][1])}
+    if last: out["last"] = {"date": _ts_date(last[-1][0]), "url": snap(last[-1][0], last[-1][1])}
+    for r in years or []:
+        if len(r) >= 2: out["years"].append({"year": r[0][:4], "date": _ts_date(r[0]), "url": snap(r[0], r[1])})
+    for r in files or []:
+        if len(r) >= 3:
+            out["files"].append({"name": r[1], "date": _ts_date(r[0]), "type": r[2], "url": snap(r[0], r[1])})
+    for e, what in ((e1 or e2, "első/utolsó mentés"), (e3, "évenkénti mentések"), (e4, "archivált fájlok")):
+        if e: out["unknown"].append(f"{what}: {e}")
+    return out
+
+
+_SITEMAP_LOC = re.compile(rb"<loc>\s*([^<\s]+)\s*</loc>", re.I)
+
+
+def _origin_of(raw: str) -> Tuple[Optional[str], Optional[str], bool]:
+    u = refang((raw or "").strip())
+    if not u or re.search(r"\s", u) or len(u) > 2000: return None, "Érvénytelen cím.", False
+    explicit = re.match(r"(?i)https?://", u) is not None
+    if not explicit: u = "https://" + u
+    try:
+        p = urllib.parse.urlsplit(u)
+        _ = p.port
+    except ValueError:
+        return None, "Érvénytelen cím vagy port.", False
+    host = (p.hostname or "").rstrip(".")
+    if not host or ("." not in host and host != "localhost" and ":" not in host): return None, "Érvénytelen cím.", False
+    return f"{p.scheme.lower()}://{p.netloc}", None, explicit
+
+
+def robots_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> dict:
+    """robots.txt rules and sitemap URLs: what the site lists, but would rather not have crawled."""
+    import gzip
+    origin, e, explicit = _origin_of(raw)
+    if e: return {"error": e}
+    st, h, b, e = _wc_fetch(origin + "/robots.txt", allow_private, timeout, limit=500000)
+    if e and not explicit and origin.startswith("https://"):
+        origin = "http://" + origin[8:]
+        st, h, b, e = _wc_fetch(origin + "/robots.txt", allow_private, timeout, limit=500000)
+    if e: return {"error": f"Nem érhető el: {e}"}
+    out = {"origin": origin, "robots_url": origin + "/robots.txt", "robots_status": st, "rules": [],
+           "sitemaps": [], "urls": [], "total_urls": 0, "interesting_urls": [], "unknown": []}
+    text = b.decode("utf-8", "replace") if st == 200 else ""
+    if text.lstrip()[:15].lower().startswith(("<!doctype", "<html")): text = ""   # an HTML page, not robots.txt
+    agents: List[str] = []
+    sitemaps: List[str] = []
+    last_was_agent = False
+    for line in text.splitlines()[:5000]:
+        line = line.split("#", 1)[0].strip()
+        key, sep, val = line.partition(":")
+        if not sep: continue
+        key, val = key.strip().lower(), val.strip()
+        if key == "user-agent":
+            agents = agents + [val] if last_was_agent else [val]
+            last_was_agent = True
+            continue
+        last_was_agent = False
+        if key == "sitemap" and val:
+            if val not in sitemaps: sitemaps.append(val)
+        elif key in ("disallow", "allow") and val:
+            path = val if val.startswith("/") else "/" + val
+            link = origin + path.split("*", 1)[0].rstrip("$")
+            m = _INTERESTING.search(path.lower())
+            out["rules"].append({"agent": ", ".join(agents) or "*", "type": key, "path": path, "url": link,
+                                 "interesting": m.group(1) if m else None})
+    if st != 200: out["unknown"].append(f"robots.txt: HTTP {st}")
+    if not sitemaps: sitemaps = [origin + "/sitemap.xml"]
+    queue, seen = list(sitemaps), set()
+    while queue and len(seen) < 6:
+        sm = urllib.parse.urljoin(origin + "/", queue.pop(0))
+        if sm in seen or not sm.lower().startswith(("http://", "https://")): continue
+        seen.add(sm)
+        st2, _, b2, e2 = _wc_fetch(sm, allow_private, timeout, limit=5000000)
+        if e2 or st2 != 200:
+            out["sitemaps"].append({"url": sm, "status": st2, "count": 0, "error": e2}); continue
+        if b2[:2] == b"\x1f\x8b":
+            try:
+                b2 = gzip.GzipFile(fileobj=io.BytesIO(b2)).read(20000000)
+            except (OSError, EOFError):
+                out["sitemaps"].append({"url": sm, "status": st2, "count": 0, "error": "hibás gzip"}); continue
+        locs = [m.group(1).decode("utf-8", "replace") for m in _SITEMAP_LOC.finditer(b2[:20000000])]
+        if b"<sitemapindex" in b2[:2000].lower():
+            queue.extend(locs[:20])
+            out["sitemaps"].append({"url": sm, "status": st2, "count": len(locs), "index": True}); continue
+        out["sitemaps"].append({"url": sm, "status": st2, "count": len(locs)})
+        for loc in locs:
+            out["total_urls"] += 1
+            if len(out["urls"]) < 500: out["urls"].append(loc)
+            m = _INTERESTING.search(urllib.parse.urlsplit(loc).path.lower()) if len(loc) < 2000 else None
+            if m and len(out["interesting_urls"]) < 200: out["interesting_urls"].append({"url": loc, "why": m.group(1)})
+    return out
+
+
+def action_subdomains(domain: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  ALDOMAIN-KERESŐ{C.RESET} {C.GRAY}— tanúsítvány-naplókból (crt.sh), csak valódi adat{C.RESET}\n")
+    if domain is None:
+        raw = prompt("Domain (pl. example.com, 0 = vissza):")
+        if raw in ("0", ""): return
+        domain = normalize_domain(raw)
+        if not domain: err("Érvénytelen domain."); pause(); return
+    print(f"  {C.GRAY}Lekérdezés: crt.sh … (10–40 másodperc){C.RESET}\n")
+    r = subdomains(domain)
+    if "error" in r: err(r["error"]); pause(); return
+    print(f"  {C.BOLD}{r['total']} név{C.RESET}, {r['active']} érvényes tanúsítvánnyal, {r['interesting']} érdekes\n")
+    for d in r["subdomains"]:
+        mark = f"{C.YELLOW}★ {d['interesting']}{C.RESET} " if d["interesting"] else ""
+        act = f"{C.GREEN}aktív{C.RESET}" if d["active"] else f"{C.GRAY}lejárt{C.RESET}"
+        print(f"  {d['name']:<45} {act} {C.GRAY}{d['first']} → {d['last']}{' *' if d['wildcard'] else ''}{C.RESET} {mark}")
+    print()
+    links = [(d["name"], "https://" + d["name"]) for d in r["subdomains"] if d["interesting"]][:30]
+    if links and not CLI_MODE:
+        print_links(links); print(); pick_links(links)
+    elif not CLI_MODE:
+        pause()
+
+
+def action_wayback(domain: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  ARCHÍVUM{C.RESET} {C.GRAY}— Wayback Machine: régi verziók, elfelejtett fájlok{C.RESET}\n")
+    if domain is None:
+        raw = prompt("Domain (pl. example.com, 0 = vissza):")
+        if raw in ("0", ""): return
+        domain = normalize_domain(raw)
+        if not domain: err("Érvénytelen domain."); pause(); return
+    print(f"  {C.GRAY}Lekérdezés: web.archive.org …{C.RESET}\n")
+    r = wayback(domain)
+    if "error" in r: err(r["error"]); pause(); return
+    if r["first"]: print(f"  {C.CYAN}Első mentés:{C.RESET} {r['first']['date']}  {r['first']['url']}")
+    if r["last"]: print(f"  {C.CYAN}Utolsó mentés:{C.RESET} {r['last']['date']}  {r['last']['url']}")
+    if not (r["first"] or r["last"]): info("Nincs mentés erről a címről.")
+    if r["years"]:
+        print(f"\n  {C.BOLD}Évenként{C.RESET}")
+        for y in r["years"]: print(f"    {y['year']}  {y['url']}")
+    print(f"\n  {C.BOLD}Archivált fájlok ({len(r['files'])}){C.RESET}")
+    for f in r["files"][:100]: print(f"    {f['date']}  {f['name']}  {C.GRAY}{f['url']}{C.RESET}")
+    for x in r["unknown"]: info("Nem sikerült: " + x)
+    print()
+    links = list(r["links"].items()) + [(f["name"], f["url"]) for f in r["files"][:20]]
+    if not CLI_MODE:
+        print_links(links); print(); pick_links(links)
+
+
+def action_robots(raw: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  ROBOTS.TXT + SITEMAP{C.RESET} {C.GRAY}— amit az oldal maga listáz, de nem szeretné, ha keresnék{C.RESET}\n")
+    if raw is None:
+        raw = prompt("Weboldal (pl. example.com, 0 = vissza):")
+        if raw in ("0", ""): return
+    r = robots_check(raw, allow_private=True)
+    if "error" in r: err(r["error"]); pause(); return
+    print(f"  {C.GRAY}{r['robots_url']} → HTTP {r['robots_status']}{C.RESET}\n")
+    for x in r["rules"]:
+        mark = f" {C.YELLOW}★ {x['interesting']}{C.RESET}" if x["interesting"] else ""
+        print(f"  {x['type']:<9} {x['path']:<40} {C.GRAY}({x['agent'][:30]}){C.RESET}{mark}")
+    if not r["rules"]: info("Nincs Disallow/Allow szabály.")
+    print()
+    for s in r["sitemaps"]:
+        print(f"  {C.CYAN}Sitemap:{C.RESET} {s['url']} → {s.get('status')}, {s['count']} {'sitemap' if s.get('index') else 'URL'}")
+    if r["interesting_urls"]:
+        print(f"\n  {C.BOLD}Érdekes URL-ek a sitemapben{C.RESET}")
+        for x in r["interesting_urls"][:50]: print(f"    ★ {x['why']:<10} {x['url']}")
+    print()
+    links = [(x["path"], x["url"]) for x in r["rules"] if x["interesting"]][:20] + \
+            [(x["url"], x["url"]) for x in r["interesting_urls"][:10]]
+    if links and not CLI_MODE:
+        print_links(links); print(); pick_links(links)
+    elif not CLI_MODE:
+        pause()
+
+
+# ── self-update (terminal use; the Docker image is updated by deploy/update.sh) ──
+UPDATE_URL = "https://raw.githubusercontent.com/kicsiafaszom6-tech/osint-dork-generator/main/dork.py"
+
+
+def _ver(v: str) -> Tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:4])
+
+
+def check_update() -> dict:
+    """Fetch the newest dork.py from main and validate it -> {"local", "remote", "status", "code"} or {"error"}.
+    status: "same" | "newer" | "older"."""
+    body, e = _http_get(UPDATE_URL, timeout=20, limit=3000000, cache=False)
+    if e: return {"error": e}
+    try:
+        src = body.decode("utf-8")
+        compile(src, "dork.py", "exec")
+    except (UnicodeDecodeError, SyntaxError, ValueError):
+        return {"error": "A letöltött fájl hibás, nem telepítem."}
+    m = re.search(r'^VERSION = "([0-9][0-9.]{0,19})"$', src, re.M)
+    if not m or "def main(" not in src: return {"error": "A letöltött fájl nem az OSINT Vault, nem telepítem."}
+    try:
+        with open(os.path.abspath(__file__), "rb") as f:
+            same = f.read() == body
+    except OSError:
+        same = False
+    status = "same" if same else "newer" if _ver(m.group(1)) >= _ver(VERSION) else "older"
+    return {"local": VERSION, "remote": m.group(1), "status": status, "code": body}
+
+
+def self_update(path: Optional[str] = None) -> Tuple[bool, str]:
+    r = check_update()
+    if "error" in r: return False, r["error"]
+    if r["status"] == "same": return True, f"Naprakész (v{VERSION})."
+    if r["status"] == "older": return False, f"A GitHubon lévő v{r['remote']} régebbi, mint a tiéd (v{VERSION}): nem írom felül."
+    path = path or os.path.abspath(__file__)
+    try:
+        shutil.copy2(path, path + ".bak")
+        tmp = path + ".new"
+        with open(tmp, "wb") as f: f.write(r["code"])
+        os.replace(tmp, path)
+    except OSError as e:
+        return False, f"Nem tudom felülírni ({e.strerror or e}). Dockerben a szerver magától frissül."
+    return True, f"Frissítve: v{VERSION} → v{r['remote']}. Indítsd újra a programot. (Előző verzió: {os.path.basename(path)}.bak)"
+
+
+def action_update():
+    header()
+    print(f"{C.BOLD}  FRISSÍTÉS{C.RESET} {C.GRAY}— a legújabb, minden tesztet teljesítő verzió a GitHubról{C.RESET}\n")
+    print(f"  {C.GRAY}Ellenőrzés…{C.RESET}")
+    r = check_update()
+    if "error" in r: err(r["error"]); pause(); return
+    if r["status"] == "same": ok(f"Naprakész (v{VERSION})."); pause(); return
+    if r["status"] == "older": info(f"A GitHubon v{r['remote']} van, a tiéd v{VERSION}: nincs mit frissíteni."); pause(); return
+    info(f"Új verzió érhető el: v{VERSION} → v{r['remote']}")
+    if CLI_MODE or prompt("Telepítsem? (i/n):").lower().startswith("i"):
+        done, msg = self_update()
+        (ok if done else err)(msg)
+    pause()
 
 
 # ══════════════════════════════════════════════════════
@@ -3069,6 +3485,24 @@ main{padding:22px 28px 48px;min-width:0}
 .lvl.magas{background:color-mix(in srgb,var(--err) 18%,transparent);color:var(--err)}
 .lvl.közepes{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
 .lvl.alacsony{background:var(--accent-soft);color:var(--accent)}
+
+.tag{display:inline-block;padding:1px 7px;border-radius:99px;font:600 11px/1.6 var(--sans,system-ui);margin-left:6px;white-space:nowrap;
+  background:var(--accent-soft);color:var(--accent)}
+.tag.warn{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.tag.ok{background:color-mix(in srgb,var(--ok,#22c55e) 18%,transparent);color:var(--ok,#22c55e)}
+.tag.dim{background:transparent;color:var(--faint);border:1px solid var(--line)}
+.links > .lrow{flex-wrap:wrap}
+.links > .lrow a{color:var(--accent);text-decoration:none}
+.links > .lrow a::after{margin-left:6px}
+.links > .lrow .meta{margin-left:auto;color:var(--faint);font-size:12px}
+.stats{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0}
+.stat{flex:1 1 120px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--panel,transparent)}
+.stat b{display:block;font-size:22px;color:var(--text)}
+.stat span{color:var(--mute);font-size:12.5px}
+.update-bar{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:60;display:flex;gap:12px;align-items:center;
+  padding:10px 14px;border-radius:12px;background:var(--accent);color:var(--accent-ink);box-shadow:0 8px 30px rgba(0,0,0,.35);
+  font-weight:600;max-width:calc(100vw - 24px)}
+.update-bar button{border:0;border-radius:8px;padding:7px 12px;font:inherit;cursor:pointer;background:var(--accent-ink);color:var(--accent)}
 
 /* ── tappable result links ── */
 .links{display:flex;flex-direction:column;margin:6px 0 0;border:1px solid var(--line);border-radius:8px;background:var(--code-bg);overflow:hidden}
@@ -3225,6 +3659,9 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
   <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
   <symbol id="i-scan" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 8h18"/><circle cx="11" cy="13" r="2.5"/><path d="m13 15 2 2"/></symbol>
+  <symbol id="i-tree" viewBox="0 0 24 24"><circle cx="12" cy="4.5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="12" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 6.5V17M12 11H5v6M12 11h7v6"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11h14V8M10 12h4"/></symbol>
+  <symbol id="i-robot" viewBox="0 0 24 24"><rect x="5" y="8" width="14" height="11" rx="2"/><path d="M12 4v4M9 13h.01M15 13h.01M9 16h6M3 12v3M21 12v3"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
 </svg>
 
@@ -3247,6 +3684,9 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <button data-tab="ops" data-desc="Mit tud a site:, filetype:, intitle: …"><svg class="i"><use href="#i-ops"/></svg>Operátorok</button>
   <div class="nav-group" data-desc="Egy célpontról: domain, személy, szám">Felderítés</div>
   <button data-tab="recon" data-desc="whois, DNS, tanúsítványok, archívum egy kattintással"><svg class="i"><use href="#i-globe"/></svg>Domain recon</button>
+  <button data-tab="subs" data-desc="Aldomainek valódi tanúsítványokból (crt.sh)"><svg class="i"><use href="#i-tree"/></svg>Aldomainek</button>
+  <button data-tab="archive" data-desc="Régi verziók és elfelejtett fájlok (Wayback)"><svg class="i"><use href="#i-archive"/></svg>Archívum</button>
+  <button data-tab="robots" data-desc="Rejtett útvonalak a robots.txt-ből és a sitemapből"><svg class="i"><use href="#i-robot"/></svg>robots.txt + sitemap</button>
   <button data-tab="typo" data-desc="Megtévesztő, elgépelt domainváltozatok"><svg class="i"><use href="#i-typo"/></svg>Typosquatting</button>
   <button data-tab="user" data-desc="Ugyanaz a név 15 platformon"><svg class="i"><use href="#i-user"/></svg>Felhasználónév</button>
   <button data-tab="email" data-desc="Céges címformátumok egy névből"><svg class="i"><use href="#i-mail"/></svg>E-mail</button>
@@ -3340,6 +3780,36 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   </div>
   <p class="msg" id="em-msg"></p>
   <div id="em-out"></div>
+</section>
+
+<section id="tab-subs" hidden>
+  <div class="sec-head"><h2>Aldomain-kereső</h2>
+    <p>Minden aldomain, amelyre valaha nyilvános TLS-tanúsítványt adtak ki (certificate transparency, crt.sh). Valódi adat, nem találgatás: a ★ jelöli a gyakran érzékeny neveket (admin, dev, vpn, staging…).</p></div>
+  <form class="panel" id="subs-form"><label for="subs-q">Domain</label>
+    <div class="inline"><input id="subs-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
+      <button type="submit" class="btn primary" id="subs-go">Keresés</button></div></form>
+  <p class="msg" id="subs-msg"></p>
+  <div id="subs-out"></div>
+</section>
+
+<section id="tab-archive" hidden>
+  <div class="sec-head"><h2>Archívum (Wayback Machine)</h2>
+    <p>Mikor mentették először és utoljára, évenként egy mentés, és az archivált dokumentumok, mentések, konfigurációs fájlok – amiket az oldalról már levettek, de az archívum megőrzött.</p></div>
+  <form class="panel" id="arch-form"><label for="arch-q">Domain</label>
+    <div class="inline"><input id="arch-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
+      <button type="submit" class="btn primary" id="arch-go">Keresés</button></div></form>
+  <p class="msg" id="arch-msg"></p>
+  <div id="arch-out"></div>
+</section>
+
+<section id="tab-robots" hidden>
+  <div class="sec-head"><h2>robots.txt + sitemap</h2>
+    <p>Amit az oldal maga sorol fel: a keresők elől elrejtett útvonalak (Disallow) és a sitemap összes URL-je. A ★ az érdekes útvonalakat jelöli (admin, backup, config, api…).</p></div>
+  <form class="panel" id="rob-form"><label for="rob-q">Weboldal</label>
+    <div class="inline"><input id="rob-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
+      <button type="submit" class="btn primary" id="rob-go">Elemzés</button></div></form>
+  <p class="msg" id="rob-msg"></p>
+  <div id="rob-out"></div>
 </section>
 
 <section id="tab-typo" hidden>
@@ -3761,6 +4231,12 @@ async function runWebcheck(ev) {
       const ul = el("ul", "issues"); d.passed.forEach((x) => ul.appendChild(el("li", "ok", x)));
       const c = el("div", "card"); c.appendChild(ul); out.appendChild(c);
     }
+    if (d.tech && d.tech.length) {
+      out.appendChild(el("div", "cat", "Technológiák"));
+      const c = el("div", "card"), box = el("div", "links");
+      for (const x of d.tech) { const r = el("div", "lrow"); r.append(el("b", "", x.name), el("span", "meta", x.evidence)); box.appendChild(r); }
+      c.appendChild(box); out.appendChild(c);
+    }
     if (d.unknown.length) {
       out.appendChild(el("div", "cat", "Nem ellenőrizhető"));
       const ul = el("ul", "issues"); d.unknown.forEach((x) => ul.appendChild(el("li", "", x)));
@@ -3770,6 +4246,136 @@ async function runWebcheck(ev) {
   } catch (e) { if (!stale("wc", t)) { msg.className = "msg"; msg.textContent = e.message; } }
   finally { if (!stale("wc", t)) go.disabled = false; }
 }
+
+// ── network lookups: subdomains, archive, robots ──
+async function lookup(key, route, ev, render) {
+  if (ev) ev.preventDefault();
+  const q = $(key + "-q").value.trim(), out = $(key + "-out"), msg = $(key + "-msg"), go = $(key + "-go"), t = ticket(key);
+  out.replaceChildren();
+  if (!q) { msg.className = "msg"; msg.textContent = "Adj meg egy domaint."; return; }
+  msg.className = "msg okmsg"; msg.textContent = "Lekérdezés… (10–40 másodperc is lehet)";
+  go.disabled = true;
+  try {
+    const d = await api(`/api/${route}?q=${enc(q)}`);
+    if (stale(key, t)) return;
+    msg.textContent = ""; render(d, out);
+  } catch (e) { if (!stale(key, t)) { msg.className = "msg"; msg.textContent = e.message; } }
+  finally { if (!stale(key, t)) go.disabled = false; }
+}
+function stat(n, label) { const s = el("div", "stat"); s.append(el("b", "", String(n)), el("span", "", label)); return s; }
+function row(href, text, tags, meta) {
+  const r = el("div", "lrow"), h = safeHref(href);
+  r.appendChild(h ? extLink(h, text) : el("span", "", text));
+  for (const [cls, t] of tags) r.appendChild(el("span", "tag " + cls, t));
+  if (meta) r.appendChild(el("span", "meta", meta));
+  return r;
+}
+function renderSubs(d, out) {
+  const st = el("div", "stats");
+  st.append(stat(d.total, "aldomain"), stat(d.active, "érvényes tanúsítvánnyal"), stat(d.interesting, "★ érdekes"));
+  out.append(st, caution());
+  const a = el("div", "acts"), cp = copyBtn(d.subdomains.map((x) => x.name).join("\n")); cp.textContent = "Összes másolása";
+  a.append(cp, extLink(d.source, "Forrás: crt.sh", "btn small"), noteBtn(`Aldomainek (${d.domain}): ${d.total}, érdekes: ` + d.subdomains.filter((x) => x.interesting).map((x) => x.name).join(", ")));
+  out.appendChild(a);
+  const groups = [["★ Érdekes", d.subdomains.filter((x) => x.interesting)], ["Összes", d.subdomains]];
+  for (const [title, list] of groups) {
+    if (!list.length) continue;
+    out.appendChild(el("div", "cat", `${title} (${list.length})`));
+    const box = el("div", "links");
+    for (const x of list.slice(0, 1500)) {
+      const tags = [];
+      if (x.interesting) tags.push(["warn", "★ " + x.interesting]);
+      tags.push(x.active ? ["ok", "aktív"] : ["dim", "lejárt"]);
+      if (x.wildcard) tags.push(["dim", "*."]);
+      box.appendChild(row("https://" + x.name, x.name, tags, `${x.first} → ${x.last}`));
+    }
+    const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
+  }
+  if (!d.total) out.appendChild(el("p", "note", "Nincs tanúsítvány ezzel a névvel a crt.sh-ban."));
+}
+function renderArchive(d, out) {
+  const st = el("div", "stats");
+  st.append(stat(d.first ? d.first.date : "–", "első mentés"), stat(d.last ? d.last.date : "–", "utolsó mentés"), stat(d.files.length, "archivált fájl"));
+  out.appendChild(st);
+  const a = el("div", "acts");
+  for (const [k, v] of Object.entries(d.links)) a.appendChild(extLink(v, k, "btn small"));
+  out.appendChild(a);
+  if (d.first || d.last) {
+    const box = el("div", "links");
+    if (d.first) box.appendChild(row(d.first.url, "Első mentés", [], d.first.date));
+    if (d.last) box.appendChild(row(d.last.url, "Utolsó mentés", [], d.last.date));
+    for (const y of d.years) box.appendChild(row(y.url, y.year, [], y.date));
+    out.appendChild(el("div", "cat", "Mentések"));
+    const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
+  }
+  if (d.files.length) {
+    out.appendChild(el("div", "cat", `Archivált fájlok (${d.files.length})`));
+    const box = el("div", "links");
+    for (const f of d.files) box.appendChild(row(f.url, f.name, [["dim", (f.name.split(".").pop() || "").toLowerCase()]], f.date));
+    const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
+  }
+  if (!d.first && !d.last && !d.files.length) out.appendChild(el("p", "note", "Az archívum nem mentette ezt a címet."));
+  for (const x of d.unknown) out.appendChild(el("p", "note", "Nem sikerült: " + x));
+}
+function renderRobots(d, out) {
+  const st = el("div", "stats");
+  st.append(stat(d.rules.length, "robots.txt szabály"), stat(d.total_urls, "URL a sitemapben"),
+            stat(d.rules.filter((x) => x.interesting).length + d.interesting_urls.length, "★ érdekes"));
+  out.append(st, caution());
+  const a = el("div", "acts"); a.appendChild(extLink(d.robots_url, "robots.txt megnyitása", "btn small")); out.appendChild(a);
+  if (d.rules.length) {
+    out.appendChild(el("div", "cat", "Szabályok"));
+    const box = el("div", "links");
+    const sorted = d.rules.slice().sort((x, y) => (!!y.interesting) - (!!x.interesting));
+    for (const x of sorted) {
+      const tags = [[x.type === "disallow" ? "warn" : "ok", x.type === "disallow" ? "tiltott" : "engedett"]];
+      if (x.interesting) tags.unshift(["warn", "★ " + x.interesting]);
+      box.appendChild(row(x.url, x.path, tags, x.agent));
+    }
+    const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
+  }
+  if (d.interesting_urls.length) {
+    out.appendChild(el("div", "cat", "★ Érdekes URL-ek a sitemapben"));
+    const box = el("div", "links");
+    for (const x of d.interesting_urls) box.appendChild(row(x.url, x.url, [["warn", "★ " + x.why]]));
+    const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
+  }
+  if (d.sitemaps.length) {
+    out.appendChild(el("div", "cat", "Sitemapek"));
+    const box = el("div", "links");
+    for (const s of d.sitemaps) box.appendChild(row(s.url, s.url, [[s.status === 200 ? "ok" : "dim", s.status ? String(s.status) : "hiba"]], `${s.count} ${s.index ? "sitemap" : "URL"}`));
+    const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
+  }
+  if (d.urls.length) {
+    out.appendChild(el("div", "cat", `Sitemap URL-ek (${d.total_urls}${d.total_urls > d.urls.length ? ", első " + d.urls.length : ""})`));
+    const c = el("div", "card"); c.appendChild(linkList(d.urls, (x) => x)); out.appendChild(c);
+  }
+  for (const x of d.unknown) out.appendChild(el("p", "note", x));
+}
+
+// ── always fresh: an open page notices a new server version by itself ──
+const BUILD = "__BUILD__";
+let reloadOnShow = false;
+async function checkVersion() {
+  try {
+    const r = await fetch("/api/version", {cache: "no-store"});
+    if (!r.ok) return;
+    const v = await r.json();
+    if (!v.build || v.build === BUILD) return;
+    if (document.hidden) { reloadOnShow = true; return; }
+    if ($("update-bar")) return;
+    const bar = el("div", "update-bar"); bar.id = "update-bar"; bar.setAttribute("role", "status");
+    const b = el("button", "", "Frissítés"); b.type = "button"; b.addEventListener("click", () => location.reload());
+    bar.append(el("span", "", `Új verzió érhető el (v${v.version})`), b);
+    document.body.appendChild(bar);
+  } catch (_) {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  if (reloadOnShow) { location.reload(); return; }
+  checkVersion();
+});
+setInterval(checkVersion, 5 * 60 * 1000);
 
 // ── case notes (localStorage) ──
 function notes() {
@@ -4313,6 +4919,9 @@ async function init() {
   $("typo-domain").addEventListener("input", () => debounce("typo", loadTypo));
   $("time-q").addEventListener("input", () => debounce("time", loadTime));
   $("wc-form").addEventListener("submit", runWebcheck);
+  $("subs-form").addEventListener("submit", (e) => lookup("subs", "subdomains", e, renderSubs));
+  $("arch-form").addEventListener("submit", (e) => lookup("arch", "wayback", e, renderArchive));
+  $("rob-form").addEventListener("submit", (e) => lookup("rob", "robots", e, renderRobots));
   $("exif-file").addEventListener("change", () => readExifFile().catch((e) => { $("exif-msg").textContent = "Hiba: " + e.message; }));
   $("note-add").addEventListener("click", () => { if (addNote($("note-text").value)) { $("note-text").value = ""; renderNotes(); } });
   $("phone-q").addEventListener("input", () => debounce("phone", loadPhone));
@@ -4441,7 +5050,7 @@ WEB_MANIFEST = {
 # Network-first service worker: the app shell is cached only as an offline fallback;
 # API calls and exports always go to the server.
 SERVICE_WORKER = """'use strict';
-const CACHE = 'osint-vault-v""" + VERSION + """';
+const CACHE = 'osint-vault-__BUILD__';
 const SHELL = ['/', '/manifest.webmanifest', '/icon-192.png'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {}).then(() => self.skipWaiting()));
@@ -4459,6 +5068,13 @@ self.addEventListener('fetch', (e) => {
   }).catch(() => caches.match(e.request)));
 });
 """
+
+# Build id: changes with any change of the page or the service worker, so open pages and the
+# offline cache notice every update, not only version bumps.
+import hashlib as _hashlib
+BUILD = _hashlib.sha256((VERSION + WEB_PAGE + SERVICE_WORKER).encode("utf-8")).hexdigest()[:12]
+WEB_PAGE = WEB_PAGE.replace("__BUILD__", BUILD)
+SERVICE_WORKER = SERVICE_WORKER.replace("__BUILD__", BUILD)
 
 _SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -4555,9 +5171,27 @@ def web_route(path: str):
         finally:
             _WEBCHECK_LOCK.release()
         if "error" in r: return bad(r["error"])
-        out = {k: r[k] for k in ("final_url", "status", "grade", "score", "findings", "passed", "unknown")}
+        out = {k: r[k] for k in ("final_url", "status", "grade", "score", "findings", "passed", "unknown", "tech")}
         out["chain"] = [{"status": st, "url": u} for st, u in r["chain"]]
         return js(out)
+    if route in ("/api/subdomains", "/api/wayback", "/api/robots"):
+        target = arg("q")
+        if not target: return bad("Adj meg egy domaint.")
+        if route != "/api/robots":
+            target = normalize_domain(target)
+            if not target: return bad(f"Érvénytelen domain: {short(arg('q'))}")
+        if not _EXT_SLOTS.acquire(blocking=False):
+            return bad("Túl sok lekérdezés fut egyszerre, várj pár másodpercet.", 429)
+        try:
+            if route == "/api/subdomains": r = subdomains(target)
+            elif route == "/api/wayback": r = wayback(target)
+            else: r = robots_check(target, allow_private=os.environ.get("OSINT_VAULT_WEBCHECK_PRIVATE") == "1")
+        finally:
+            _EXT_SLOTS.release()
+        if "error" in r: return bad(r["error"], 502 if route != "/api/robots" else 400)
+        return js(r)
+    if route == "/api/version":
+        return js({"version": VERSION, "build": BUILD})
     if route == "/api/time":
         t = parse_time(arg("q"))
         if not t: return bad("Nem ismerem fel: Unix-idő, FILETIME, WebKit, ISO 8601, ÉÉÉÉ-HH-NN ÓÓ:PP, e-mail dátum vagy „most”.")
@@ -4602,7 +5236,7 @@ def web_route(path: str):
             secs = [sec for sec in secs if sec["items"]]
         return js({"q": arg("q"), "sections": secs})
     if route == "/api/meta":
-        return js({"version": VERSION,
+        return js({"version": VERSION, "build": BUILD,
                    "engines": {k: v[0] for k, v in SEARCH_ENGINES.items()},
                    "search_urls": {k: v[1] for k, v in SEARCH_ENGINES.items()},
                    "default_engine": ENGINE,
@@ -4981,6 +5615,25 @@ def cli_main():
     if cmd in ("-h", "--help"): action_help(); return 0
     if cmd == "--version":
         print(f"The OSINT Vault — Google Dork Generator v{VERSION} (CLI)"); return 0
+    if cmd in ("--subdomains", "--wayback", "--robots"):
+        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz cím kell."); return 1
+        if cmd == "--robots":
+            r = robots_check(args[1], allow_private=True)
+            if "error" in r: err(r["error"]); return 1
+            action_robots(args[1]); return 0
+        d = normalize_domain(args[1])
+        if not d: err(f"Érvénytelen domain: {args[1]}"); return 1
+        r = subdomains(d) if cmd == "--subdomains" else wayback(d)
+        if "error" in r: err(r["error"]); return 1
+        (action_subdomains if cmd == "--subdomains" else action_wayback)(d); return 0
+    if cmd == "--check-update":
+        r = check_update()
+        if "error" in r: err(r["error"]); return 1
+        if r["status"] == "newer": info(f"Új verzió érhető el: v{VERSION} → v{r['remote']} (python dork.py --update)"); return 3
+        ok(f"Naprakész (v{VERSION})."); return 0
+    if cmd == "--update":
+        done, msg = self_update()
+        (ok if done else err)(msg); return 0 if done else 1
     if cmd == "--list":
         for n, hu, items in CATEGORIES:
             print(f"\n{C.BOLD}{n}{C.RESET} {C.GRAY}({hu}){C.RESET}")
@@ -5065,6 +5718,10 @@ MENU = [
     ("42", C.BLUE, "Időbélyeg-átváltó", action_time),
     ("43", C.BLUE, "Nyomozási napló", action_notes),
     ("44", C.BLUE, "Weboldal-ellenőrző (biztonság)", action_webcheck),
+    ("45", C.BLUE, "Aldomain-kereső (tanúsítvány-naplók)", action_subdomains),
+    ("46", C.BLUE, "Archívum (Wayback Machine)", action_wayback),
+    ("47", C.BLUE, "robots.txt + sitemap", action_robots),
+    ("48", C.BLUE, "Frissítés keresése / telepítése", action_update),
 ]
 
 
