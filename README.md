@@ -139,6 +139,29 @@ A teljes, offline is induló alkalmazás-mód HTTPS-en vagy `localhost`-on műk�
 Minden találatnál van **Keresés** (új lapon nyílik a választott keresőmotorral) és **Másolás** gomb.
 Az interaktív menüben a 31-es pont indítja.
 
+### Saját Linux laptopon, folyamatosan, nyilvánosan (ingyen)
+
+```bash
+git clone https://github.com/kicsiafaszom6-tech/osint-dork-generator ~/osint-vault
+cd ~/osint-vault
+bash deploy/laptop/install.sh                     # nyilvános, jelszó nélkül: bárki használhatja
+bash deploy/laptop/install.sh 'hosszu-jelszo'     # nyilvános, jelszóval
+```
+
+A szkript háttérszolgáltatásként telepíti a programot és egy ingyenes Cloudflare-alagutat (fiók és
+router-beállítás nélkül). A végén kiírja a nyilvános `https://….trycloudflare.com` címet. Bekapcsoláskor magától
+indul, összeomlás után újraindul, és legfeljebb 6 GB memóriát használhat (valójában kb. 50–80 MB-ot).
+
+| Parancs | |
+|---|---|
+| `bash deploy/laptop/install.sh --url` | a mostani nyilvános cím (minden újraindításkor változik) |
+| `systemctl --user status osint-vault` | fut-e |
+| `cd ~/osint-vault && git pull && systemctl --user restart osint-vault` | frissítés |
+| `bash deploy/laptop/install.sh --remove` | eltávolítás |
+
+Hogy lecsukott fedéllel is fusson: a `/etc/systemd/logind.conf` fájlban `HandleLidSwitch=ignore`, majd
+`sudo systemctl restart systemd-logind`.
+
 ### Ingyenes felhős futtatás, saját gép és szerver nélkül (Render)
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/kicsiafaszom6-tech/osint-dork-generator)

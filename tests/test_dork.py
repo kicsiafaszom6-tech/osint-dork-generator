@@ -2663,8 +2663,22 @@ class TestHardening(unittest.TestCase):
             p = self.start()
         self.assertEqual(self.get(p, Host="vault.example.hu")[0], 200)
         self.assertEqual(self.get(p, Host="other.example")[0], 421)
+        with mock.patch.dict(os.environ, {"OSINT_VAULT_ALLOWED_HOSTS": ".trycloudflare.com, vault.example.hu"}):
+            p3 = self.start()                                # a whole family of names: the changing tunnel address
+        for good in ("random-words-here.trycloudflare.com", "a.b.trycloudflare.com:443", "vault.example.hu"):
+            self.assertEqual(self.get(p3, Host=good)[0], 200, good)
+        for bad in ("trycloudflare.com", "eviltrycloudflare.com", "trycloudflare.com.evil.example", "x.trycloudflare.co"):
+            self.assertEqual(self.get(p3, Host=bad)[0], 421, bad)
         p2 = self.start(password="hosszu-jelszo-123")       # with a password a rebinding page cannot log in anyway
         self.assertEqual(self.get(p2, Host="vault.example.org")[0], 401)
+
+    @unittest.skipUnless(shutil.which("bash") and os.name != "nt", "needs bash")
+    def test_laptop_installer_is_valid_bash(self):
+        r = subprocess.run(["bash", "-n", os.path.join(ROOT, "deploy", "laptop", "install.sh")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = subprocess.run(["bash", os.path.join(ROOT, "deploy", "laptop", "install.sh"), "rovid"], capture_output=True, text=True,
+                           encoding="utf-8", stdin=subprocess.DEVNULL, env=dict(ENV, HOME=tempfile.mkdtemp()))
+        self.assertEqual(r.returncode, 1); self.assertIn("12 karakteres", r.stdout)       # refuses a short password, changes nothing
 
     def test_cross_site_requests_blocked(self):
         p = self.start()

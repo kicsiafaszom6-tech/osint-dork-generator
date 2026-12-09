@@ -9006,6 +9006,7 @@ def _host_ok(host_header: str, allowed: Optional[set]) -> bool:
         name = h.rsplit(":", 1)[0] if h.count(":") == 1 else h
     name = name.rstrip(".")
     if allowed and name in allowed: return True
+    if allowed and any(a.startswith(".") and name.endswith(a) and len(name) > len(a) for a in allowed): return True   # ".pelda.hu": every name under it
     if name == "localhost" or name.endswith(".localhost"): return True
     try:
         ipaddress.ip_address(name); return True
@@ -9420,7 +9421,7 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
         raise ValueError("Érvénytelen OSINT_VAULT_TOTP_SECRET (base32 kulcs kell: python3 dork.py --totp-setup).")
     if totp_key and expected is None:
         raise ValueError("A kétlépcsős belépéshez jelszó is kell (OSINT_VAULT_PASSWORD).")
-    env_hosts = {h.strip().lower().rstrip(".") for h in os.environ.get("OSINT_VAULT_ALLOWED_HOSTS", "").split(",") if h.strip()}
+    env_hosts = {h.strip().lower().rstrip(".") for h in os.environ.get("OSINT_VAULT_ALLOWED_HOSTS", "").split(",") if h.strip().strip(".")}
     # without a password any site the user visits could otherwise reach this server through DNS rebinding
     allowed_hosts = env_hosts or (None if expected is not None else set())
     heavy = {}         # ip -> [timestamps of lookups that reach other services]
