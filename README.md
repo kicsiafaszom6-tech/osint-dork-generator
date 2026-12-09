@@ -139,6 +139,20 @@ A teljes, offline is induló alkalmazás-mód HTTPS-en vagy `localhost`-on műk�
 Minden találatnál van **Keresés** (új lapon nyílik a választott keresőmotorral) és **Másolás** gomb.
 Az interaktív menüben a 31-es pont indítja.
 
+### Ingyenes felhős futtatás, saját gép és szerver nélkül (Render)
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/kicsiafaszom6-tech/osint-dork-generator)
+
+1. Kattints a gombra, és lépj be a GitHub-fiókoddal (bankkártya az ingyenes csomaghoz nem kell).
+2. Add meg a jelszót (`OSINT_VAULT_PASSWORD`, legyen hosszú és egyedi), majd **Apply / Deploy**.
+3. Pár perc múlva kapsz egy `https://osint-vault-….onrender.com` címet, HTTPS-sel. A `main` ág minden változásakor magától frissül.
+
+Az ingyenes csomag 15 perc tétlenség után „elalszik”, a következő megnyitáskor kb. egy perc, mire felébred.
+A kedvencek és a napló a böngésződben vannak tárolva, így ez nem vész el.
+
+A program nagyon kevés erőforrást használ (kb. 50 MB memória, tétlenül szinte 0% processzor), így egy
+Raspberry Pi vagy a legolcsóbb (akár ingyenes, ARM-os) felhős szerver is bőven elég; a Docker-kép ARM-ra is elkészül.
+
 ### Szerverre telepítés (ajánlott: automatikus frissítéssel, HTTPS-sel)
 
 Kell hozzá egy Linux szerver Dockerrel, és egy domain (aldomain is jó), ami a szerver IP-címére mutat.
