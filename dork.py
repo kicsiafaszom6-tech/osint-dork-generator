@@ -1544,7 +1544,29 @@ _RE_URL = re.compile(r"\b(?:https?|ftp)://[^\s\"'<>`]+", re.I)
 _RE_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,63}\b")   # local part ≤ 64: linear time
 _RE_IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.]*\d)")
 _RE_IPV6 = re.compile(r"(?<![0-9A-Za-z:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z:])")
-_RE_DOMAIN = re.compile(r"(?<![\w@.-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}(?![\w-])")
+_RE_DOMAIN_AT = re.compile(r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}(?![\w-])")
+_RE_HOSTRUN = re.compile(r"[A-Za-z0-9.-]+")
+
+
+def _iter_domains(t: str, before: str = "@"):
+    """Domain matches in t, linear time: a domain can only start where a maximal [A-Za-z0-9.-] run starts,
+    so the pattern is tried once per run (anchored) instead of at every position. `before`: characters
+    that may not precede a domain, besides word characters, '.' and '-'."""
+    for run in _RE_HOSTRUN.finditer(t):
+        i = run.start()
+        if i and (t[i - 1].isalnum() or t[i - 1] == "_" or t[i - 1] in before):
+            continue
+        m = _RE_DOMAIN_AT.match(t, i)
+        if m:
+            yield m
+
+
+def _sub_domains(t: str, fn, before: str = "@") -> str:
+    out, last = [], 0
+    for m in _iter_domains(t, before):
+        out.append(t[last:m.start()]); out.append(fn(m)); last = m.end()
+    out.append(t[last:])
+    return "".join(out)
 _RE_CVE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.I)
 _RE_HASH = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{128}|[0-9A-Fa-f]{64}|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{32})(?![0-9A-Fa-f])")
 
@@ -1575,8 +1597,8 @@ def defang(text: str) -> str:
     def host(m):
         return m.group(0).replace(".", "[.]")
     t = _RE_IPV4.sub(host, t)
-    t = re.sub(r"(?<![\w@.\[-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}(?![\w-])",
-               lambda m: m.group(0) if m.group(0).rsplit(".", 1)[1].lower() in _NOT_TLD else host(m), t)
+    t = _sub_domains(t, lambda m: m.group(0) if m.group(0).rsplit(".", 1)[1].lower() in _NOT_TLD else host(m),
+                     before="@[")
     return t
 
 
@@ -1594,7 +1616,10 @@ def extract_iocs(text: str) -> dict:
     for m in _RE_URL.finditer(t):
         u = m.group(0).rstrip(".,;:!?)]}'\"")
         add("url", u)
-        h = urllib.parse.urlsplit(u).hostname
+        try:
+            h = urllib.parse.urlsplit(u).hostname
+        except ValueError:      # e.g. "http://[" -- still a URL indicator, just no host
+            h = None
         if h: hosts_from_urls.append(h)
     for m in _RE_EMAIL.finditer(t):
         add("email", m.group(0))
@@ -1615,7 +1640,7 @@ def extract_iocs(text: str) -> dict:
             ipaddress.ip_address(h)
         except ValueError:
             add("domain", h.lower())
-    for m in _RE_DOMAIN.finditer(t):
+    for m in _iter_domains(t):
         d = m.group(0).lower()
         if d.rsplit(".", 1)[1] in _NOT_TLD: continue
         add("domain", d)
@@ -1764,9 +1789,15 @@ def lint_dork(q: str) -> List[Tuple[str, str]]:
     if s.count("(") != s.count(")"):
         out.append(("error", "A zárójelek nincsenek párban."))
     # operators outside quoted phrases
-    outside = re.sub(r'"[^"]*"', "QQ", s)      # placeholder keeps operator:"phrase" adjacent
-    for m in re.finditer(r"(?<![\w:/.-])(-?)([A-Za-z]+):(\s*)(\S?)", outside):
-        neg, op, space, nxt = m.groups()
+    outside = re.sub(r'"[^"]*"', "\x01", s)   # placeholder: not a letter, not a space -> operator:"phrase" stays adjacent
+    for w in re.finditer(r"[A-Za-z]+", outside):     # linear: whole letter runs, never a run's tail
+        b, e = w.span()
+        if e >= len(outside) or outside[e] != ":": continue
+        p = b - 1 if b and outside[b - 1] == "-" else b
+        if p and (outside[p - 1].isalnum() or outside[p - 1] in "_:/.-"): continue
+        op = w.group(0)
+        sp = re.compile(r"\s*").match(outside, e + 1).end()
+        space, nxt = outside[e + 1:sp], outside[sp:sp + 1].strip()
         low = op.lower()
         if low in ("http", "https", "ftp"): continue
         if low in DEAD_OPERATORS:
@@ -1777,7 +1808,7 @@ def lint_dork(q: str) -> List[Tuple[str, str]]:
             out.append(("warn", f"{op}: — ismeretlen operátor, a Google sima szövegként kezeli."))
         elif space or not nxt:
             out.append(("error", f"{op}: után nem lehet szóköz (helyesen: {op}:érték)."))
-        if low == "site" and nxt and re.match(r"https?", outside[m.end(4) - 1:], re.I):
+        if low == "site" and nxt and re.match(r"https?", outside[sp:], re.I):
             out.append(("warn", "site: után ne legyen http(s):// — csak a domain kell."))
     if re.search(r"(?<!\w)or(?!\w)", outside):
         out.append(("warn", "A kisbetűs „or” sima szó; a VAGY kapcsolathoz nagybetű kell: OR."))
@@ -2554,21 +2585,22 @@ def _mixed_content(html_text: str) -> Optional[Tuple[str, str]]:
     return found[0] if found else None
 
 
-def _wc_check_host(host: str) -> Tuple[Optional[str], Optional[str]]:
-    """Resolve once -> (address to connect to, None) or (None, reason). Every resolved address must be public."""
+def _wc_check_host(host: str) -> Tuple[List[str], Optional[str]]:
+    """Resolve once -> (addresses to connect to, None) or ([], reason). Every resolved address must be public."""
     import ipaddress
     import socket
     try:
         infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except (socket.gaierror, UnicodeError, OSError):
-        return None, f"A domain nem oldható fel: {host}"
-    ips = []
+        return [], f"A domain nem oldható fel: {host}"
+    ips: List[str] = []
     for info in infos:
         ip = ipaddress.ip_address(info[4][0].split("%")[0])
         if not ip.is_global or ip.is_multicast:
-            return None, f"Nem publikus cím ({ip}): biztonsági okból ezt nem ellenőrzöm."
-        ips.append(str(ip))
-    return (ips[0], None) if ips else (None, f"A domain nem oldható fel: {host}")
+            return [], f"Nem publikus cím ({ip}): biztonsági okból ezt nem ellenőrzöm."
+        if str(ip) not in ips:
+            ips.append(str(ip))
+    return (ips, None) if ips else ([], f"A domain nem oldható fel: {host}")
 
 
 def _wc_public_ip(host: str, allow_private: bool) -> Optional[str]:
@@ -2589,11 +2621,18 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _pinned_socket(host: str, port: int, timeout):
-    """Connect to exactly the address that passed the check (no second DNS lookup -> no DNS rebinding)."""
+    """Connect only to addresses that passed the check (no second DNS lookup -> no DNS rebinding).
+    Tries each in turn, like the OS would: an IPv6 answer on an IPv4-only network must not end the check."""
     import socket
-    ip, why = _wc_check_host(host)
+    ips, why = _wc_check_host(host)
     if why: raise OSError(why)
-    return socket.create_connection((ip, port), timeout)
+    err: Optional[OSError] = None
+    for ip in ips:
+        try:
+            return socket.create_connection((ip, port), timeout)
+        except OSError as e:
+            err = e
+    raise err if err else OSError(f"A domain nem oldható fel: {host}")
 
 
 class _PinnedHTTP(http.client.HTTPConnection):
@@ -2620,8 +2659,11 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
 def _wc_fetch(url: str, allow_private: bool, timeout: float, verify: bool = True, origin: bool = False,
               limit: int = 200000):
     """One GET without following redirects -> (status, headers, body, error). Never raises."""
-    parts = urllib.parse.urlsplit(url)
-    host = parts.hostname or ""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        return None, None, b"", "Érvénytelen cím."
     why = _wc_public_ip(host, allow_private)
     if why: return None, None, b"", why
     ctx = _wc_tls(verify)
@@ -2658,8 +2700,12 @@ def _wc_follow(url: str, allow_private: bool, timeout: float, verify: bool = Tru
         chain.append((st, url))
         loc = h.get("Location") if st in (301, 302, 303, 307, 308) else None
         if not loc: return chain, (st, h, body), url, None
-        nxt = urllib.parse.urljoin(url, loc)
-        if urllib.parse.urlsplit(nxt).scheme not in ("http", "https"):
+        try:
+            nxt = urllib.parse.urljoin(url, loc)
+            scheme = urllib.parse.urlsplit(nxt).scheme
+        except ValueError:
+            return chain, None, url, f"Érvénytelen átirányítás: {loc[:200]}"
+        if scheme not in ("http", "https"):
             return chain, (st, h, body), url, None
         url = nxt
     return chain, None, url, "Túl sok átirányítás."
@@ -2693,11 +2739,11 @@ def web_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> di
     if not u or re.search(r"\s", u) or len(u) > 2000: return {"error": "Érvénytelen cím."}
     explicit = re.match(r"(?i)https?://", u) is not None
     if not explicit: u = "https://" + u
-    p = urllib.parse.urlsplit(u)
     try:
+        p = urllib.parse.urlsplit(u)
         port = p.port
     except ValueError:
-        return {"error": "Érvénytelen port."}
+        return {"error": "Érvénytelen cím vagy port."}
     host = (p.hostname or "").rstrip(".")
     if not host or ("." not in host and host != "localhost" and ":" not in host):
         return {"error": "Érvénytelen cím."}

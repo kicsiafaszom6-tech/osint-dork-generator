@@ -1563,6 +1563,32 @@ class _SiteHandler(http.server.BaseHTTPRequestHandler):
         return "nginx" if self.server.mode == "good" else "BaseHTTP"
 
 
+class TestLinearRegexes(unittest.TestCase):
+    """Hostile inputs that would be quadratic for a naive regex stay fast; results do not change."""
+
+    def test_fast_on_hostile_input(self):
+        import time
+        for f, x in ((dork.defang, "0." * 100000), (dork.extract_iocs, ("a-" * 30 + "a.") * 3000),
+                     (dork.lint_dork, "A" * 200000), (dork.lint_dork, "-A" * 100000)):
+            t = time.time(); f(x)
+            self.assertLess(time.time() - t, 2.0, f.__name__)
+
+    def test_same_results(self):
+        self.assertEqual(dork.defang("visit evil.example.com or a@b.hu, file.exe"),
+                         "visit evil[.]example[.]com or a[@]b[.]hu, file.exe")
+        self.assertEqual(dork.extract_iocs("x.co.uk and _bad.com and @at.com, sub.example.org.")["domain"],
+                         ["x.co.uk", "sub.example.org"])
+        self.assertEqual(dork.lint_dork("site:example.com filetype:pdf -inurl:login"), [])
+        self.assertEqual(dork.lint_dork("http://x.com https://y.com"), [])
+
+    def test_lint_no_longer_skips_the_next_operator(self):
+        msgs = " ".join(m for _, m in dork.lint_dork("-site: cache:x"))
+        self.assertIn("site: után nem lehet szóköz", msgs)
+        self.assertIn("cache:", msgs)            # the old regex swallowed " c" and never saw cache:
+        self.assertEqual(dork.lint_dork('"ftp"ftp: x'), [])     # no "QQftp:" placeholder leak
+        self.assertEqual(dork.lint_dork('intitle:"index of" "parent directory"'), [])
+
+
 class TestWebCheck(unittest.TestCase):
     servers = []
 
@@ -1643,7 +1669,7 @@ class TestWebCheck(unittest.TestCase):
         self.servers.append(srv)
         # pretend 127.0.0.1 is public: the redirect target 10.1.2.3 must still be refused (checked on every hop)
         real = dork._wc_check_host
-        with mock.patch.object(dork, "_wc_check_host", lambda h: ("127.0.0.1", None) if h == "127.0.0.1" else real(h)):
+        with mock.patch.object(dork, "_wc_check_host", lambda h: (["127.0.0.1"], None) if h == "127.0.0.1" else real(h)):
             r = dork.web_check(f"http://127.0.0.1:{srv.server_address[1]}/")
         self.assertIn("Nem publikus cím (10.1.2.3)", r["error"])
 
@@ -1664,6 +1690,36 @@ class TestWebCheck(unittest.TestCase):
             st, h, body, e = dork._wc_fetch(f"http://rebind.example:{srv.server_address[1]}/", False, 3)
         self.assertIsNone(st)
         self.assertIn("Nem publikus cím (127.0.0.1)", e)
+
+    def test_malformed_urls_never_crash(self):
+        """'http://[' is not a valid URL: clean error, no exception -- also from a hostile redirect."""
+        self.assertIn("error", dork.web_check("http://["))
+        self.assertIn("error", dork.web_check("http://[::1"))
+        self.assertEqual(dork.web_route("/api/webcheck?u=" + urllib.parse.quote("http://["))[0], 400)
+        self.assertEqual(dork.extract_iocs("see http://[ now")["url"], ["http://["])
+        hops = iter([(301, {"Location": "http://[bad"}, b"", None)])
+        with mock.patch.object(dork, "_wc_fetch", lambda *a, **k: next(hops)):
+            chain, resp, url, err = dork._wc_follow("https://example.com/", False, 3)
+        self.assertIsNone(resp)
+        self.assertIn("Érvénytelen átirányítás", err)
+
+    def test_pinned_socket_tries_every_address(self):
+        """An unreachable first address (e.g. IPv6 on an IPv4-only network) must not fail the check."""
+        import socket as so
+        tried = []
+
+        def fake_connect(addr, timeout=None):
+            tried.append(addr[0])
+            if addr[0] == "2001:db8::1":
+                raise OSError(101, "Network is unreachable")
+            return "sock"
+        with mock.patch.object(dork, "_wc_check_host", lambda h: (["2001:db8::1", "93.184.216.34"], None)), \
+                mock.patch.object(so, "create_connection", fake_connect):
+            self.assertEqual(dork._pinned_socket("x.example", 443, 3), "sock")
+        self.assertEqual(tried, ["2001:db8::1", "93.184.216.34"])
+        with mock.patch.object(dork, "_wc_check_host", lambda h: (["2001:db8::1"], None)), \
+                mock.patch.object(so, "create_connection", fake_connect):
+            self.assertRaises(OSError, dork._pinned_socket, "x.example", 443, 3)
 
     def test_web_route_and_cli(self):
         base = self.site("vuln")
