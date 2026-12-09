@@ -82,11 +82,10 @@ python3 dork.py --serve                 # http://localhost:8080 — csak erről 
 python3 dork.py --serve --port 9000
 ```
 
-Fülek: Dorkok (cél domain + szűrés), Builder (beépített ellenőrzővel), Kedvencek, Domain recon, Typosquatting,
-Felhasználónév, E-mail, Telefonszám, IP / CIDR, IOC-kinyerő, URL-elemző, Hash, EXIF, Időbélyeg, Kódolás, Operátorok, Napló, Tudástár, Export. A **☆ Kedvenc** gombbal dorkokat menthetsz; ezek csak a böngésződben tárolódnak
-(localStorage), és a Kedvencek fülön letölthetők.
-A **Tudástár** a terminálos menü összes referencia-anyagát tartalmazza (eszközök, MITRE, Threat Intelligence,
-tracking, forensics, jog, forráskönyv stb.), kereshetően.
+A kezdőlap témák szerint mutatja a funkciókat (Dorkok · Felderítés · Elemzés · Munka), funkciókeresővel és a
+legutóbb használtakkal; telefonon a ☰ gomb nyitja a menüt. Minden oldal saját címet kap (pl. `/#phone`), így a
+Vissza gomb és a könyvjelzők is működnek. A talált linkek (URL, domain, IP, hash → VirusTotal, CVE → NVD, a napló
+linkjei) egy koppintásra megnyílnak.
 
 **Telefonra telepítés:** a felület alkalmazásként a kezdőképernyőre tehető
 (Android/Chrome: menü → „Hozzáadás a kezdőképernyőhöz”, iPhone/Safari: Megosztás → „Főképernyőhöz adás”).

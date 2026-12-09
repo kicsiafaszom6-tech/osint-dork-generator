@@ -1455,5 +1455,22 @@ class TestExifTimeNotes(unittest.TestCase):
         self.assertIn("CET", out)
 
 
+class TestWebNavigation(unittest.TestCase):
+    def test_every_tab_has_a_menu_item_and_back(self):
+        page = dork.web_route("/")[2].decode("utf-8")
+        sections = re.findall(r'<section id="tab-([a-z]+)"', page)
+        buttons = re.findall(r'<button data-tab="([a-z]+)"', page)
+        self.assertEqual(sorted(sections), sorted(buttons))
+        self.assertEqual(len(buttons), len(set(buttons)))
+        self.assertEqual(buttons[0], "home")
+        self.assertEqual(len(re.findall(r'<div class="nav-group"', page)), 4)
+        self.assertNotIn('<section id="tab-home" hidden', page)                      # home opens first
+        for t in sections:
+            if t != "home": self.assertIn(f'<section id="tab-{t}" hidden', page)
+        for b in re.findall(r'<button data-tab="[a-z]+"[^>]*>', page):
+            self.assertIn('data-desc="', b)                                         # every tile has a description
+        self.assertNotIn("innerHTML", page)
+
+
 if __name__ == "__main__":
     unittest.main()

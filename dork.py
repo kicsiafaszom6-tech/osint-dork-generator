@@ -2563,6 +2563,56 @@ nav.side button{display:flex;align-items:center;gap:10px;width:100%;margin:1px 0
 nav.side button:hover{background:var(--surface-2);color:var(--text)}
 nav.side button[aria-selected=true]{background:var(--accent-soft);color:var(--accent);font-weight:600}
 main{padding:22px 28px 48px;min-width:0}
+.menu-btn{display:none}
+.scrim{display:none}
+
+/* ── breadcrumb ── */
+.crumb{display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--faint);font-size:13px;margin:0 0 10px}
+.crumb button{border:0;background:none;padding:0;font:inherit;color:var(--mute);cursor:pointer}
+.crumb button:hover{color:var(--accent);text-decoration:underline}
+.crumb .sep{opacity:.6}
+.crumb b{color:var(--mute);font-weight:500}
+
+/* ── home ── */
+.hero{padding:6px 0 8px;max-width:760px}
+.hero h1{margin:0;font-size:28px;line-height:1.2;letter-spacing:-.02em}
+.hero p{margin:8px 0 18px;color:var(--mute);max-width:64ch}
+.home-search{position:relative;max-width:520px}
+.home-search svg{position:absolute;left:12px;top:50%;width:18px;height:18px;transform:translateY(-50%);color:var(--faint)}
+.home-search input{padding-left:40px;height:46px;font-size:15px;border-radius:12px}
+.group{margin:28px 0 0}
+.group-head{display:flex;align-items:baseline;gap:10px;margin:0 0 12px;flex-wrap:wrap}
+.group-head h2{margin:0;font-size:17px}
+.group-head span{color:var(--mute);font-size:13.5px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.tile{display:flex;gap:12px;align-items:flex-start;text-align:left;width:100%;padding:14px;border-radius:var(--radius);
+  background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow);color:var(--text);font:inherit;cursor:pointer;
+  transition:border-color .15s,transform .15s}
+.tile:hover{border-color:var(--accent);transform:translateY(-1px)}
+.tile:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tile .ic{width:38px;height:38px;flex:none;border-radius:10px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent)}
+.tile .ic svg{width:20px;height:20px}
+.tile b{display:block;font-size:14.5px;font-weight:600}
+.tile small{display:block;color:var(--mute);font-size:13px;margin-top:2px;line-height:1.4}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chip{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:99px;border:1px solid var(--line-strong);
+  background:var(--surface);color:var(--text);font:inherit;font-size:13.5px;cursor:pointer}
+.chip svg{width:15px;height:15px;color:var(--accent)}
+.chip:hover{border-color:var(--accent);color:var(--accent)}
+
+/* ── tappable result links ── */
+.links{display:flex;flex-direction:column;margin:6px 0 0;border:1px solid var(--line);border-radius:8px;background:var(--code-bg);overflow:hidden}
+.links > *{display:flex;align-items:center;gap:8px;padding:9px 10px;font:13.5px/1.4 var(--mono);color:var(--text);
+  overflow-wrap:anywhere;border-top:1px solid var(--line);text-decoration:none}
+.links > *:first-child{border-top:0}
+.links a{color:var(--accent)}
+.links a::after{content:"↗";margin-left:auto;padding-left:8px;color:var(--faint)}
+.links a:hover,.links a:focus-visible{background:var(--accent-soft)}
+.links a:visited{color:color-mix(in srgb,var(--accent) 65%,var(--mute))}
+a.inl{color:var(--accent);overflow-wrap:anywhere}
+.caution{display:flex;gap:6px;align-items:flex-start;color:var(--mute);font-size:13px;margin:6px 0 10px}
+.caution::before{content:"!";flex:none;width:16px;height:16px;margin-top:1px;border-radius:50%;display:grid;place-items:center;
+  background:color-mix(in srgb,var(--warn) 22%,transparent);color:var(--warn);font-size:11px;font-weight:700}
 
 /* ── section header ── */
 .sec-head{margin:0 0 18px}
@@ -2654,13 +2704,25 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   .engine > span{display:none}
   .engine select{min-width:0}
   .layout{display:block;padding:0}
-  nav.side{position:sticky;top:55px;z-index:15;height:auto;display:flex;gap:6px;overflow-x:auto;
-    padding:8px 14px;border-right:0;border-bottom:1px solid var(--line);
-    background:var(--bg);background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(10px);scrollbar-width:none}
-  nav.side::-webkit-scrollbar{display:none}
-  .nav-group{display:none}
-  nav.side button{width:auto;flex:none;padding:7px 12px;border:1px solid var(--line);white-space:nowrap;font-size:13.5px}
-  nav.side button[aria-selected=true]{border-color:transparent}
+  .menu-btn{display:inline-flex;align-items:center;justify-content:center;flex:none;width:40px;height:40px;padding:0;border-radius:10px;
+    border:1px solid var(--line-strong);background:var(--surface);color:var(--text);font:inherit;font-size:14px;font-weight:500;cursor:pointer}
+  .menu-btn svg{width:18px;height:18px}
+  .top-in{gap:10px}
+  .brand{min-width:0;flex:1}
+  .brand > div{min-width:0}
+  .brand b{overflow:hidden;text-overflow:ellipsis}
+  .logo{display:none}
+  nav.side{position:fixed;z-index:40;top:0;left:0;width:min(86vw,320px);height:100vh;height:100dvh;
+    align-self:auto;overscroll-behavior:contain;
+    padding:max(16px,env(safe-area-inset-top)) 12px 24px;background:var(--bg);border-right:1px solid var(--line);
+    box-shadow:0 0 40px rgba(0,0,0,.25);transform:translateX(-105%);transition:transform .2s ease;visibility:hidden}
+  body.menu-open nav.side{transform:none;visibility:visible}
+  .scrim{display:block;position:fixed;inset:0;z-index:30;background:rgba(0,0,0,.45)}
+  .scrim[hidden]{display:none}
+  body.menu-open{overflow:hidden}
+  nav.side button{font-size:15px;padding:10px 10px}
+  .hero h1{font-size:23px}
+  .tiles{grid-template-columns:1fr}
   main{padding:18px 14px 40px}
   .sec-head h2{font-size:20px}
   .list{grid-template-columns:1fr}
@@ -2689,10 +2751,14 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 17-5-5-9 8"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
   <symbol id="i-note" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5z"/><path d="M14 3v5h5M8 12h8M8 16h6"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 11 9-7 9 7"/><path d="M5 10v10h14V10M10 20v-6h4v6"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
 </svg>
 
 <header class="top"><div class="top-in">
+  <button type="button" class="menu-btn" id="menu-btn" aria-controls="side" aria-expanded="false" aria-label="Menü"><svg class="i"><use href="#i-menu"/></svg></button>
   <div class="brand">
     <div class="logo"><svg class="i"><use href="#i-search"/></svg></div>
     <div><b>THE OSINT VAULT</b><small>Dork Generator · helyi futtatás</small></div>
@@ -2701,34 +2767,48 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
 </div></header>
 
 <div class="layout">
-<nav class="side" role="tablist" aria-label="Funkciók">
-  <div class="nav-group">Keresés</div>
-  <button data-tab="dorks" aria-selected="true"><svg class="i"><use href="#i-search"/></svg>Dorkok</button>
-  <button data-tab="build"><svg class="i"><use href="#i-build"/></svg>Builder</button>
-  <button data-tab="fav"><svg class="i"><use href="#i-star"/></svg>Kedvencek</button>
-  <div class="nav-group">Felderítés</div>
-  <button data-tab="recon"><svg class="i"><use href="#i-globe"/></svg>Domain recon</button>
-  <button data-tab="typo"><svg class="i"><use href="#i-typo"/></svg>Typosquatting</button>
-  <button data-tab="user"><svg class="i"><use href="#i-user"/></svg>Felhasználónév</button>
-  <button data-tab="email"><svg class="i"><use href="#i-mail"/></svg>E-mail</button>
-  <button data-tab="phone"><svg class="i"><use href="#i-phone"/></svg>Telefonszám</button>
-  <button data-tab="ip"><svg class="i"><use href="#i-net"/></svg>IP / CIDR</button>
-  <div class="nav-group">Eszközök</div>
-  <button data-tab="ioc"><svg class="i"><use href="#i-shield"/></svg>IOC-kinyerő</button>
-  <button data-tab="url"><svg class="i"><use href="#i-link"/></svg>URL-elemző</button>
-  <button data-tab="hash"><svg class="i"><use href="#i-hash"/></svg>Hash</button>
-  <button data-tab="exif"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
-  <button data-tab="time"><svg class="i"><use href="#i-clock"/></svg>Időbélyeg</button>
-  <button data-tab="codec"><svg class="i"><use href="#i-code"/></svg>Kódolás</button>
-  <button data-tab="ops"><svg class="i"><use href="#i-ops"/></svg>Operátorok</button>
-  <div class="nav-group">Tudás</div>
-  <button data-tab="notes"><svg class="i"><use href="#i-note"/></svg>Napló</button>
-  <button data-tab="ref"><svg class="i"><use href="#i-book"/></svg>Tudástár</button>
-  <button data-tab="export"><svg class="i"><use href="#i-down"/></svg>Export</button>
+<nav class="side" id="side" role="tablist" aria-label="Funkciók">
+  <button data-tab="home" aria-selected="true" data-desc="Minden funkció egy helyen"><svg class="i"><use href="#i-home"/></svg>Áttekintés</button>
+  <div class="nav-group" data-desc="Kész és saját keresések">Dorkok</div>
+  <button data-tab="dorks" data-desc="28 kész Google-dork, egy domainre szabva"><svg class="i"><use href="#i-search"/></svg>Dork-könyvtár</button>
+  <button data-tab="build" data-desc="Saját lekérdezés összerakása, hibák jelzése"><svg class="i"><use href="#i-build"/></svg>Builder és ellenőrző</button>
+  <button data-tab="fav" data-desc="Az elmentett dorkjaid"><svg class="i"><use href="#i-star"/></svg>Kedvencek</button>
+  <button data-tab="ops" data-desc="Mit tud a site:, filetype:, intitle: …"><svg class="i"><use href="#i-ops"/></svg>Operátorok</button>
+  <div class="nav-group" data-desc="Egy célpontról: domain, személy, szám">Felderítés</div>
+  <button data-tab="recon" data-desc="whois, DNS, tanúsítványok, archívum egy kattintással"><svg class="i"><use href="#i-globe"/></svg>Domain recon</button>
+  <button data-tab="typo" data-desc="Megtévesztő, elgépelt domainváltozatok"><svg class="i"><use href="#i-typo"/></svg>Typosquatting</button>
+  <button data-tab="user" data-desc="Ugyanaz a név 15 platformon"><svg class="i"><use href="#i-user"/></svg>Felhasználónév</button>
+  <button data-tab="email" data-desc="Céges címformátumok egy névből"><svg class="i"><use href="#i-mail"/></svg>E-mail</button>
+  <button data-tab="phone" data-desc="Ország, szolgáltató, írásmódok, keresések"><svg class="i"><use href="#i-phone"/></svg>Telefonszám</button>
+  <button data-tab="ip" data-desc="Címtípus, hálózat-számítás, recon-linkek"><svg class="i"><use href="#i-net"/></svg>IP / CIDR</button>
+  <div class="nav-group" data-desc="Amit már megtaláltál: linkek, fájlok, adatok">Elemzés</div>
+  <button data-tab="ioc" data-desc="IP-k, domainek, hash-ek, CVE-k egy szövegből"><svg class="i"><use href="#i-shield"/></svg>IOC-kinyerő</button>
+  <button data-tab="url" data-desc="Gyanús link? Adathalászat-jelek, kockázat"><svg class="i"><use href="#i-link"/></svg>URL-elemző</button>
+  <button data-tab="exif" data-desc="Kép metaadatai: kamera, dátum, GPS"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
+  <button data-tab="hash" data-desc="MD5 / SHA fájlra vagy szövegre"><svg class="i"><use href="#i-hash"/></svg>Hash</button>
+  <button data-tab="codec" data-desc="Base64, URL, hex, JWT dekódolása"><svg class="i"><use href="#i-code"/></svg>Kódolás</button>
+  <button data-tab="time" data-desc="Unix, FILETIME, dátumok, időzónák"><svg class="i"><use href="#i-clock"/></svg>Időbélyeg</button>
+  <div class="nav-group" data-desc="Jegyzetek, háttértudás, mentés">Munka</div>
+  <button data-tab="notes" data-desc="Időbélyeges nyomozási jegyzetek"><svg class="i"><use href="#i-note"/></svg>Napló</button>
+  <button data-tab="ref" data-desc="Módszertan, eszközök, jogi háttér"><svg class="i"><use href="#i-book"/></svg>Tudástár</button>
+  <button data-tab="export" data-desc="Dorkok letöltése txt / md / csv / json"><svg class="i"><use href="#i-down"/></svg>Export</button>
 </nav>
+<div class="scrim" id="scrim" hidden></div>
 
 <main>
-<section id="tab-dorks">
+<div class="crumb" id="crumb" hidden></div>
+<section id="tab-home">
+  <div class="hero">
+    <h1>Mit szeretnél kideríteni?</h1>
+    <p>Nyílt forrású felderítés (OSINT) egy helyen: kész keresések, célpont-felderítés és elemző eszközök. Minden a te gépeden fut; a kereséseket a választott keresőben nyitja meg.</p>
+    <div class="home-search"><svg class="i"><use href="#i-search"/></svg><input id="home-q" type="search" placeholder="Funkció keresése: telefonszám, kép, link, hash…" autocomplete="off" aria-label="Funkció keresése"></div>
+  </div>
+  <div id="recent"></div>
+  <div id="home-groups"></div>
+  <p class="msg" id="home-msg"></p>
+</section>
+
+<section id="tab-dorks" hidden>
   <div class="sec-head"><h2>Dork-könyvtár</h2>
     <p>28 válogatott Google-dork hat kategóriában. Adj meg egy domaint, és mindegyiket rászabja.</p></div>
   <div class="panel row">
@@ -3123,6 +3203,45 @@ async function loadCodec() {
     }
   } catch (e) { if (!stale("codec", t)) msg.textContent = e.message; }
 }
+// ── tappable links: findings open with one tap ──
+function safeHref(u) {
+  try { const x = new URL(u); return x.protocol === "http:" || x.protocol === "https:" ? x.href : null; }
+  catch (_) { return null; }
+}
+function extLink(href, text, cls) {
+  const a = el("a", cls || "", text);
+  a.href = href; a.target = "_blank"; a.rel = "noopener noreferrer";
+  return a;
+}
+function linkList(values, toUrl) {
+  const box = el("div", "links");
+  for (const v of values) {
+    const h = safeHref(toUrl(v));
+    box.appendChild(h ? extLink(h, v) : el("span", "", v));
+  }
+  return box;
+}
+function linkify(text) {   // every http(s) URL in the text becomes a link; no HTML is built from strings
+  const frag = document.createDocumentFragment();
+  let last = 0;
+  for (const m of text.matchAll(/https?:\/\/[^\s<>"'`]+/g)) {
+    const u = m[0].replace(/[.,;:!?)\]]+$/, ""), h = safeHref(u);
+    if (!h) continue;
+    frag.append(document.createTextNode(text.slice(last, m.index)), extLink(h, u, "inl"));
+    last = m.index + u.length;
+  }
+  frag.append(document.createTextNode(text.slice(last)));
+  return frag;
+}
+function caution() {
+  return el("p", "caution", "Koppintásra azonnal megnyílik. Gyanús oldalt csak óvatosan nyiss meg (pl. külön böngészőprofilban).");
+}
+const VT = (v) => "https://www.virustotal.com/gui/search/" + v;
+const IOC_URL = {
+  url: (v) => v, domain: (v) => "https://" + v, ipv4: (v) => "http://" + v + "/", ipv6: (v) => "http://[" + v + "]/",
+  md5: VT, sha1: VT, sha256: VT, sha512: VT, cve: (v) => "https://nvd.nist.gov/vuln/detail/" + v.toUpperCase(),
+};
+
 // ── case notes (localStorage) ──
 function notes() {
   try { const v = JSON.parse(localStorage.getItem("osint-notes") || "[]"); return Array.isArray(v) ? v : []; }
@@ -3169,7 +3288,8 @@ function renderNotes() {
   }
   all.slice().reverse().forEach((n, ri) => {
     const i = all.length - 1 - ri, c = el("div", "card");
-    c.append(el("div", "desc", n.t), el("div", "", n.text));
+    const body = el("div"); body.appendChild(linkify(n.text));
+    c.append(el("div", "desc", n.t), body);
     const a = el("div", "acts"), del = el("button", "btn small", "Törlés"); del.type = "button";
     del.addEventListener("click", () => { const l = notes(); l.splice(i, 1); saveNotes(l); renderNotes(); });
     a.append(copyBtn(n.text), del); c.appendChild(a);
@@ -3333,9 +3453,10 @@ async function loadTypo() {
     msg.className = "msg okmsg"; msg.textContent = `${d.total} változat: ${d.domain}`;
     const all = d.kinds.flatMap((k) => k.domains);
     const cpAll = copyBtn(all.join("\n")); cpAll.textContent = "Összes másolása"; acts.appendChild(cpAll);
+    out.appendChild(caution());
     for (const k of d.kinds) {
       const c = el("div", "card");
-      c.append(el("div", "", `${k.label} (${k.domains.length})`), el("pre", "", k.domains.join("\n")));
+      c.append(el("div", "", `${k.label} (${k.domains.length})`), linkList(k.domains, (x) => "https://" + x));
       const a = el("div", "acts"); a.appendChild(copyBtn(k.domains.join("\n"))); c.appendChild(a);
       out.appendChild(c);
     }
@@ -3389,6 +3510,7 @@ async function loadIocs() {
     out.replaceChildren(); acts.replaceChildren();
     if (text.length <= 15000) { msg.className = d.total ? "msg okmsg" : "msg"; msg.textContent = d.total ? `${d.total} indikátor` : "Nem találtam indikátort."; }
     if (!d.total) return;
+    out.appendChild(caution());
     const all = [];
     for (const ty of d.types) {
       const vals = d.iocs[ty.key];
@@ -3396,7 +3518,8 @@ async function loadIocs() {
       all.push(`# ${ty.label}`, ...vals, "");
       const c = el("div", "card");
       c.appendChild(el("div", "", `${ty.label} · ${vals.length}`));
-      c.appendChild(el("pre", "", vals.join("\n")));
+      if (IOC_URL[ty.key]) c.appendChild(linkList(vals, IOC_URL[ty.key]));
+      else c.appendChild(el("pre", "", vals.join("\n")));
       const a = el("div", "acts"); a.appendChild(copyBtn(vals.join("\n"))); c.appendChild(a);
       out.appendChild(c);
     }
@@ -3438,13 +3561,17 @@ async function loadUrl() {
     renderIssues(ul, d.flags, false);
     if (!d.flags.length) ul.appendChild(el("li", "ok", "Nem találtam gyanús jelet. (Ez nem garancia arra, hogy biztonságos.)"));
     head.appendChild(ul);
+    const ha = el("div", "acts"), href = safeHref(d.url);
+    if (href) ha.appendChild(extLink(href, d.risk === "alacsony" ? "Megnyitás" : "Megnyitás (óvatosan)", "btn small"));
+    ha.appendChild(copyBtn(d.url));
+    head.appendChild(ha);
     out.appendChild(head);
     const kv = el("div", "card kv");
     for (const p of d.parts) kv.append(el("div", "k", p.name), el("div", "v", p.value));
     out.appendChild(kv);
     if (d.params.length) {
       const pc = el("div", "card kv");
-      for (const p of d.params) pc.append(el("div", "k", p.name), el("div", "v", p.value));
+      for (const p of d.params) { const v = el("div", "v"); v.appendChild(linkify(p.value)); pc.append(el("div", "k", p.name), v); }
       out.append(el("div", "cat", "Paraméterek"), pc);
     }
   } catch (e) { if (!stale("url", t)) { msg.className = "msg"; msg.textContent = e.message; } }
@@ -3522,6 +3649,108 @@ function renderExport() {
   }
 }
 const SEARCH = {};
+// ── navigation: one source of truth is the sidebar (#side) ──
+const RECENT_KEY = "osint-recent";
+function navInfo(tab) {
+  const b = document.querySelector(`#side button[data-tab="${tab}"]`);
+  if (!b) return null;
+  let g = b.previousElementSibling;
+  while (g && !g.classList.contains("nav-group")) g = g.previousElementSibling;
+  return {button: b, name: b.textContent.trim(), desc: b.dataset.desc || "", group: g ? g.textContent.trim() : "",
+          icon: b.querySelector("use").getAttribute("href")};
+}
+function icon(href) {
+  const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg"), use = document.createElementNS(ns, "use");
+  svg.setAttribute("class", "i"); use.setAttribute("href", href); svg.appendChild(use);
+  return svg;
+}
+function setMenu(open) {
+  document.body.classList.toggle("menu-open", open);
+  $("scrim").hidden = !open;
+  $("menu-btn").setAttribute("aria-expanded", String(open));
+}
+function go(tab) {
+  setMenu(false);
+  if (location.hash.slice(1) === tab || (tab === "home" && !location.hash)) show(tab);
+  else location.hash = tab === "home" ? "" : tab;   // hashchange -> show(); the back button works
+  if (tab === "home" && location.hash === "#") history.replaceState(null, "", location.pathname + location.search);
+}
+function show(tab) {
+  const info = navInfo(tab) || navInfo("home");
+  tab = info.button.dataset.tab;
+  document.querySelectorAll("#side button").forEach((x) => x.setAttribute("aria-selected", String(x.dataset.tab === tab)));
+  document.querySelectorAll("main > section").forEach((sec) => (sec.hidden = sec.id !== "tab-" + tab));
+  const crumb = $("crumb");
+  crumb.replaceChildren();
+  crumb.hidden = tab === "home";
+  if (tab !== "home") {
+    const back = el("button", "", "Áttekintés"); back.type = "button"; back.addEventListener("click", () => go("home"));
+    crumb.append(back, el("span", "sep", "›"), el("span", "", info.group), el("span", "sep", "›"), el("b", "", info.name));
+    try {
+      const r = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]").filter((x) => x !== tab && navInfo(x));
+      localStorage.setItem(RECENT_KEY, JSON.stringify([tab].concat(r).slice(0, 5)));
+    } catch (_) {}
+  } else renderRecent();
+  document.title = tab === "home" ? "The OSINT Vault" : `${info.name} · The OSINT Vault`;
+  window.scrollTo(0, 0);
+  if (tab === "export") renderExport();
+  if (tab === "fav") renderFavs();
+  if (tab === "notes") renderNotes();
+  if (tab === "ref" && !$("ref-list").childElementCount) loadRef();
+}
+function tile(tab) {
+  const info = navInfo(tab), t = el("button", "tile");
+  t.type = "button"; t.dataset.go = tab;
+  const ic = el("span", "ic"); ic.appendChild(icon(info.icon));
+  const tx = el("span"); tx.append(el("b", "", info.name), el("small", "", info.desc));
+  t.append(ic, tx);
+  t.addEventListener("click", () => go(tab));
+  return t;
+}
+function buildHome() {
+  const host = $("home-groups");
+  let grid = null;
+  for (const node of $("side").children) {
+    if (node.classList.contains("nav-group")) {
+      const g = el("section", "group"), head = el("div", "group-head");
+      head.append(el("h2", "", node.textContent.trim()), el("span", "", node.dataset.desc || ""));
+      grid = el("div", "tiles");
+      g.append(head, grid); host.appendChild(g);
+    } else if (grid && node.dataset.tab) grid.appendChild(tile(node.dataset.tab));
+  }
+}
+function renderRecent() {
+  const host = $("recent");
+  host.replaceChildren();
+  let list = [];
+  try { list = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]").filter((x) => navInfo(x)); } catch (_) {}
+  if (!list.length) return;
+  const g = el("section", "group"), head = el("div", "group-head"), chips = el("div", "chips");
+  head.appendChild(el("h2", "", "Legutóbb használt"));
+  for (const tab of list) {
+    const info = navInfo(tab), c = el("button", "chip");
+    c.type = "button"; c.append(icon(info.icon), document.createTextNode(info.name));
+    c.addEventListener("click", () => go(tab));
+    chips.appendChild(c);
+  }
+  g.append(head, chips); host.appendChild(g);
+}
+function fold(x) { return x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""); }
+function filterHome() {
+  const q = fold($("home-q").value.trim());
+  let shown = 0;
+  document.querySelectorAll("#home-groups .group").forEach((g) => {
+    let n = 0;
+    g.querySelectorAll(".tile").forEach((t) => {
+      const hit = !q || fold(t.textContent + " " + t.dataset.go).includes(q);
+      t.hidden = !hit; if (hit) n++;
+    });
+    g.hidden = !n; shown += n;
+  });
+  $("recent").hidden = !!q;
+  const msg = $("home-msg"); msg.className = "msg";
+  msg.textContent = shown ? "" : "Nincs ilyen funkció. Próbáld: domain, kép, link, telefon, hash, idő.";
+}
 async function init() {
   const meta = await api("/api/meta");
   Object.assign(SEARCH, meta.search_urls);
@@ -3534,16 +3763,14 @@ async function init() {
     c.append(el("div", "", o.operator), el("code", "", o.example), el("div", "desc", o.description));
     ops.appendChild(c);
   }
-  document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => {
-    document.querySelectorAll("nav button").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
-    document.querySelectorAll("main > section").forEach((s) => (s.hidden = s.id !== "tab-" + b.dataset.tab));
-    b.scrollIntoView({block: "nearest", inline: "center"});
-    window.scrollTo(0, 0);
-    if (b.dataset.tab === "export") renderExport();
-    if (b.dataset.tab === "fav") renderFavs();
-    if (b.dataset.tab === "notes") renderNotes();
-    if (b.dataset.tab === "ref" && !$("ref-list").childElementCount) loadRef();
-  }));
+  buildHome();
+  document.querySelectorAll("#side button").forEach((b) => b.addEventListener("click", () => go(b.dataset.tab)));
+  $("menu-btn").addEventListener("click", () => setMenu(!document.body.classList.contains("menu-open")));
+  $("scrim").addEventListener("click", () => setMenu(false));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") setMenu(false); });
+  window.addEventListener("hashchange", () => show(location.hash.slice(1)));
+  $("home-q").addEventListener("input", filterHome);
+  show(location.hash.slice(1));
   $("target").addEventListener("input", () => debounce("dorks", loadDorks));
   $("q").addEventListener("input", () => debounce("dorks", loadDorks));
   $("build-form").addEventListener("input", () => debounce("build", loadBuild));
