@@ -59,7 +59,13 @@ python3 dork.py --serve                 # http://localhost:8080 — csak erről 
 python3 dork.py --serve --port 9000
 ```
 
-Fülek: Dorkok (cél domain + szűrés), Builder, Domain recon, Felhasználónév, Operátorok, Export.
+Fülek: Dorkok (cél domain + szűrés), Builder, Domain recon, Felhasználónév, Operátorok, Tudástár, Export.
+A **Tudástár** a terminálos menü összes referencia-anyagát tartalmazza (eszközök, MITRE, Threat Intelligence,
+tracking, forensics, jog, forráskönyv stb.), kereshetően.
+
+**Telefonra telepítés:** a felület alkalmazásként a kezdőképernyőre tehető
+(Android/Chrome: menü → „Hozzáadás a kezdőképernyőhöz”, iPhone/Safari: Megosztás → „Főképernyőhöz adás”).
+A teljes, offline is induló alkalmazás-mód HTTPS-en vagy `localhost`-on működik.
 Minden találatnál van **Keresés** (új lapon nyílik a választott keresőmotorral) és **Másolás** gomb.
 Az interaktív menüben a 31-es pont indítja.
 

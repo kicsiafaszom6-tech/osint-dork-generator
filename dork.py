@@ -1289,6 +1289,10 @@ WEB_PAGE = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The OSINT Vault — Dork Generator</title>
+<meta name="theme-color" content="#0f1419">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
 :root{--bg:#0f1419;--panel:#171e26;--line:#26313d;--text:#e6edf3;--mute:#8b98a5;--acc:#4fc3f7;--ok:#66bb6a;--warn:#ffb74d}
 *{box-sizing:border-box}
@@ -1312,6 +1316,11 @@ code{font-family:ui-monospace,Consolas,monospace;color:var(--acc);overflow-wrap:
 .okmsg{color:var(--ok)}
 [hidden]{display:none!important}
 footer{color:var(--mute);font-size:12px;text-align:center;margin-top:30px}
+details{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin:8px 0}
+summary{cursor:pointer;padding:10px 12px;font-weight:600}
+summary small{color:var(--mute);font-weight:400}
+details .item{padding:6px 12px;border-top:1px solid var(--line)}
+details .item a{color:var(--acc);overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -1326,6 +1335,7 @@ footer{color:var(--mute);font-size:12px;text-align:center;margin-top:30px}
   <button data-tab="recon">Domain recon</button>
   <button data-tab="user">Felhasználónév</button>
   <button data-tab="ops">Operátorok</button>
+  <button data-tab="ref">Tudástár</button>
   <button data-tab="export">Export</button>
 </nav>
 
@@ -1365,6 +1375,11 @@ footer{color:var(--mute);font-size:12px;text-align:center;margin-top:30px}
 </section>
 
 <section id="tab-ops" hidden><div id="ops-list"></div></section>
+
+<section id="tab-ref" hidden>
+  <label for="ref-q">Keresés a tudástárban</label><input id="ref-q" placeholder="MITRE, Shodan, GDPR…" autocomplete="off">
+  <p class="msg" id="ref-msg"></p><div id="ref-list"></div>
+</section>
 
 <section id="tab-export" hidden>
   <p class="desc">A dork-könyvtár letöltése. A „Dorkok” fülön megadott cél domain és a kiválasztott keresőmotor is érvényes.</p>
@@ -1464,6 +1479,35 @@ async function loadLinks(kind) {
     d.links.forEach((l) => list.appendChild(linkCard(l)));
   } catch (e) { if (!stale(kind, t)) msg.textContent = e.message; }
 }
+async function loadRef() {
+  const list = $("ref-list"), msg = $("ref-msg"), q = $("ref-q").value.trim(), t = ticket("ref");
+  try {
+    const d = await api(`/api/reference?q=${enc(q)}`);
+    if (stale("ref", t)) return;
+    list.replaceChildren();
+    msg.className = "msg okmsg";
+    msg.textContent = q ? `${d.sections.reduce((n, s) => n + s.items.length, 0)} találat` : "";
+    if (q && !d.sections.length) { msg.className = "msg"; msg.textContent = "Nincs találat."; }
+    for (const sec of d.sections) {
+      const det = el("details");
+      if (q) det.open = true;
+      const sum = el("summary", "", sec.title + " ");
+      sum.appendChild(el("small", "", `${sec.items.length} · ${sec.source}`));
+      det.appendChild(sum);
+      for (const i of sec.items) {
+        const row = el("div", "item");
+        if (i.title) row.appendChild(el("div", "", i.title));
+        if (i.text) row.appendChild(el("div", "desc", i.text));
+        if (i.url && /^https?:\/\//.test(i.url)) {
+          const a = el("a", "", i.url); a.href = i.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+          row.appendChild(a);
+        }
+        det.appendChild(row);
+      }
+      list.appendChild(det);
+    }
+  } catch (e) { if (!stale("ref", t)) msg.textContent = e.message; }
+}
 function renderExport() {
   const box = $("export-acts"); box.replaceChildren();
   for (const ext of ["txt", "md", "csv", "json"]) {
@@ -1488,19 +1532,150 @@ async function init() {
     document.querySelectorAll("nav button").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
     document.querySelectorAll("main > section").forEach((s) => (s.hidden = s.id !== "tab-" + b.dataset.tab));
     if (b.dataset.tab === "export") renderExport();
+    if (b.dataset.tab === "ref" && !$("ref-list").childElementCount) loadRef();
   }));
   $("target").addEventListener("input", () => debounce("dorks", loadDorks));
   $("q").addEventListener("input", () => debounce("dorks", loadDorks));
   $("build-form").addEventListener("input", () => debounce("build", loadBuild));
   $("recon-domain").addEventListener("input", () => debounce("recon", () => loadLinks("recon")));
   $("uname").addEventListener("input", () => debounce("user", () => loadLinks("user")));
+  $("ref-q").addEventListener("input", () => debounce("ref", loadRef));
   $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); renderExport(); });
   loadDorks();
 }
 init().catch((e) => { $("dorks-msg").textContent = "Hiba: " + e.message; });
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
 </script>
 </body>
 </html>
+"""
+
+def reference_sections() -> List[dict]:
+    """All reference content (the non-dork menu items) as uniform sections:
+    {"id", "title", "source", "items": [{"title", "text", "url"}]}."""
+    def it(title="", text="", url=None):
+        return {"title": title, "text": text, "url": url}
+    st, kh, ov = "Stodelov & Miloslavskaya (2022)", "Khera, Prasad & Kwanoran (2024)", "OSINT Vault"
+    b = BOOK_INFO
+    return [
+        {"id": "usecases", "title": "High-value use case-ek", "source": ov,
+         "items": [it(text=u) for u in USECASES]},
+        {"id": "workflow", "title": "Nyomozási lánc", "source": ov,
+         "items": [it(f"{i}. {t}", d) for i, (t, d) in enumerate(WORKFLOW, 1)]},
+        {"id": "methodology", "title": "Metodológia", "source": ov,
+         "items": [it(f"{n} — {t}", d) for n, t, d in METHODOLOGY]},
+        {"id": "tools", "title": "OSINT eszközök", "source": st,
+         "items": [it(f"{n} — {c}", d, u) for n, u, c, d in OSINT_TOOLS]},
+        {"id": "mitre", "title": "MITRE ATT&CK Reconnaissance (TA0043)", "source": st,
+         "items": [it(t, ", ".join(x)) for t, x in MITRE_RECON]},
+        {"id": "framework", "title": "OSINT Framework", "source": st,
+         "items": [it(text=n) for n in OSINT_FRAMEWORK]},
+        {"id": "recs", "title": "11 ajánlás kiszivárgás ellen", "source": st,
+         "items": [it(text=r) for r in PAPER_RECS]},
+        {"id": "paper", "title": "Forrás tanulmány", "source": st,
+         "items": [it(text=PAPER_CITATION, url=PAPER_URL)]},
+        {"id": "ti", "title": "Threat Intelligence", "source": kh,
+         "items": [it(f"{n} ({w})", d) for n, w, d in TI_TYPES]
+                  + [it(n, d) for n, d in TI_LIFECYCLE]
+                  + [it("Pyramid of Pain: " + n, d) for n, d in PYRAMID_OF_PAIN]
+                  + [it("Kill Chain", " → ".join(KILL_CHAIN))]
+                  + [it(n, d) for n, d in TI_SHARING]
+                  + [it(n, d, u) for n, u, d in TI_FREE_SOURCES]},
+        {"id": "tracking", "title": "Online tracking & ellenintézkedések", "source": kh,
+         "items": [it(n, d) for n, d in TRACKING_METHODS + TRACKING_COUNTERMEASURES]},
+        {"id": "practical", "title": "Gyakorlati OSINT-lépések", "source": kh,
+         "items": [it(f"{i}. {n}", d) for i, (n, d) in enumerate(PRACTICAL_STEPS, 1)]},
+        {"id": "metadata", "title": "Metadata eszközök", "source": kh,
+         "items": [it(n, d, u) for n, u, d in METADATA_TOOLS]},
+        {"id": "ai", "title": "AI az OSINT-ban", "source": kh,
+         "items": [it(n, d) for n, d in AI_OSINT]},
+        {"id": "socmint", "title": "SOCMINT", "source": kh,
+         "items": [it(n, d) for n, d in SOCMINT]},
+        {"id": "weblayers", "title": "Web rétegek + TOR", "source": kh,
+         "items": [it(n, d) for n, d in WEB_LAYERS]
+                  + [it("TOR kereső: " + n, "", u) for n, u in TOR_SEARCH_ENGINES]},
+        {"id": "forensics", "title": "Digital Forensics", "source": kh,
+         "items": [it(n, d) for n, d in FORENSICS_PROCESS + OSINT_FOR_FORENSICS]},
+        {"id": "legal", "title": "Jog — APAC és nemzetközi", "source": kh,
+         "items": [it(n, d) for n, d in LEGAL_APAC] + [it(n, "", u) for n, u in LEGAL_INTL]},
+        {"id": "book", "title": "Forráskönyv", "source": kh,
+         "items": [it(b["title"], f"{b['authors']} · {b['publisher']}, {b['year']} · ISBN: {b['isbn']}")]
+                  + [it(text=c) for c in BOOK_CHAPTERS]},
+    ]
+
+
+def _png_icon(size: int) -> bytes:
+    """App icon (magnifier on dark background) drawn with the stdlib only."""
+    import struct, zlib
+    bg, fg = (15, 20, 25), (79, 195, 247)
+    c, r_out, r_in = size * 0.42, size * 0.24, size * 0.17
+    w = size * 0.055  # half-width of the handle
+    rows = []
+    for y in range(size):
+        row = bytearray([0])
+        for x in range(size):
+            px, py = x + 0.5, y + 0.5
+            d = ((px - c) ** 2 + (py - c) ** 2) ** 0.5
+            ring = r_in <= d <= r_out
+            # handle: segment from the ring towards the bottom-right corner
+            t = ((px - c) + (py - c)) / 2
+            off = abs((px - c) - (py - c)) / 2 ** 0.5
+            handle = r_out * 0.70 <= t <= size * 0.40 and off <= w
+            row += bytes(fg if (ring or handle) else bg)
+        rows.append(bytes(row))
+    raw = zlib.compress(b"".join(rows), 9)
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", raw) + chunk(b"IEND", b""))
+
+
+_ICON_CACHE = {}
+
+
+def png_icon(size: int) -> bytes:
+    if size not in _ICON_CACHE:
+        _ICON_CACHE[size] = _png_icon(size)
+    return _ICON_CACHE[size]
+
+
+WEB_MANIFEST = {
+    "name": "The OSINT Vault — Dork Generator",
+    "short_name": "OSINT Vault",
+    "lang": "hu",
+    "start_url": "/",
+    "scope": "/",
+    "display": "standalone",
+    "background_color": "#0f1419",
+    "theme_color": "#0f1419",
+    "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
+              {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"},
+              {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}],
+}
+
+# Network-first service worker: the app shell is cached only as an offline fallback;
+# API calls and exports always go to the server.
+SERVICE_WORKER = """'use strict';
+const CACHE = 'osint-vault-v""" + VERSION + """';
+const SHELL = ['/', '/manifest.webmanifest', '/icon-192.png'];
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {}).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', (e) => {
+  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+    .then(() => self.clients.claim()));
+});
+self.addEventListener('fetch', (e) => {
+  const u = new URL(e.request.url);
+  if (e.request.method !== 'GET' || u.origin !== location.origin || !SHELL.includes(u.pathname)) return;
+  e.respondWith(fetch(e.request).then((r) => {
+    if (r.ok) { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
+    return r;
+  }).catch(() => caches.match(e.request)));
+});
 """
 
 _SECURITY_HEADERS = {
@@ -1508,7 +1683,8 @@ _SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
     "Content-Security-Policy": ("default-src 'none'; script-src 'unsafe-inline'; "
-                                "style-src 'unsafe-inline'; connect-src 'self'; img-src data:; "
+                                "style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; "
+                                "manifest-src 'self'; worker-src 'self'; "
                                 "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
 }
 _EXPORT_TYPES = {".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv",
@@ -1541,6 +1717,25 @@ def web_route(path: str):
         return 200, "text/html; charset=utf-8", WEB_PAGE.encode("utf-8"), {}
     if route == "/healthz":
         return 200, "text/plain; charset=utf-8", b"ok", {}
+    if route == "/manifest.webmanifest":
+        return 200, "application/manifest+json; charset=utf-8", \
+            json.dumps(WEB_MANIFEST, ensure_ascii=False).encode("utf-8"), {}
+    if route == "/sw.js":
+        return 200, "text/javascript; charset=utf-8", SERVICE_WORKER.encode("utf-8"), \
+            {"Service-Worker-Allowed": "/"}
+    if route in ("/icon-192.png", "/icon-512.png", "/apple-touch-icon.png", "/favicon.ico"):
+        size = {"/icon-512.png": 512, "/apple-touch-icon.png": 180}.get(route, 192)
+        return 200, "image/png", png_icon(size), {}
+    if route == "/api/reference":
+        secs = reference_sections()
+        term = arg("q").casefold()
+        if term:
+            hit = lambda *vals: any(term in (v or "").casefold() for v in vals)
+            secs = [sec if hit(sec["title"], sec["source"]) else   # whole section on a title match
+                    dict(sec, items=[i for i in sec["items"] if hit(*i.values())])
+                    for sec in secs]
+            secs = [sec for sec in secs if sec["items"]]
+        return js({"q": arg("q"), "sections": secs})
     if route == "/api/meta":
         return js({"version": VERSION,
                    "engines": {k: v[0] for k, v in SEARCH_ENGINES.items()},

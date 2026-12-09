@@ -790,5 +790,75 @@ class TestWebServer(unittest.TestCase):
             p.communicate(timeout=10)
 
 
+class TestKnowledgeBaseAndPWA(unittest.TestCase):
+    def test_sections_cover_all_reference_data(self):
+        secs = {x["id"]: x for x in dork.reference_sections()}
+        self.assertEqual(len(secs), 18)
+        expect = {"usecases": len(dork.USECASES), "workflow": len(dork.WORKFLOW),
+                  "methodology": len(dork.METHODOLOGY), "tools": len(dork.OSINT_TOOLS),
+                  "mitre": len(dork.MITRE_RECON), "framework": len(dork.OSINT_FRAMEWORK),
+                  "recs": len(dork.PAPER_RECS), "metadata": len(dork.METADATA_TOOLS),
+                  "practical": len(dork.PRACTICAL_STEPS), "book": 1 + len(dork.BOOK_CHAPTERS),
+                  "legal": len(dork.LEGAL_APAC) + len(dork.LEGAL_INTL),
+                  "weblayers": len(dork.WEB_LAYERS) + len(dork.TOR_SEARCH_ENGINES)}
+        for k, n in expect.items():
+            self.assertEqual(len(secs[k]["items"]), n, k)
+        for sec in secs.values():
+            self.assertTrue(sec["title"] and sec["source"])
+            for i in sec["items"]:
+                self.assertEqual(set(i), {"title", "text", "url"})
+                self.assertTrue(i["title"] or i["text"])
+                if i["url"]:
+                    self.assertRegex(i["url"], r"^https?://")
+
+    def test_reference_search(self):
+        get = lambda q: json.loads(dork.web_route("/api/reference?q=" + q)[2])["sections"]
+        self.assertEqual(len(get("")), 18)
+        mitre = get("MITRE")                      # section title match -> whole section
+        self.assertEqual(len(mitre), 1)
+        self.assertEqual(len(mitre[0]["items"]), len(dork.MITRE_RECON))
+        self.assertTrue(any("shodan.io" in (i["url"] or "") for s in get("shodan") for i in s["items"]))
+        self.assertEqual(get("zzzznincs"), [])
+
+    def test_png_icons(self):
+        import struct, zlib
+        for path, size in (("/icon-192.png", 192), ("/icon-512.png", 512),
+                           ("/apple-touch-icon.png", 180), ("/favicon.ico", 192)):
+            with self.subTest(path=path):
+                st, ctype, png, _ = dork.web_route(path)
+                self.assertEqual((st, ctype), (200, "image/png"))
+                self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+                w, h = struct.unpack(">II", png[16:24])
+                self.assertEqual((w, h), (size, size))
+                # walk the chunks and verify every CRC and the pixel data size
+                pos, idat = 8, b""
+                while pos < len(png):
+                    n, = struct.unpack(">I", png[pos:pos + 4])
+                    tag, data = png[pos + 4:pos + 8], png[pos + 8:pos + 8 + n]
+                    crc, = struct.unpack(">I", png[pos + 8 + n:pos + 12 + n])
+                    self.assertEqual(crc, zlib.crc32(tag + data) & 0xFFFFFFFF)
+                    if tag == b"IDAT": idat += data
+                    pos += 12 + n
+                self.assertEqual(tag, b"IEND")
+                self.assertEqual(len(zlib.decompress(idat)), size * (1 + 3 * size))
+
+    def test_manifest_and_sw(self):
+        st, ctype, body, _ = dork.web_route("/manifest.webmanifest")
+        m = json.loads(body)
+        self.assertEqual((st, m["display"], m["start_url"]), (200, "standalone", "/"))
+        for icon in m["icons"]:
+            self.assertEqual(dork.web_route(icon["src"])[0], 200)
+        st, ctype, body, extra = dork.web_route("/sw.js")
+        self.assertEqual(st, 200)
+        self.assertIn("javascript", ctype)
+        self.assertIn(dork.VERSION, body.decode())
+        csp = dork._SECURITY_HEADERS["Content-Security-Policy"]
+        self.assertIn("manifest-src 'self'", csp)
+        self.assertIn("worker-src 'self'", csp)
+        html = dork.web_route("/")[2].decode()
+        self.assertIn('rel="manifest"', html)
+        self.assertIn('data-tab="ref"', html)
+
+
 if __name__ == "__main__":
     unittest.main()
