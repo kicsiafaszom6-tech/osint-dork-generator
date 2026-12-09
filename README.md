@@ -26,7 +26,7 @@ python3 dork.py --help   # az összes kapcsoló
 | `--ti`, `--tracking`, `--practical`, `--metadata`, `--ai`, `--socmint`, `--weblayers`, `--forensics`, `--legal`, `--book` | Khera, Prasad & Kwanoran (2024) |
 | `--selftest` | ellenőrzi a Pythont, a platformot és a vágólapot |
 
-### Új funkciók (v2.1–v3.0)
+### Új funkciók (v2.1–v3.1)
 
 | Kapcsoló | Menü | Mit csinál |
 |---|---|---|
@@ -59,6 +59,15 @@ python3 dork.py --help   # az összes kapcsoló
 | `--dns <domain>` | 49 | **DNS-rekordok** (A, AAAA, CNAME, MX, NS, TXT, CAA, SOA) és DNSSEC-állapot, titkosított DNS-lekérdezéssel (DNS-over-HTTPS) |
 | `--mailsec <domain>` | 50 | **e-mail-biztonság**: hamisítható-e a feladó? SPF (`+all`, `?all`, több rekord, hiányzó `all`), DMARC (hiányzik, `p=none`, hibás), 17 szokásos DKIM-szelektor; bizonyítékkal és javítással. Kilépési kód: 2, ha súlyos hibát talált |
 | `--whois <domain\|IP>` | 51 | **WHOIS / RDAP**: regisztráció dátuma és kora (a nagyon új domain adathalász-jel), lejárat, regisztrátor, visszaélés-bejelentési cím, névszerverek; IP-címnél a hálózat tulajdonosa és tartománya |
+| `--password` | 52 | **jelszó-ellenőrző**: erősség (entrópia, gyakori jelszavak, sorozatok, billentyűzet-sorok, évszámok), becsült feltörési idő, és szerepel-e kiszivárgott adatbázisban (Have I Been Pwned). A jelszó nem hagyja el a gépet: csak a SHA-1 hash első 5 karaktere megy ki (k-anonimitás), a weben az erősséget is a böngésző számolja |
+| `--mailheaders <fájl\|->` | 53 | **e-mail fejléc-elemző**: útvonal (ugrások, IP-k, késleltetés), valódi küldő IP, SPF/DKIM/DMARC eredmény, adathalász-jelek (más Reply-To, hamis megjelenített név, idegen DKIM-domain, visszafelé haladó időbélyegek, jövőbeli dátum). Kilépési kód: 2, ha gyanús jelet talált |
+| `--geo <koordináta\|link>` | 54 | **koordináták**: tizedes, fok-perc-másodperc, Google Maps / OSM / `geo:` link, Plus Code → minden formátum, 10 térkép (Street View, műhold-idősor, napállás …); két pontnál távolság és irány |
+| `--crypto <cím>` | 55 | **kriptó-cím**: Bitcoin (régi, P2SH, SegWit, Taproot), Ethereum/EVM, Litecoin, Dogecoin, Tron, Monero; ellenőrzőösszeg (base58check, bech32/bech32m), blokklánc-böngészők, Chainabuse csalás-bejelentések. Kilépési kód: 2, ha az ellenőrzőösszeg hibás |
+| `--iban <IBAN>` | 56 | **IBAN-ellenőrző**: mod 97, országonkénti hossz; magyar számlánál bank és számlaszám, belső ellenőrző számjegy. Kilépési kód: 2, ha érvénytelen |
+| `--imgsearch <kép-URL>` | 57 | **fordított képkeresés**: Google Lens, Bing, Yandex, TinEye, SauceNAO |
+| `--useragent <UA>` | 58 | **User-Agent elemző**: böngésző, rendszer, eszköz és típus; keresőrobotok, szkriptek, automatizált böngészők és támadóeszközök (sqlmap, Nikto …) felismerése |
+| `--evidence <fájl> [leírás]` / `--verify <manifest>` | 59 | **bizonyíték-mentés** (az OpenArchive ötlete alapján): SHA-256/SHA-1/MD5, méret, dátumok, EXIF és GPS egy `.evidence.json` igazolásba; a `--verify` később kimutatja, ha a fájl azóta megváltozott (kilépési kód: 2). A weben a fájl nem töltődik fel |
+| `--archive <url>` | 60 | **weboldal archiválása**: független, időbélyeges másolat (Wayback „mentés most”, archive.today, Ghostarchive), mielőtt törlik |
 | `--totp-setup` | – | kétlépcsős belépés kulcsa a webes felülethez (lásd lent) |
 
 Példák:
@@ -74,6 +83,9 @@ python3 dork.py --decode aGVsbG8gdmlsw6Fn
 python3 dork.py --decode 1700000000          # Unix-időbélyeg -> dátum
 cat riport.txt | python3 dork.py --iocs -
 python3 dork.py --ip 192.168.0.0/22
+python3 dork.py --mailheaders gyanus-level.eml
+python3 dork.py --geo "47.4979, 19.0402  48.2082, 16.3738"   # két pont: távolság
+python3 dork.py --evidence felvetel.mp4 "Kossuth tér, 14:05" && python3 dork.py --verify felvetel.mp4.evidence.json
 ```
 
 A hash-azonosítás a formátum és a hossz alapján tippel (pl. a 32 hexa karakter lehet MD5 vagy NTLM is);
@@ -82,7 +94,7 @@ a hash egyirányú, nem visszafejthető.
 A kapcsolós mód nem törli a képernyőt és nem vár Enterre, így a kimenet fájlba vagy csővezetékbe irányítható
 (pl. `python3 dork.py --list > dorkok.txt`). A színeket a `NO_COLOR=1` környezeti változó kapcsolja ki.
 
-## Webes felület (v3.0)
+## Webes felület (v3.1)
 
 **Mindig friss:** a nyitva hagyott oldal 5 percenként (és amikor visszaváltasz a lapra) megnézi, van-e új verzió a szerveren. Ha van, alul megjelenik az „Új verzió érhető el – Frissítés” sáv; ha a lap a háttérben volt, magától újratölt. A kedvencek és a napló megmaradnak.
 
@@ -93,7 +105,7 @@ python3 dork.py --serve                 # http://localhost:8080 — csak erről 
 python3 dork.py --serve --port 9000
 ```
 
-A kezdőlap témák szerint mutatja a funkciókat (Dorkok · Felderítés · Elemzés · Munka), funkciókeresővel és a
+A kezdőlap témák szerint mutatja a funkciókat (Dorkok · Felderítés · Elemzés · Vizsgálat · Munka), funkciókeresővel és a
 legutóbb használtakkal; telefonon a ☰ gomb nyitja a menüt. Minden oldal saját címet kap (pl. `/#phone`), így a
 Vissza gomb és a könyvjelzők is működnek. A talált linkek (URL, domain, IP, hash → VirusTotal, CVE → NVD, a napló
 linkjei) egy koppintásra megnyílnak.

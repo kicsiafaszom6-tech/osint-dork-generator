@@ -26,7 +26,7 @@ if os.name == 'nt':
     os.system('')
 
 
-VERSION = "3.0"
+VERSION = "3.1"
 
 
 # ── Colors ─────────────────────────────────────────────
@@ -771,6 +771,16 @@ def action_help():
         ("--dns <domain>", "DNS-rekordok (A, AAAA, MX, NS, TXT, CAA, SOA) + DNSSEC"),
         ("--mailsec <domain>", "e-mail-biztonság: SPF, DMARC, DKIM – hamisítható-e a feladó"),
         ("--whois <domain|IP>", "regisztrációs adatok (RDAP): kor, lejárat, regisztrátor, IP-tulajdonos"),
+        ("--password", "jelszó erőssége + kiszivárgott-e (k-anonim HIBP-ellenőrzés)"),
+        ("--mailheaders <fájl|->", "e-mail fejléc: útvonal, küldő IP, SPF/DKIM/DMARC, adathalász-jelek"),
+        ("--geo <koordináta|link>", "koordináta-formátumok, Plus Code, 10 térkép, távolság"),
+        ("--crypto <cím>", "kriptó-cím: lánc, típus, ellenőrzőösszeg, böngészők"),
+        ("--iban <IBAN>", "IBAN-ellenőrzés, magyar bank és számlaszám"),
+        ("--imgsearch <kép-URL>", "fordított képkeresés 5 keresőben"),
+        ("--useragent <UA>", "User-Agent: böngésző, rendszer, eszköz, bot"),
+        ("--evidence <fájl> [leírás]", "bizonyíték-mentés: hash + metaadat manifest (.evidence.json)"),
+        ("--verify <manifest>", "ellenőrzi, hogy a fájl azóta nem változott"),
+        ("--archive <url>", "weboldal archiválása (Wayback, archive.today)"),
         ("--update", "frissítés a legújabb tesztelt verzióra (--check-update: csak ellenőrzés)"),
         ("--totp-setup", "kétlépcsős belépés kulcsának létrehozása a webes felülethez"),
         ("--serve", "webes felület (--host, --port; jelszó: OSINT_VAULT_PASSWORD)"),
@@ -3173,14 +3183,14 @@ _EXT_CACHE: dict = {}                            # url -> (time, body); 10 minut
 _EXT_TTL = 600
 
 
-def _http_get(url: str, timeout: float = 25.0, limit: int = 8000000, cache: bool = True):
+def _http_get(url: str, timeout: float = 25.0, limit: int = 8000000, cache: bool = True, headers: Optional[dict] = None):
     """GET a fixed public HTTPS service -> (body, None) or (None, reason). Never raises."""
     import time
     hit = _EXT_CACHE.get(url) if cache else None
     if hit and time.time() - hit[0] < _EXT_TTL: return hit[1], None
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": f"OSINT-Vault/{VERSION}",
-                                                   "Accept": "application/json, text/plain, */*"})
+        req = urllib.request.Request(url, headers=dict({"User-Agent": f"OSINT-Vault/{VERSION}",
+                                                        "Accept": "application/json, text/plain, */*"}, **(headers or {})))
         opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=_wc_tls()))
         with opener.open(req, timeout=timeout) as r:
             body = r.read(limit + 1)
@@ -3771,6 +3781,736 @@ def action_whois(q: Optional[str] = None):
     pause()
 
 
+# ══════════════════════════════════════════════════════
+# MORE ANALYSIS TOOLS (offline unless stated)
+# ══════════════════════════════════════════════════════
+
+# ── password strength + breach check (k-anonymity: only 5 hex chars of the SHA-1 ever leave the machine) ──
+COMMON_PASSWORDS = (
+    "123456 password 123456789 12345678 12345 qwerty 1234567 111111 1234567890 123123 abc123 1234 password1 iloveyou "
+    "1q2w3e4r 000000 qwerty123 zaq12wsx dragon sunshine princess letmein 654321 monkey 27653 1qaz2wsx 123321 qwertyuiop "
+    "superman asdfghjkl 666666 football baseball welcome login admin master hello freedom whatever qazwsx trustno1 "
+    "passw0rd starwars shadow michael jennifer 121212 696969 mustang access batman charlie donald solo ninja azerty "
+    "qwertz qwertzuiop jelszo jelszó titok szeretlek asdasd asd123 aaaaaa 112233 159753 987654321 changeme secret "
+    "default root toor administrator guest summer winter spring autumn liverpool chelsea arsenal barcelona google "
+    "computer internet samsung pokemon minecraft killer hunter2 cheese test test123 temp temp123 1qazxsw2 a1b2c3 "
+    "budapest magyar magyarorszag ferencvaros szerelem kutya cica macska elefant").split()
+_KEYBOARD_ROWS = ("qwertyuiop", "qwertzuiop", "asdfghjkl", "yxcvbnm", "zxcvbnm", "1234567890", "azertyuiop")
+
+
+def password_strength(pw: str) -> dict:
+    """Entropy estimate with penalties for what attackers try first. The same rules run in the web page (JS)."""
+    import math
+    if not pw: return {"bits": 0.0, "score": 0, "label": "üres", "crack": "azonnal", "notes": []}
+    low = pw.lower()
+    pool = (26 if re.search(r"[a-z]", pw) else 0) + (26 if re.search(r"[A-Z]", pw) else 0) + \
+        (10 if re.search(r"[0-9]", pw) else 0) + (33 if re.search(r"[\x20-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]", pw) else 0) + \
+        (100 if re.search(r"[^\x00-\x7f]", pw) else 0)
+    per = math.log2(max(pool, 2))
+    bits = len(pw) * per
+    notes = []
+    if low in COMMON_PASSWORDS:
+        return {"bits": 1.0, "score": 0, "label": "nagyon gyenge", "crack": "azonnal",
+                "notes": ["A leggyakoribb jelszavak egyike: a támadók ezzel kezdik."]}
+    for w in sorted({w for w in COMMON_PASSWORDS if len(w) >= 4 and w in low}, key=len, reverse=True)[:1]:
+        bits -= len(w) * per - math.log2(len(COMMON_PASSWORDS))
+        notes.append(f"Gyakori jelszót / szót tartalmaz: „{w}”.")
+    seq = 0
+    for i in range(2, len(low)):
+        a, b, c = ord(low[i - 2]), ord(low[i - 1]), ord(low[i])
+        if (b - a == c - b and abs(c - b) == 1) or a == b == c: seq += 1
+    for row in _KEYBOARD_ROWS:
+        for i in range(len(row) - 2):
+            if row[i:i + 3] in low or row[i:i + 3][::-1] in low: seq += 1
+    if seq:
+        bits -= seq * per
+        notes.append("Sorozatot vagy ismétlést tartalmaz (abc, 123, qwe, aaa).")
+    if re.search(r"(19|20)\d\d", pw):
+        bits -= 4 * per - math.log2(150)
+        notes.append("Évszámot tartalmaz (könnyen kitalálható, pl. születési év).")
+    if len(pw) < 12: notes.append("12 karakternél rövidebb.")
+    if pool <= 36 and len(pw) < 16: notes.append("Kevés karaktertípus: keverj kis- és nagybetűt, számot, jelet – vagy legyen hosszabb.")
+    bits = max(bits, 1.0)
+    score = 0 if bits < 28 else 1 if bits < 36 else 2 if bits < 60 else 3 if bits < 80 else 4
+    secs = 2.0 ** min(bits, 200) / 2 / 1e10  # offline attack, 10 billion guesses per second
+    return {"bits": round(bits, 1), "score": score, "label": ("nagyon gyenge", "gyenge", "közepes", "erős", "nagyon erős")[score],
+            "crack": _duration(secs), "notes": notes}
+
+
+def _duration(secs: float) -> str:
+    for limit, div, unit in ((1, 0, "azonnal"), (60, 1, "másodperc"), (3600, 60, "perc"), (86400, 3600, "óra"),
+                             (86400 * 365, 86400, "nap"), (86400 * 365 * 1000, 86400 * 365, "év")):
+        if secs < limit: return unit if not div else f"{secs / div:.0f} {unit}"
+    return "több mint ezer év"
+
+
+def pwned_range(prefix: str) -> dict:
+    """Have I Been Pwned range query: {suffix: count} for one 5-hex SHA-1 prefix (padding on)."""
+    if not re.fullmatch(r"[0-9A-Fa-f]{5}", prefix or ""): return {"error": "Érvénytelen előtag."}
+    body, e = _http_get(f"https://api.pwnedpasswords.com/range/{prefix.upper()}", timeout=15, limit=2000000,
+                        headers={"Add-Padding": "true"})
+    if e: return {"error": e}
+    out = {}
+    for line in body.decode("ascii", "replace").splitlines():
+        suf, _, cnt = line.strip().partition(":")
+        if re.fullmatch(r"[0-9A-F]{35}", suf) and cnt.isdigit() and int(cnt) > 0: out[suf] = int(cnt)
+    return {"prefix": prefix.upper(), "suffixes": out}
+
+
+def password_check(pw: str) -> dict:
+    import hashlib
+    r = password_strength(pw)
+    h = hashlib.sha1(pw.encode("utf-8")).hexdigest().upper()
+    pr = pwned_range(h[:5])
+    r["pwned"] = None if "error" in pr else pr["suffixes"].get(h[5:], 0)
+    r["pwned_error"] = pr.get("error")
+    return r
+
+
+_LAST_PW: dict = {}
+
+
+def action_password():
+    import getpass
+    header()
+    print(f"{C.BOLD}  JELSZÓ-ELLENŐRZŐ{C.RESET} {C.GRAY}— erősség + kiszivárgott-e (a jelszó nem hagyja el a gépet){C.RESET}\n")
+    try:
+        if sys.stdin.isatty():
+            pw = getpass.getpass("  Jelszó (nem jelenik meg, Enter = vissza): ")
+        else:                                   # piped: echo "..." | dork.py --password
+            pw = sys.stdin.readline().rstrip("\r\n")
+    except (EOFError, KeyboardInterrupt):
+        return
+    if not pw: return
+    r = password_check(pw)
+    _LAST_PW.clear(); _LAST_PW.update(r)
+    color = (C.RED, C.RED, C.YELLOW, C.GREEN, C.GREEN)[r["score"]]
+    print(f"\n  Erősség: {color}{C.BOLD}{r['label']}{C.RESET}  {C.GRAY}({r['bits']} bit, feltörés: {r['crack']}){C.RESET}")
+    for n in r["notes"]: info(n)
+    if r["pwned"]:
+        err(f"Ez a jelszó {r['pwned']:,} alkalommal szerepel kiszivárgott adatbázisokban. Ne használd!".replace(",", " "))
+    elif r["pwned"] == 0:
+        ok("Nem szerepel ismert adatszivárgásban (Have I Been Pwned).")
+    else:
+        warn("A szivárgás-ellenőrzés nem sikerült: " + (r["pwned_error"] or ""))
+    print(f"\n  {C.GRAY}Csak a jelszó SHA-1 hash-ének első 5 karaktere ment ki (k-anonimitás).{C.RESET}")
+    pause()
+
+
+# ── e-mail header analysis: route, sender IP, authentication, phishing signs ──
+_RX_IP_IN_RECEIVED = re.compile(r"\[(\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f:]{3,45})\]")
+
+
+def _addr_domain(v: str) -> str:
+    from email.utils import parseaddr
+    return parseaddr(v or "")[1].rpartition("@")[2].lower().strip(">").strip()
+
+
+def parse_email_headers(raw: str) -> Optional[dict]:
+    """Raw message headers -> route (first hop first), sender IP, SPF/DKIM/DMARC results and warnings."""
+    import email, ipaddress
+    from email import policy
+    from email.utils import parseaddr, parsedate_to_datetime
+    raw = (raw or "").replace("\r\n", "\n").lstrip("\n")[:200000]
+    head = raw.split("\n\n", 1)[0] + "\n\n"
+    try:
+        msg = email.message_from_string(head, policy=policy.compat32)
+    except Exception:
+        return None
+    if not msg.keys(): return None
+    g = lambda k: " ".join(str(msg.get(k, "")).split())
+    hops = []
+    for rec in reversed(msg.get_all("Received") or []):
+        rec = " ".join(str(rec).split())
+        body, _, date = rec.rpartition(";")
+        frm = re.search(r"\bfrom\s+(\S{1,255})", body)
+        by = re.search(r"\bby\s+(\S{1,255})", body)
+        ips = _RX_IP_IN_RECEIVED.findall(body)
+        ip = None
+        for c in ips:
+            try:
+                ip = str(ipaddress.ip_address(c)); break
+            except ValueError:
+                pass
+        when = None
+        try:
+            when = parsedate_to_datetime(date.strip()) if date.strip() else None
+        except (TypeError, ValueError, IndexError):
+            pass
+        hops.append({"from": frm.group(1) if frm else None, "by": by.group(1) if by else None, "ip": ip,
+                     "date": when.isoformat() if when else None, "_dt": when, "raw": rec[:400]})
+    warnings = []
+    for i, h in enumerate(hops):
+        if i and h["_dt"] and hops[i - 1]["_dt"]:
+            try:
+                d = (h["_dt"] - hops[i - 1]["_dt"]).total_seconds()
+            except TypeError:
+                d = None
+            h["delay"] = d
+            if d is not None and d < -300:
+                warnings.append(f"A(z) {i + 1}. ugrás időpontja korábbi, mint az előzőé ({int(d)} s): hamisított Received sor vagy rossz óra.")
+        else:
+            h["delay"] = None
+    for h in hops: h.pop("_dt", None)
+    sender_ip = None
+    for h in hops:
+        try:
+            if h["ip"] and ipaddress.ip_address(h["ip"]).is_global:
+                sender_ip = h["ip"]; break
+        except ValueError:
+            pass
+    xoip = re.sub(r"[\[\]\s]", "", g("X-Originating-IP"))
+    if not sender_ip and xoip:
+        try:
+            sender_ip = str(ipaddress.ip_address(xoip))
+        except ValueError:
+            pass
+    auth = " ".join(" ".join(str(v).split()) for v in (msg.get_all("Authentication-Results") or []))
+    res = {}
+    for k in ("spf", "dkim", "dmarc"):
+        m = re.search(rf"\b{k}=(\w+)", auth, re.I)
+        res[k] = m.group(1).lower() if m else None
+    if not res["spf"]:
+        m = re.match(r"\s*(\w+)", g("Received-SPF"))
+        if m: res["spf"] = m.group(1).lower()
+    dkim_sig = g("DKIM-Signature")
+    dkim_d = re.search(r"\bd=([^;\s]+)", dkim_sig)
+    from_name, from_addr = parseaddr(g("From"))
+    fd, rp, rt = _addr_domain(g("From")), _addr_domain(g("Return-Path")), _addr_domain(g("Reply-To"))
+    if res["dmarc"] in ("fail", "permerror"): warnings.append("DMARC: FAIL – a feladó domainje nem hitelesítette a levelet.")
+    if res["spf"] in ("fail", "softfail"): warnings.append(f"SPF: {res['spf']} – a küldő szerver nem jogosult a domain nevében küldeni.")
+    if res["dkim"] in ("fail", "permerror", "neutral"): warnings.append(f"DKIM: {res['dkim']} – az aláírás nem érvényes.")
+    if fd and rp and fd != rp and not rp.endswith("." + fd) and not fd.endswith("." + rp):
+        warnings.append(f"A Return-Path domainje ({rp}) eltér a feladóétól ({fd}) – hírlevélküldőknél normális, máskor gyanús.")
+    if fd and rt and rt != fd and not rt.endswith("." + fd):
+        warnings.append(f"A válasz más domainre megy (Reply-To: {rt}, feladó: {fd}) – tipikus adathalász-jel.")
+    m = re.search(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})+", from_name or "")
+    if m and m.group(0).lower() != from_addr.lower():
+        warnings.append(f"A megjelenített név egy másik címet mutat („{m.group(0)}”), mint a valódi feladó ({from_addr}).")
+    if dkim_d and fd and not (fd == dkim_d.group(1).lower() or fd.endswith("." + dkim_d.group(1).lower())):
+        warnings.append(f"A DKIM-aláírás más domainé (d={dkim_d.group(1)}), mint a feladó ({fd}).")
+    try:
+        sent = parsedate_to_datetime(g("Date")) if g("Date") else None
+        import datetime
+        if sent and sent.tzinfo and sent > datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1):
+            warnings.append("A levél dátuma a jövőben van.")
+    except (TypeError, ValueError, IndexError):
+        pass
+    return {"from": g("From"), "from_domain": fd, "to": g("To"), "subject": g("Subject"), "date": g("Date"),
+            "message_id": g("Message-ID"), "return_path": g("Return-Path"), "reply_to": g("Reply-To"),
+            "mailer": g("X-Mailer") or g("User-Agent"), "hops": hops, "sender_ip": sender_ip,
+            "auth": res, "dkim_domain": dkim_d.group(1) if dkim_d else None, "warnings": warnings}
+
+
+def action_mailheaders(raw: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  E-MAIL FEJLÉC-ELEMZŐ{C.RESET} {C.GRAY}— honnan jött valójában, hitelesített-e, adathalász-jelek{C.RESET}\n")
+    if raw is None:
+        print(f"  {C.GRAY}Illeszd be a levél fejlécét (Gmail: ⋮ → Eredeti megjelenítése), a végén egy üres sor + Ctrl+D (Windows: Ctrl+Z, Enter):{C.RESET}")
+        try:
+            raw = sys.stdin.read()
+        except KeyboardInterrupt:
+            return
+    r = parse_email_headers(raw)
+    if not r: err("Nem találtam e-mail fejlécet."); pause(); return
+    for k, v in (("Feladó", r["from"]), ("Címzett", r["to"]), ("Tárgy", r["subject"]), ("Dátum", r["date"]),
+                 ("Return-Path", r["return_path"]), ("Reply-To", r["reply_to"]), ("Message-ID", r["message_id"]),
+                 ("Levelezőprogram", r["mailer"])):
+        if v: print(f"  {C.CYAN}{k + ':':<16}{C.RESET} {v}")
+    a = r["auth"]
+    print(f"\n  {C.BOLD}Hitelesítés:{C.RESET} SPF={a['spf'] or '?'}  DKIM={a['dkim'] or '?'}  DMARC={a['dmarc'] or '?'}")
+    print(f"  {C.BOLD}Küldő IP:{C.RESET} {r['sender_ip'] or '(nem található)'}\n")
+    print(f"  {C.BOLD}Útvonal ({len(r['hops'])} ugrás, az elsőtől){C.RESET}")
+    for i, h in enumerate(r["hops"], 1):
+        d = f" +{int(h['delay'])} s" if h.get("delay") is not None else ""
+        print(f"   {i}. {h['from'] or '?'} → {h['by'] or '?'}  {C.GRAY}{h['ip'] or ''} {h['date'] or ''}{d}{C.RESET}")
+    print()
+    for w in r["warnings"]: warn(w)
+    if not r["warnings"]: ok("Nem találtam adathalászatra utaló jelet a fejlécben.")
+    pause()
+
+
+# ── coordinates: formats, Plus Code, map links, distance ──
+_PLUS_ALPHA = "23456789CFGHJMPQRVWX"
+
+
+def plus_code(lat: float, lon: float) -> str:
+    """Open Location Code (Google Plus Code), 10 digits (~14 m)."""
+    lat = min(max(lat, -90.0), 90.0 - 1e-10) + 90
+    lon = ((lon + 180) % 360)
+    code, res = "", 20.0
+    for _ in range(5):
+        dl, dn = int(lat // res), int(lon // res)
+        code += _PLUS_ALPHA[dl] + _PLUS_ALPHA[dn]
+        lat -= dl * res; lon -= dn * res; res /= 20
+    return code[:8] + "+" + code[8:]
+
+
+def plus_decode(code: str) -> Optional[Tuple[float, float]]:
+    c = code.upper().replace("+", "")
+    if not re.fullmatch(f"[{_PLUS_ALPHA}]{{8,10}}", c) or len(c) % 2: return None
+    lat = lon = 0.0
+    res = 20.0
+    for i in range(0, len(c), 2):
+        lat += _PLUS_ALPHA.index(c[i]) * res; lon += _PLUS_ALPHA.index(c[i + 1]) * res
+        if i + 2 < len(c): res /= 20
+    return round(lat - 90 + res / 2, 6), round(lon - 180 + res / 2, 6)
+
+
+def _dms(v: float, pos: str, neg: str) -> str:
+    h = pos if v >= 0 else neg
+    v = abs(v); d = int(v); m = int((v - d) * 60); s = (v - d - m / 60) * 3600
+    if round(s, 1) >= 60: s = 0; m += 1
+    if m >= 60: m = 0; d += 1
+    return f"{d}°{m:02d}'{s:04.1f}\"{h}"
+
+
+_COORD_NUM = r"[-+]?\d{1,3}(?:[.,]\d{1,12})?"
+
+
+def parse_coords(text: str) -> List[Tuple[float, float]]:
+    """Every coordinate pair in the text: decimal, DMS, map URLs (@lat,lon / q= / ll= / #map=z/lat/lon), geo:, Plus Code."""
+    t = (text or "")[:2000]
+    found: List[Tuple[float, float]] = []
+
+    def add(lat, lon):
+        if -90 <= lat <= 90 and -180 <= lon <= 180 and (round(lat, 6), round(lon, 6)) not in found:
+            found.append((round(lat, 6), round(lon, 6)))
+    sec = r"(?:(\d{1,2}(?:[.,]\d{1,6})?)\s*(?:\"|″|''|”)\s*)?"
+    for m in re.finditer(r"(\d{1,3})\s*[°º]\s*(\d{1,2})\s*['′’]\s*" + sec + r"([NSÉDnsé])[\s,;]*"
+                         r"(\d{1,3})\s*[°º]\s*(\d{1,2})\s*['′’]\s*" + sec + r"([EWKewk]|N[yY]|n[yY])", t):
+        def dec(d, mi, s, h):
+            v = int(d) + int(mi) / 60 + float((s or "0").replace(",", ".")) / 3600
+            return -v if h.upper() in ("S", "D", "W", "NY") else v
+        add(dec(*m.group(1, 2, 3, 4)), dec(*m.group(5, 6, 7, 8)))
+    for m in re.finditer(r"#map=\d{1,2}/(" + _COORD_NUM + r")/(" + _COORD_NUM + ")", t):
+        add(float(m.group(1)), float(m.group(2)))
+    # decimal pairs: numbers (with an optional hemisphere letter) are found one by one, then neighbours paired up
+    toks = list(re.finditer(r"(?<![\d.])([-+]?\d{1,3}(?:\.\d{1,12})?)(?![\d.])(?: ?°)? ?(N[yY]|n[yY]|[NSÉDEWKnsédewk](?![A-Za-z]))?", t))
+    k = 0
+    while k + 1 < len(toks):
+        a, b = toks[k], toks[k + 1]
+        if re.fullmatch(r"[\s,;]{0,6}", t[a.end():b.start()]) and t[a.end(1):b.start(1)] and ("." in a.group(1) or "." in b.group(1)):
+            lat, lon = float(a.group(1)), float(b.group(1))
+            ha, hb = (a.group(2) or "").upper(), (b.group(2) or "").upper()
+            if ha in ("S", "D"): lat = -abs(lat)
+            if hb in ("W", "NY"): lon = -abs(lon)
+            before = len(found)
+            add(lat, lon)
+            if len(found) > before or (-90 <= lat <= 90 and -180 <= lon <= 180):
+                k += 2; continue
+        k += 1
+    for m in re.finditer(f"(?<![0-9A-Za-z])([{_PLUS_ALPHA}]{{8}}\\+[{_PLUS_ALPHA}]{{2}})(?![0-9A-Za-z])", t.upper()):
+        p = plus_decode(m.group(1))
+        if p: add(*p)
+    return found
+
+
+def coord_info(lat: float, lon: float) -> dict:
+    ll = f"{lat},{lon}"
+    return {"lat": lat, "lon": lon, "decimal": f"{lat:.6f}, {lon:.6f}", "dms": f"{_dms(lat, 'N', 'S')} {_dms(lon, 'E', 'W')}",
+            "plus": plus_code(lat, lon),
+            "links": [("Google Maps", f"https://www.google.com/maps?q={ll}"),
+                      ("Google Street View", f"https://www.google.com/maps/@?api=1&map_action=pano&viewpoint={ll}"),
+                      ("OpenStreetMap", f"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=17/{lat}/{lon}"),
+                      ("Bing Maps", f"https://www.bing.com/maps?cp={lat}~{lon}&lvl=17&style=h"),
+                      ("Apple Maps", f"https://maps.apple.com/?ll={ll}&q={ll}"),
+                      ("Yandex Maps", f"https://yandex.com/maps/?pt={lon},{lat}&z=17&l=sat"),
+                      ("Google Earth", f"https://earth.google.com/web/@{lat},{lon},500a,1000d,35y,0h,0t,0r"),
+                      ("Mapillary (utcakép)", f"https://www.mapillary.com/app/?lat={lat}&lng={lon}&z=17"),
+                      ("Sentinel (műhold-idősor)", f"https://apps.sentinel-hub.com/eo-browser/?zoom=15&lat={lat}&lng={lon}"),
+                      ("SunCalc (napállás, árnyék)", f"https://www.suncalc.org/#/{lat},{lon},17/null/null/null/null")]}
+
+
+def geo_distance(a: Tuple[float, float], b: Tuple[float, float]) -> dict:
+    import math
+    la1, lo1, la2, lo2 = map(math.radians, (*a, *b))
+    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    km = 2 * 6371.0088 * math.asin(min(1.0, math.sqrt(h)))
+    y = math.sin(lo2 - lo1) * math.cos(la2)
+    x = math.cos(la1) * math.sin(la2) - math.sin(la1) * math.cos(la2) * math.cos(lo2 - lo1)
+    brg = (math.degrees(math.atan2(y, x)) + 360) % 360
+    dirs = ("É", "ÉK", "K", "DK", "D", "DNy", "Ny", "ÉNy")
+    return {"km": round(km, 3), "bearing": round(brg, 1), "direction": dirs[int((brg + 22.5) // 45) % 8]}
+
+
+def action_geo(text: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  KOORDINÁTÁK{C.RESET} {C.GRAY}— formátumok, Plus Code, 10 térkép, távolság{C.RESET}\n")
+    if text is None:
+        text = prompt("Koordináta, térkép-link vagy Plus Code (kettő = távolság; 0 = vissza):")
+        if text in ("0", ""): return
+    pts = parse_coords(text)
+    if not pts: err("Nem találtam koordinátát."); pause(); return
+    for lat, lon in pts[:2]:
+        c = coord_info(lat, lon)
+        print(f"  {C.BOLD}{c['decimal']}{C.RESET}   {c['dms']}   Plus Code: {c['plus']}")
+        for n, u in c["links"]: print(f"    {C.GRAY}{n:<28}{C.RESET} {u}")
+        print()
+    if len(pts) >= 2:
+        d = geo_distance(pts[0], pts[1])
+        ok(f"Távolság: {d['km']} km (légvonalban), irány: {d['bearing']}° ({d['direction']})")
+    pause()
+
+
+# ── crypto addresses: type, checksum, explorers ──
+_B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def _b58decode(s: str) -> Optional[bytes]:
+    n = 0
+    for ch in s:
+        i = _B58.find(ch)
+        if i < 0: return None
+        n = n * 58 + i
+    raw = n.to_bytes((n.bit_length() + 7) // 8, "big") if n else b""
+    return b"\x00" * (len(s) - len(s.lstrip("1"))) + raw
+
+
+def _bech32_verify(addr: str) -> Optional[Tuple[str, int]]:
+    """-> (hrp, witness version) when the bech32/bech32m checksum is right."""
+    cs = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+    if addr.lower() != addr and addr.upper() != addr: return None
+    a = addr.lower()
+    pos = a.rfind("1")
+    if pos < 1 or pos + 7 > len(a) or len(a) > 90: return None
+    hrp, data = a[:pos], a[pos + 1:]
+    if any(c not in cs for c in data): return None
+    vals = [cs.index(c) for c in data]
+
+    def polymod(values):
+        gen = (0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3)
+        chk = 1
+        for v in values:
+            b = chk >> 25
+            chk = (chk & 0x1ffffff) << 5 ^ v
+            for i in range(5): chk ^= gen[i] if (b >> i) & 1 else 0
+        return chk
+    pm = polymod([ord(x) >> 5 for x in hrp] + [0] + [ord(x) & 31 for x in hrp] + vals)
+    ver = vals[0]
+    if (ver == 0 and pm == 1) or (ver > 0 and pm == 0x2bc830a3): return hrp, ver
+    return None
+
+
+def crypto_address(s: str) -> Optional[dict]:
+    import hashlib
+    a = (s or "").strip()
+    if not a or len(a) > 120 or re.search(r"\s", a): return None
+    links = lambda *pairs: [list(p) for p in pairs]
+    if re.fullmatch(r"0x[0-9a-fA-F]{40}", a):
+        mixed = a[2:] != a[2:].lower() and a[2:] != a[2:].upper()
+        return {"address": a, "chain": "Ethereum / EVM (ETH, BSC, Polygon, Arbitrum …)", "type": "EOA vagy szerződés",
+                "valid": True, "checksum": "nem vizsgált (vegyes kis/nagybetű)" if mixed else "nincs (csupa kis- vagy nagybetű)",
+                "links": links(("Etherscan", f"https://etherscan.io/address/{a}"), ("BscScan", f"https://bscscan.com/address/{a}"),
+                               ("Polygonscan", f"https://polygonscan.com/address/{a}"), ("Blockchair", f"https://blockchair.com/ethereum/address/{a}"),
+                               ("Chainabuse (bejelentések)", f"https://www.chainabuse.com/address/{a}"))}
+    b = _bech32_verify(a)
+    if b:
+        hrp, ver = b
+        chain = {"bc": "Bitcoin", "tb": "Bitcoin testnet", "ltc": "Litecoin"}.get(hrp)
+        if chain:
+            kind = {0: "SegWit (P2WPKH/P2WSH)", 1: "Taproot (P2TR)"}.get(ver, f"SegWit v{ver}")
+            ex = "bitcoin" if hrp == "bc" else "litecoin" if hrp == "ltc" else "bitcoin/testnet"
+            return {"address": a, "chain": chain, "type": kind, "valid": True, "checksum": "érvényes (bech32" + ("m" if ver else "") + ")",
+                    "links": links(("mempool.space", f"https://mempool.space/{'testnet/' if hrp == 'tb' else ''}address/{a}") if hrp != "ltc" else
+                                   ("litecoinspace", f"https://litecoinspace.org/address/{a}"),
+                                   ("Blockchair", f"https://blockchair.com/{ex}/address/{a}"),
+                                   ("Chainabuse (bejelentések)", f"https://www.chainabuse.com/address/{a}"))}
+    if re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{25,35}", a):
+        raw = _b58decode(a)
+        if raw and len(raw) == 25:
+            ok_ = hashlib.sha256(hashlib.sha256(raw[:21]).digest()).digest()[:4] == raw[21:]
+            ver = raw[0]
+            kinds = {0x00: ("Bitcoin", "P2PKH (régi, 1…)", "bitcoin"), 0x05: ("Bitcoin", "P2SH (3…)", "bitcoin"),
+                     0x30: ("Litecoin", "P2PKH (L…)", "litecoin"), 0x32: ("Litecoin", "P2SH (M…)", "litecoin"),
+                     0x1e: ("Dogecoin", "P2PKH (D…)", "dogecoin"), 0x16: ("Dogecoin", "P2SH (9/A…)", "dogecoin"),
+                     0x41: ("Tron", "TRX / TRC-20 (T…)", None)}
+            if ver in kinds:
+                chain, kind, ex = kinds[ver]
+                if ex:
+                    lk = links(("Blockchair", f"https://blockchair.com/{ex}/address/{a}"))
+                    if ex == "bitcoin": lk.insert(0, ["mempool.space", f"https://mempool.space/address/{a}"])
+                else:
+                    lk = links(("Tronscan", f"https://tronscan.org/#/address/{a}"))
+                lk.append(["Chainabuse (bejelentések)", f"https://www.chainabuse.com/address/{a}"])
+                return {"address": a, "chain": chain, "type": kind, "valid": ok_,
+                        "checksum": "érvényes" if ok_ else "HIBÁS – elírt vagy hamis cím", "links": lk}
+    if re.fullmatch(r"[48][1-9A-HJ-NP-Za-km-z]{94}|4[1-9A-HJ-NP-Za-km-z]{105}", a):
+        return {"address": a, "chain": "Monero", "type": "integrált" if len(a) == 106 else ("alcím" if a[0] == "8" else "fő cím"),
+                "valid": True, "checksum": "nem vizsgált (Keccak kellene)",
+                "links": links(("Chainabuse (bejelentések)", f"https://www.chainabuse.com/address/{a}"))}
+    return None
+
+
+def action_crypto(addr: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  KRIPTÓ-CÍM ELEMZŐ{C.RESET} {C.GRAY}— lánc, típus, ellenőrzőösszeg, blokklánc-böngészők{C.RESET}\n")
+    if addr is None:
+        addr = prompt("Cím (0 = vissza):")
+        if addr in ("0", ""): return
+    r = crypto_address(addr)
+    if not r: err("Nem ismert kriptó-címformátum (BTC, ETH/EVM, LTC, DOGE, TRX, XMR)."); pause(); return
+    for k, v in (("Cím", r["address"]), ("Lánc", r["chain"]), ("Típus", r["type"]), ("Ellenőrzőösszeg", r["checksum"])):
+        print(f"  {C.CYAN}{k + ':':<17}{C.RESET} {v}")
+    print()
+    if not r["valid"]: err("Az ellenőrzőösszeg hibás: erre a címre küldött pénz elveszhet.")
+    links = [tuple(x) for x in r["links"]]
+    print_links(links); print()
+    if not CLI_MODE: pick_links(links)
+
+
+# ── IBAN ──
+IBAN_LENGTHS = {"AD": 24, "AE": 23, "AL": 28, "AT": 20, "AZ": 28, "BA": 20, "BE": 16, "BG": 22, "BH": 22, "BR": 29, "CH": 21,
+                "CY": 28, "CZ": 24, "DE": 22, "DK": 18, "DO": 28, "EE": 20, "EG": 29, "ES": 24, "FI": 18, "FO": 18, "FR": 27,
+                "GB": 22, "GE": 22, "GI": 23, "GL": 18, "GR": 27, "HR": 21, "HU": 28, "IE": 22, "IL": 23, "IS": 26, "IT": 27,
+                "JO": 30, "KW": 30, "KZ": 20, "LB": 28, "LI": 21, "LT": 20, "LU": 20, "LV": 21, "MC": 27, "MD": 24, "ME": 22,
+                "MK": 19, "MT": 31, "MU": 30, "NL": 18, "NO": 15, "PK": 24, "PL": 28, "PS": 29, "PT": 25, "QA": 29, "RO": 24,
+                "RS": 22, "SA": 24, "SE": 24, "SI": 19, "SK": 24, "SM": 27, "TN": 24, "TR": 26, "UA": 29, "VG": 24, "XK": 20}
+HU_BANKS = {"100": "Magyar Államkincstár", "101": "Budapest Bank (MBH)", "103": "MKB Bank (MBH)", "104": "K&H Bank",
+            "107": "CIB Bank", "109": "UniCredit Bank", "116": "Erste Bank", "117": "OTP Bank", "120": "Raiffeisen Bank"}
+
+
+def _hu_giro_ok(digits: str) -> bool:
+    """Hungarian account number: every 8-digit block (and the 16-digit tail) ends in a 9-7-3-1 weighted check digit."""
+    def block(b):
+        w = (9, 7, 3, 1)
+        return sum(int(c) * w[i % 4] for i, c in enumerate(b)) % 10 == 0
+    return block(digits[:8]) and (block(digits[8:]) if len(digits) == 24 else True)
+
+
+def iban_check(s: str) -> Optional[dict]:
+    raw = re.sub(r"[\s-]", "", (s or "").upper())
+    if not re.fullmatch(r"[A-Z]{2}\d{2}[A-Z0-9]{8,30}", raw): return None
+    cc = raw[:2]
+    expected = IBAN_LENGTHS.get(cc)
+    num = "".join(str(int(ch, 36)) for ch in raw[4:] + raw[:4])
+    mod_ok = int(num) % 97 == 1
+    out = {"iban": raw, "pretty": " ".join(raw[i:i + 4] for i in range(0, len(raw), 4)), "country": cc,
+           "length_ok": expected == len(raw) if expected else None, "expected_length": expected,
+           "checksum_ok": mod_ok, "bank": None, "account": None, "notes": []}
+    if cc == "HU" and len(raw) == 28:
+        acct = raw[4:]
+        out["bank"] = HU_BANKS.get(acct[:3], f"bankkód: {acct[:3]}")
+        out["account"] = f"{acct[:8]}-{acct[8:16]}" + (f"-{acct[16:]}" if acct[16:] != "00000000" else "")
+        out["giro_ok"] = _hu_giro_ok(acct if acct[16:] != "00000000" else acct[:16])
+        if not out["giro_ok"]: out["notes"].append("A magyar számlaszám belső ellenőrző számjegye hibás.")
+    if expected is None: out["notes"].append("Ezt az országkódot nem ismerem (a hosszt nem tudom ellenőrizni).")
+    elif not out["length_ok"]: out["notes"].append(f"Rossz hossz: {cc} IBAN {expected} karakter, ez {len(raw)}.")
+    if not mod_ok: out["notes"].append("Az IBAN ellenőrzőösszege (mod 97) hibás: elírás vagy hamis szám.")
+    out["valid"] = mod_ok and out["length_ok"] is not False and out.get("giro_ok", True)
+    return out
+
+
+def action_iban(s: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  IBAN-ELLENŐRZŐ{C.RESET} {C.GRAY}— ellenőrzőösszeg, ország, magyar bank és számlaszám{C.RESET}\n")
+    if s is None:
+        s = prompt("IBAN (0 = vissza):")
+        if s in ("0", ""): return
+    r = iban_check(s)
+    if not r: err("Nem IBAN formátum (pl. HU42 1177 3016 1111 1018 0000 0000)."); pause(); return
+    print(f"  {C.CYAN}IBAN:{C.RESET}     {r['pretty']}\n  {C.CYAN}Ország:{C.RESET}   {r['country']}")
+    if r["bank"]: print(f"  {C.CYAN}Bank:{C.RESET}     {r['bank']}\n  {C.CYAN}Számla:{C.RESET}   {r['account']}")
+    print()
+    (ok if r["valid"] else err)("Érvényes IBAN." if r["valid"] else "ÉRVÉNYTELEN IBAN.")
+    for n in r["notes"]: warn(n)
+    pause()
+
+
+# ── reverse image search ──
+def reverse_image_links(url: str) -> Optional[List[Tuple[str, str]]]:
+    u = refang((url or "").strip())
+    if not re.match(r"(?i)https?://[^\s/]+\.[^\s/]+/\S", u) or len(u) > 2000: return None
+    q = urllib.parse.quote(u, safe="", errors="replace")
+    return [("Google Lens", f"https://lens.google.com/uploadbyurl?url={q}"),
+            ("Bing Vizuális keresés", f"https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:{q}"),
+            ("Yandex Képek (arcokra a legjobb)", f"https://yandex.com/images/search?rpt=imageview&url={q}"),
+            ("TinEye (legrégebbi előfordulás)", f"https://tineye.com/search?url={q}"),
+            ("SauceNAO (rajzok, anime)", f"https://saucenao.com/search.php?url={q}")]
+
+
+def action_imgsearch(url: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  FORDÍTOTT KÉPKERESÉS{C.RESET} {C.GRAY}— egy kép URL-je 5 keresőben{C.RESET}\n")
+    if url is None:
+        url = prompt("Kép URL-je (0 = vissza):")
+        if url in ("0", ""): return
+    links = reverse_image_links(url)
+    if not links: err("Adj meg egy http(s) kép-URL-t."); pause(); return
+    print_links(links); print()
+    if not CLI_MODE: pick_links(links)
+
+
+# ── User-Agent ──
+def parse_user_agent(ua: str) -> Optional[dict]:
+    ua = " ".join((ua or "").split())[:1000]
+    if not ua: return None
+    low = ua.lower()
+    bots = (("googlebot", "Googlebot (Google keresőrobot)"), ("bingbot", "Bingbot (Microsoft keresőrobot)"),
+            ("yandexbot", "YandexBot"), ("duckduckbot", "DuckDuckBot"), ("baiduspider", "Baiduspider"),
+            ("facebookexternalhit", "Facebook linkelőnézet"), ("twitterbot", "X/Twitter linkelőnézet"),
+            ("gptbot", "GPTBot (OpenAI)"), ("claudebot", "ClaudeBot (Anthropic)"), ("ahrefsbot", "AhrefsBot (SEO)"),
+            ("semrushbot", "SemrushBot (SEO)"), ("curl/", "curl (parancssor)"), ("wget/", "Wget (parancssor)"),
+            ("python-requests", "Python requests (szkript)"), ("python-urllib", "Python urllib (szkript)"),
+            ("go-http-client", "Go HTTP kliens (szkript)"), ("okhttp", "OkHttp (Android/Java kliens)"),
+            ("sqlmap", "sqlmap (SQL-injection támadóeszköz!)"), ("nikto", "Nikto (sebezhetőség-szkenner!)"),
+            ("nmap", "Nmap (szkenner!)"), ("masscan", "masscan (szkenner!)"), ("zgrab", "zgrab (internet-szkenner)"),
+            ("headlesschrome", "Headless Chrome (automatizált böngésző)"), ("phantomjs", "PhantomJS (automatizált)"),
+            ("selenium", "Selenium (automatizált)"), ("playwright", "Playwright (automatizált)"))
+    bot = next((n for k, n in bots if k in low), None)
+    browser = None
+    for rx, name in ((r"Edg(?:e|A|iOS)?/(\d+)", "Microsoft Edge"), (r"OPR/(\d+)", "Opera"), (r"SamsungBrowser/(\d+)", "Samsung Internet"),
+                     (r"YaBrowser/(\d+)", "Yandex Browser"), (r"Vivaldi/(\d+)", "Vivaldi"), (r"Firefox/(\d+)", "Firefox"),
+                     (r"FxiOS/(\d+)", "Firefox (iOS)"), (r"CriOS/(\d+)", "Chrome (iOS)"), (r"Chrome/(\d+)", "Chrome"),
+                     (r"Version/(\d+)[.\d]* (?:Mobile/\S+ )?Safari/", "Safari"), (r"MSIE (\d+)", "Internet Explorer"),
+                     (r"Trident/.*rv:(\d+)", "Internet Explorer")):
+        m = re.search(rx, ua)
+        if m: browser = f"{name} {m.group(1)}"; break
+    os_ = None
+    for rx, fn in ((r"Windows NT 10\.0", lambda m: "Windows 10/11"), (r"Windows NT 6\.3", lambda m: "Windows 8.1"),
+                   (r"Windows NT 6\.1", lambda m: "Windows 7"), (r"Windows NT (\d+\.\d+)", lambda m: f"Windows NT {m.group(1)}"),
+                   (r"iPhone OS (\d+)_(\d+)", lambda m: f"iOS {m.group(1)}.{m.group(2)}"), (r"CPU OS (\d+)_(\d+)", lambda m: f"iPadOS {m.group(1)}.{m.group(2)}"),
+                   (r"Android (\d+(?:\.\d+)?)", lambda m: f"Android {m.group(1)}"), (r"Mac OS X (\d+)[_.](\d+)", lambda m: f"macOS {m.group(1)}.{m.group(2)}"),
+                   (r"CrOS", lambda m: "ChromeOS"), (r"Linux", lambda m: "Linux")):
+        m = re.search(rx, ua)
+        if m: os_ = fn(m); break
+    device = "telefon" if re.search(r"iPhone|Android.*Mobile|Mobile Safari|Windows Phone", ua) else \
+        "tablet" if re.search(r"iPad|Android(?!.*Mobile)|Tablet", ua) else ("asztali gép" if os_ else None)
+    model = None
+    m = re.search(r"Android [\d.]+; (?:[a-z]{2}[-_][A-Za-z]{2}; )?([^;)]{2,40}?)(?: Build/[^;)]*)?\)", ua)
+    if m and m.group(1).strip() not in ("K", "wv", "Mobile"): model = m.group(1).strip()
+    notes = []
+    if bot: notes.append(f"Nem ember: {bot}.")
+    if "Macintosh" in ua and "Mac OS X 10_15_7" in ua: notes.append("A macOS-verzió 10.15.7-re van rögzítve (a böngészők elrejtik a valódit).")
+    if "Android 10; K)" in ua: notes.append("Csökkentett User-Agent: az Android-verzió és a típus el van rejtve.")
+    if browser and "Internet Explorer" in browser: notes.append("Internet Explorer: 2022 óta nem támogatott.")
+    return {"ua": ua, "browser": browser, "os": os_, "device": device, "model": model, "bot": bot, "notes": notes}
+
+
+def action_useragent(ua: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  USER-AGENT ELEMZŐ{C.RESET} {C.GRAY}— böngésző, rendszer, eszköz, bot / szkenner{C.RESET}\n")
+    if ua is None:
+        ua = prompt("User-Agent szöveg (0 = vissza):")
+        if ua in ("0", ""): return
+    r = parse_user_agent(ua)
+    if not r: err("Üres."); pause(); return
+    for k, v in (("Böngésző", r["browser"]), ("Rendszer", r["os"]), ("Eszköz", r["device"]), ("Típus", r["model"]), ("Bot", r["bot"])):
+        if v: print(f"  {C.CYAN}{k + ':':<10}{C.RESET} {v}")
+    print()
+    for n in r["notes"]: info(n)
+    pause()
+
+
+# ── evidence preservation (OpenArchive-style): hashes + metadata manifest, later re-verification, web archiving ──
+EVIDENCE_SUFFIX = ".evidence.json"
+
+
+def evidence_manifest(path: str, note: str = "", collector: str = "") -> dict:
+    """SHA-256/SHA-1/MD5 + size, timestamps, EXIF and GPS of a file, as a JSON-able record of what was collected and when."""
+    import datetime, hashlib
+    st = os.stat(path)
+    hs = {a: hashlib.new(a) for a in ("sha256", "sha1", "md5")}
+    head = b""
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            if len(head) < 1 << 20: head += chunk[:(1 << 20) - len(head)]
+            for h in hs.values(): h.update(chunk)
+    ex = None
+    if head[:2] == b"\xff\xd8" or head[:4] in (b"II*\0", b"MM\0*"):
+        with open(path, "rb") as f:
+            ex = parse_exif(f.read(64 * 1024 * 1024))
+    iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat(timespec="seconds")
+    return {"tool": f"The OSINT Vault v{VERSION}", "manifest_version": 1,
+            "collected_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "collector": collector[:200], "note": note[:2000],
+            "file": {"name": os.path.basename(path), "size": st.st_size, "modified_utc": iso(st.st_mtime)},
+            "hashes": {k: h.hexdigest() for k, h in hs.items()},
+            "exif": [list(x) for x in ex["fields"]] if ex else [],
+            "gps": list(ex["gps"]) if ex and ex["gps"] else None}
+
+
+def write_evidence(path: str, note: str = "", collector: str = "") -> Tuple[str, dict]:
+    m = evidence_manifest(path, note, collector)
+    out = path + EVIDENCE_SUFFIX
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(m, f, ensure_ascii=False, indent=2)
+    return out, m
+
+
+def verify_evidence(manifest_path: str, file_path: Optional[str] = None) -> dict:
+    """Re-hash the file a manifest describes: has it changed since it was collected?"""
+    import hashlib
+    try:
+        with open(manifest_path, encoding="utf-8") as f:
+            m = json.load(f)
+        want = m["hashes"]["sha256"].lower()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        return {"error": f"Nem olvasható manifest: {e}"}
+    if file_path is None:
+        file_path = manifest_path[:-len(EVIDENCE_SUFFIX)] if manifest_path.endswith(EVIDENCE_SUFFIX) else \
+            os.path.join(os.path.dirname(manifest_path), str(m.get("file", {}).get("name", "")))
+    if not os.path.isfile(file_path): return {"error": f"Nincs meg a fájl: {file_path}"}
+    h = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""): h.update(chunk)
+    return {"file": file_path, "intact": h.hexdigest() == want, "expected": want, "actual": h.hexdigest(),
+            "collected_utc": m.get("collected_utc"), "note": m.get("note", "")}
+
+
+def archive_links(url: str) -> Optional[List[Tuple[str, str]]]:
+    """Where to make (and look for) an independent, timestamped copy of a web page."""
+    u = refang((url or "").strip())
+    if not re.match(r"(?i)https?://[^\s/]+\.[^\s/]+", u) or len(u) > 2000 or re.search(r"\s", u): return None
+    q = urllib.parse.quote(u, safe="", errors="replace")
+    return [("Wayback Machine – mentés MOST", f"https://web.archive.org/save/{u}"),
+            ("Wayback Machine – korábbi mentések", f"https://web.archive.org/web/*/{u}"),
+            ("archive.today – mentés", f"https://archive.ph/?url={q}"),
+            ("archive.today – korábbi mentések", f"https://archive.ph/{u}"),
+            ("Ghostarchive (videók is)", f"https://ghostarchive.org/search?term={q}"),
+            ("Google cache-helyettesítő (Bing cache)", f"https://www.bing.com/search?q=url:{q}"),
+            ("Perma.cc (jogi hivatkozásokhoz)", "https://perma.cc/")]
+
+
+def action_evidence(path: Optional[str] = None, note: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  BIZONYÍTÉK-MENTÉS{C.RESET} {C.GRAY}— hash + metaadat manifest, hogy később igazolható legyen: nem változott{C.RESET}\n")
+    while path is None:
+        v = prompt("Fájl (kép, videó, PDF, hang…) elérési útja (0 = vissza):").strip('"\'')
+        if v in ("0", ""): return
+        if os.path.isfile(v): path = v
+        else: warn("Nincs ilyen fájl.")
+    if note is None and not CLI_MODE:
+        note = prompt("Rövid leírás (mi ez, hol készült; Enter = kihagy):")
+    try:
+        out, m = write_evidence(path, note or "")
+    except OSError as e:
+        err(str(e)); pause(); return
+    print(f"  {C.CYAN}Fájl:{C.RESET}      {m['file']['name']} ({m['file']['size']:,} bájt)".replace(",", " "))
+    print(f"  {C.CYAN}Gyűjtve:{C.RESET}   {m['collected_utc']} (UTC)")
+    for k, v in m["hashes"].items(): print(f"  {C.CYAN}{k.upper() + ':':<10}{C.RESET} {v}")
+    if m["gps"]: print(f"  {C.CYAN}GPS:{C.RESET}       {m['gps'][0]}, {m['gps'][1]}")
+    if m["exif"]: print(f"  {C.CYAN}EXIF:{C.RESET}      {len(m['exif'])} mező mentve")
+    print()
+    ok(f"Manifest mentve: {out}")
+    info(f"Ellenőrzés később: python dork.py --verify {out}")
+    info("Tipp: a SHA-256-ot küldd el magadnak e-mailben vagy tedd fel nyilvánosan – így a dátum is igazolható.")
+    pause()
+
+
+def action_archive(url: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  WEBOLDAL ARCHIVÁLÁSA{C.RESET} {C.GRAY}— független, időbélyeges másolat, mielőtt törlik{C.RESET}\n")
+    if url is None:
+        url = prompt("Oldal URL-je (0 = vissza):")
+        if url in ("0", ""): return
+    links = archive_links(url)
+    if not links: err("Adj meg egy http(s) URL-t."); pause(); return
+    print_links(links); print()
+    info("A mentés után másold ki az archív linket a nyomozási naplóba (--note).")
+    if not CLI_MODE: pick_links(links)
+
+
 # ── self-update (terminal use; the Docker image is updated by deploy/update.sh) ──
 UPDATE_URL = "https://raw.githubusercontent.com/kicsiafaszom6-tech/osint-dork-generator/main/dork.py"
 
@@ -3962,6 +4702,10 @@ nav.side a.logout:hover{background:var(--accent-soft);color:var(--accent)}
 .tag{display:inline-block;padding:1px 7px;border-radius:99px;font:600 11px/1.6 var(--sans,system-ui);margin-left:6px;white-space:nowrap;
   background:var(--accent-soft);color:var(--accent)}
 .tag.warn{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.meter{height:8px;border-radius:4px;background:var(--line);overflow:hidden;margin:4px 0 12px}
+.meter span{display:block;height:100%;width:20%;background:var(--err);transition:width .2s}
+.meter[data-score="1"] span{width:40%}.meter[data-score="2"] span{width:60%;background:var(--warn)}
+.meter[data-score="3"] span{width:80%;background:var(--ok,#22c55e)}.meter[data-score="4"] span{width:100%;background:var(--ok,#22c55e)}
 .tag.ok{background:color-mix(in srgb,var(--ok,#22c55e) 18%,transparent);color:var(--ok,#22c55e)}
 .tag.dim{background:transparent;color:var(--faint);border:1px solid var(--line)}
 .links > .lrow{flex-wrap:wrap}
@@ -4054,7 +4798,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font:13px/1.55 va
 .list > .cat{grid-column:1/-1}
 
 /* ── messages ── */
-.msg{min-height:1.4em;margin:12px 0 4px;font-size:13.5px;color:var(--warn)}
+.msg{min-height:1.4em;margin:12px 0 4px;font-size:13.5px;color:var(--warn);overflow-wrap:anywhere}
 .msg:empty{min-height:0;margin:6px 0 0}
 .msg.okmsg{color:var(--mute)}
 .note{color:var(--mute);font-size:13px;margin:10px 0 0;display:flex;gap:6px;align-items:flex-start}
@@ -4138,6 +4882,13 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <symbol id="i-dns" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></symbol>
   <symbol id="i-mailsec" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="11" rx="2"/><path d="m2 7 7 5 7-5"/><path d="M19 11l3 1.2v2.6c0 2-1.3 3.6-3 4.2-1.7-.6-3-2.2-3-4.2v-2.6z"/></symbol>
   <symbol id="i-id" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2.2"/><path d="M5.5 16c.6-1.6 1.9-2.4 3.5-2.4s2.9.8 3.5 2.4M15 10h3M15 13h3"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M18 5l2 2"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></symbol>
+  <symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 8h4a2 2 0 0 1 0 4h-4m0 0h4.5a2 2 0 0 1 0 4H9.5zM9.5 8v8M11 6v2M11 16v2"/></symbol>
+  <symbol id="i-bank" viewBox="0 0 24 24"><path d="M3 9 12 4l9 5M4 9h16M6 9v8M10 9v8M14 9v8M18 9v8M3 20h18"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-device" viewBox="0 0 24 24"><rect x="3" y="4" width="13" height="10" rx="1.5"/><rect x="17" y="8" width="5" height="12" rx="1"/><path d="M7 18h6M10 14v4"/></symbol>
+  <symbol id="i-seal" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6z"/><path d="m9 12 2 2 4-4"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
 </svg>
 
@@ -4179,6 +4930,15 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <button data-tab="hash" data-desc="MD5 / SHA fájlra vagy szövegre"><svg class="i"><use href="#i-hash"/></svg>Hash</button>
   <button data-tab="codec" data-desc="Base64, URL, hex, JWT dekódolása"><svg class="i"><use href="#i-code"/></svg>Kódolás</button>
   <button data-tab="time" data-desc="Unix, FILETIME, dátumok, időzónák"><svg class="i"><use href="#i-clock"/></svg>Időbélyeg</button>
+  <div class="nav-group" data-desc="Ellenőrzés és bizonyítékok">Vizsgálat</div>
+  <button data-tab="pw" data-desc="Erős-e, és kiszivárgott-e már valahol"><svg class="i"><use href="#i-key"/></svg>Jelszó-ellenőrző</button>
+  <button data-tab="mh" data-desc="Honnan jött a levél valójában? Adathalász-jelek"><svg class="i"><use href="#i-mailsec"/></svg>E-mail fejléc</button>
+  <button data-tab="geo" data-desc="Koordináta → 10 térkép, Plus Code, távolság"><svg class="i"><use href="#i-pin"/></svg>Koordináták</button>
+  <button data-tab="crypto" data-desc="BTC, ETH, TRX … cím: érvényes-e, hol nézd meg"><svg class="i"><use href="#i-coin"/></svg>Kriptó-cím</button>
+  <button data-tab="iban" data-desc="Bankszámlaszám ellenőrzése, magyar bank"><svg class="i"><use href="#i-bank"/></svg>IBAN</button>
+  <button data-tab="img" data-desc="Hol szerepel még ez a kép? 5 kereső"><svg class="i"><use href="#i-eye"/></svg>Fordított képkeresés</button>
+  <button data-tab="ua" data-desc="Böngésző, rendszer, eszköz – ember vagy bot?"><svg class="i"><use href="#i-device"/></svg>User-Agent</button>
+  <button data-tab="evid" data-desc="Hash + metaadat igazolás, oldal archiválása"><svg class="i"><use href="#i-seal"/></svg>Bizonyíték-mentés</button>
   <div class="nav-group" data-desc="Jegyzetek, háttértudás, mentés">Munka</div>
   <button data-tab="notes" data-desc="Időbélyeges nyomozási jegyzetek"><svg class="i"><use href="#i-note"/></svg>Napló</button>
   <button data-tab="ref" data-desc="Módszertan, eszközök, jogi háttér"><svg class="i"><use href="#i-book"/></svg>Tudástár</button>
@@ -4398,6 +5158,87 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <div class="panel"><label for="exif-file">Kép</label><input id="exif-file" type="file" accept="image/jpeg,image/tiff,.jpg,.jpeg,.tif,.tiff"></div>
   <p class="msg" id="exif-msg"></p>
   <div id="exif-out"></div>
+</section>
+
+<section id="tab-pw" hidden>
+  <div class="sec-head"><h2>Jelszó-ellenőrző</h2>
+    <p>Az erősséget a böngésződ számolja, a jelszó nem megy el sehova. A szivárgás-ellenőrzésnél is csak a jelszó SHA-1 hash-ének első 5 karaktere megy ki (k-anonimitás, Have I Been Pwned) – a találatot a böngésződ keresi meg.</p></div>
+  <div class="panel"><label for="pw-q">Jelszó</label>
+    <div class="inline"><input id="pw-q" type="password" autocomplete="off" spellcheck="false" placeholder="••••••••">
+      <button type="button" class="btn" id="pw-show">Mutat</button><button type="button" class="btn primary" id="pw-go">Kiszivárgott?</button></div></div>
+  <p class="msg" id="pw-msg"></p>
+  <div id="pw-out"></div>
+</section>
+
+<section id="tab-mh" hidden>
+  <div class="sec-head"><h2>E-mail fejléc-elemző</h2>
+    <p>Illeszd be a levél teljes fejlécét (Gmail: ⋮ → Eredeti megjelenítése; Outlook: Fájl → Tulajdonságok → Internetes fejlécek). Megmutatja az útvonalat, a küldő IP-t, az SPF/DKIM/DMARC eredményt és az adathalászatra utaló jeleket.</p></div>
+  <form class="panel" id="mh-form"><label for="mh-q">Fejléc</label><textarea id="mh-q" rows="8" spellcheck="false" placeholder="Received: from …&#10;Authentication-Results: …&#10;From: …"></textarea>
+    <div class="acts"><button type="submit" class="btn primary" id="mh-go">Elemzés</button></div></form>
+  <p class="msg" id="mh-msg"></p>
+  <div id="mh-out"></div>
+</section>
+
+<section id="tab-geo" hidden>
+  <div class="sec-head"><h2>Koordináták</h2>
+    <p>Tizedes vagy fok-perc-másodperc formátum, Google Maps / OpenStreetMap link vagy Plus Code. Két pont esetén a légvonalbeli távolságot és az irányt is kiszámolja.</p></div>
+  <div class="panel"><label for="geo-q">Koordináta, térkép-link vagy Plus Code</label><input id="geo-q" placeholder="47.4979, 19.0402 · 47°29'52&quot;N 19°02'24&quot;E · 8FVXF2XR+53" autocomplete="off" spellcheck="false"></div>
+  <p class="msg" id="geo-msg"></p>
+  <div id="geo-out"></div>
+</section>
+
+<section id="tab-crypto" hidden>
+  <div class="sec-head"><h2>Kriptó-cím elemző</h2>
+    <p>Bitcoin, Ethereum/EVM, Litecoin, Dogecoin, Tron és Monero címek: melyik lánc, milyen típus, helyes-e az ellenőrzőösszeg, és linkek a blokklánc-böngészőkhöz és a csalás-bejelentésekhez.</p></div>
+  <div class="panel"><label for="crypto-q">Cím</label><input id="crypto-q" placeholder="bc1q… · 0x… · T…" autocomplete="off" spellcheck="false"></div>
+  <p class="msg" id="crypto-msg"></p>
+  <div id="crypto-out"></div>
+</section>
+
+<section id="tab-iban" hidden>
+  <div class="sec-head"><h2>IBAN-ellenőrző</h2>
+    <p>Ellenőrzőösszeg (mod 97), országonkénti hossz, magyar számlánál a bank neve és a belső ellenőrző számjegy is.</p></div>
+  <div class="panel"><label for="iban-q">IBAN</label><input id="iban-q" placeholder="HU42 1177 3016 1111 1018 0000 0000" autocomplete="off" spellcheck="false"></div>
+  <p class="msg" id="iban-msg"></p>
+  <div id="iban-out"></div>
+</section>
+
+<section id="tab-img" hidden>
+  <div class="sec-head"><h2>Fordított képkeresés</h2>
+    <p>Egy kép webcíméből: hol szerepel még, ki töltötte fel először, van-e róla más változat. Kamu profilképek leleplezésére is jó.</p></div>
+  <div class="panel"><label for="img-q">Kép URL-je</label><input id="img-q" placeholder="https://példa.hu/kep.jpg" autocomplete="off" spellcheck="false" inputmode="url"></div>
+  <p class="msg" id="img-msg"></p>
+  <div id="img-out"></div>
+</section>
+
+<section id="tab-ua" hidden>
+  <div class="sec-head"><h2>User-Agent elemző</h2>
+    <p>Naplófájlokból vagy fejlécekből: milyen böngésző, rendszer és eszköz – és ember-e egyáltalán (keresőrobot, szkript, támadóeszköz).</p></div>
+  <div class="panel"><label for="ua-q">User-Agent</label><input id="ua-q" placeholder="Mozilla/5.0 (…)" autocomplete="off" spellcheck="false">
+    <div class="acts"><button type="button" class="btn small" id="ua-mine">A saját böngészőm</button></div></div>
+  <p class="msg" id="ua-msg"></p>
+  <div id="ua-out"></div>
+</section>
+
+<section id="tab-evid" hidden>
+  <div class="sec-head"><h2>Bizonyíték-mentés</h2>
+    <p>Fotó, videó, hangfelvétel vagy dokumentum „ujjlenyomata”: SHA-256/SHA-1/MD5, méret, dátumok, EXIF és GPS egy letölthető igazolásban (.evidence.json). Később bármikor ellenőrizhető, hogy a fájl azóta nem változott. A fájl nem töltődik fel.</p></div>
+  <div class="panel row">
+    <div><label for="evid-file">Fájl</label><input id="evid-file" type="file"></div>
+    <div><label for="evid-note">Leírás (mi ez, hol készült)</label><input id="evid-note" autocomplete="off" placeholder="pl. tüntetés, Kossuth tér, 14:05"></div>
+  </div>
+  <p class="msg" id="evid-msg"></p>
+  <div id="evid-out"></div>
+  <div class="cat">Ellenőrzés: változott-e azóta?</div>
+  <div class="panel row">
+    <div><label for="evid-vfile">Fájl</label><input id="evid-vfile" type="file"></div>
+    <div><label for="evid-vman">Igazolás (.evidence.json)</label><input id="evid-vman" type="file" accept=".json,application/json"></div>
+  </div>
+  <p class="msg" id="evid-vmsg"></p>
+  <div class="cat">Weboldal archiválása</div>
+  <div class="panel"><label for="evid-url">Oldal URL-je</label><input id="evid-url" placeholder="https://… (mielőtt törlik)" autocomplete="off" spellcheck="false" inputmode="url"></div>
+  <p class="msg" id="evid-umsg"></p>
+  <div id="evid-uout"></div>
 </section>
 
 <section id="tab-time" hidden>
@@ -4953,6 +5794,197 @@ async function lookupWhois(ev) {   // RDAP 404 still offers links
     msg.textContent = ""; renderWhois(d, out);
   } catch (e) { if (!stale("whois", t)) { msg.className = "msg"; msg.textContent = e.message; } }
   finally { if (!stale("whois", t)) go.disabled = false; }
+}
+
+// ── password: same rules as password_strength() in Python ──
+const COMMON_PW = new Set(__COMMON_PW__), KB_ROWS = ["qwertyuiop", "qwertzuiop", "asdfghjkl", "yxcvbnm", "zxcvbnm", "1234567890", "azertyuiop"];
+function fmtDur(s) {
+  for (const [lim, div, unit] of [[1, 0, "azonnal"], [60, 1, "másodperc"], [3600, 60, "perc"], [86400, 3600, "óra"], [86400 * 365, 86400, "nap"], [86400 * 365 * 1000, 86400 * 365, "év"]])
+    if (s < lim) return div ? `${(s / div).toFixed(0)} ${unit}` : unit;
+  return "több mint ezer év";
+}
+function pwStrength(pw) {
+  if (!pw) return {bits: 0, score: 0, label: "üres", crack: "azonnal", notes: []};
+  const cps = [...pw], low = pw.toLowerCase(), lowc = [...low];
+  const pool = (/[a-z]/.test(pw) ? 26 : 0) + (/[A-Z]/.test(pw) ? 26 : 0) + (/[0-9]/.test(pw) ? 10 : 0) +
+    (/[\x20-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/.test(pw) ? 33 : 0) + (/[^\x00-\x7f]/.test(pw) ? 100 : 0);
+  const per = Math.log2(Math.max(pool, 2)), notes = [];
+  let bits = cps.length * per;
+  if (COMMON_PW.has(low)) return {bits: 1, score: 0, label: "nagyon gyenge", crack: "azonnal", notes: ["A leggyakoribb jelszavak egyike: a támadók ezzel kezdik."]};
+  const words = [...COMMON_PW].filter((w) => [...w].length >= 4 && low.includes(w)).sort((a, b) => [...b].length - [...a].length);
+  if (words.length) { bits -= [...words[0]].length * per - Math.log2(COMMON_PW.size); notes.push(`Gyakori jelszót / szót tartalmaz: „${words[0]}”.`); }
+  let seq = 0;
+  for (let i = 2; i < lowc.length; i++) {
+    const a = lowc[i - 2].codePointAt(0), b = lowc[i - 1].codePointAt(0), c = lowc[i].codePointAt(0);
+    if ((b - a === c - b && Math.abs(c - b) === 1) || (a === b && b === c)) seq++;
+  }
+  for (const r of KB_ROWS) for (let i = 0; i < r.length - 2; i++) {
+    const t = r.slice(i, i + 3);
+    if (low.includes(t) || low.includes([...t].reverse().join(""))) seq++;
+  }
+  if (seq) { bits -= seq * per; notes.push("Sorozatot vagy ismétlést tartalmaz (abc, 123, qwe, aaa)."); }
+  if (/(19|20)\d\d/.test(pw)) { bits -= 4 * per - Math.log2(150); notes.push("Évszámot tartalmaz (könnyen kitalálható, pl. születési év)."); }
+  if (cps.length < 12) notes.push("12 karakternél rövidebb.");
+  if (pool <= 36 && cps.length < 16) notes.push("Kevés karaktertípus: keverj kis- és nagybetűt, számot, jelet – vagy legyen hosszabb.");
+  bits = Math.max(bits, 1);
+  const score = bits < 28 ? 0 : bits < 36 ? 1 : bits < 60 ? 2 : bits < 80 ? 3 : 4;
+  return {bits: Math.round(bits * 10) / 10, score, label: ["nagyon gyenge", "gyenge", "közepes", "erős", "nagyon erős"][score],
+          crack: fmtDur(2 ** bits / 2 / 1e10), notes};
+}
+function renderPw() {
+  const pw = $("pw-q").value, out = $("pw-out");
+  out.replaceChildren(); $("pw-msg").textContent = "";
+  if (!pw) return;
+  const r = pwStrength(pw);
+  const st = el("div", "stats");
+  st.append(stat(r.label, "erősség"), stat(r.bits, "bit"), stat(r.crack, "feltörés (10 milliárd/s)"));
+  const bar = el("div", "meter"); bar.dataset.score = r.score; bar.appendChild(el("span"));
+  out.append(st, bar);
+  if (r.notes.length) listCard(out, "Miért?", r.notes, r.score < 2 ? "error" : "warn");
+}
+async function checkPwned() {
+  const pw = $("pw-q").value, msg = $("pw-msg"), t = ticket("pw");
+  if (!pw) { msg.className = "msg"; msg.textContent = "Írj be egy jelszót."; return; }
+  if (!crypto.subtle) { msg.className = "msg"; msg.textContent = "A böngésző csak HTTPS-en vagy localhoston engedi a SHA-1 számítást."; return; }
+  msg.className = "msg okmsg"; msg.textContent = "Ellenőrzés…";
+  try {
+    const h = hex(await crypto.subtle.digest("SHA-1", new TextEncoder().encode(pw))).toUpperCase();
+    const d = await api(`/api/pwned?prefix=${h.slice(0, 5)}`);
+    if (stale("pw", t)) return;
+    const n = d.suffixes[h.slice(5)] || 0;
+    msg.className = n ? "msg" : "msg okmsg";
+    msg.textContent = n ? `Ez a jelszó ${n.toLocaleString("hu-HU")} alkalommal szerepel kiszivárgott adatbázisokban. Ne használd!`
+                        : "Nem szerepel ismert adatszivárgásban (Have I Been Pwned). Csak az SHA-1 első 5 karaktere ment ki.";
+  } catch (e) { if (!stale("pw", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+}
+function kv(pairs) {
+  const c = el("div", "card kv");
+  for (const [k, v] of pairs) if (v !== null && v !== undefined && v !== "") c.append(el("div", "k", k), el("div", "v", String(v)));
+  return c;
+}
+function links(out, title, list) {
+  if (!list || !list.length) return;
+  out.appendChild(el("div", "cat", title));
+  list.forEach((l) => out.appendChild(linkCard(l)));
+}
+function renderMh(d, out) {
+  const a = d.auth, st = el("div", "stats");
+  st.append(stat(a.spf || "?", "SPF"), stat(a.dkim || "?", "DKIM"), stat(a.dmarc || "?", "DMARC"), stat(d.hops.length, "ugrás"));
+  out.append(st, kv([["Feladó", d.from], ["Címzett", d.to], ["Tárgy", d.subject], ["Dátum", d.date], ["Return-Path", d.return_path],
+                     ["Reply-To", d.reply_to], ["Message-ID", d.message_id], ["Levelezőprogram", d.mailer], ["DKIM domain", d.dkim_domain],
+                     ["Küldő IP", d.sender_ip || "(nem található)"]]));
+  if (d.warnings.length) listCard(out, "Gyanús jelek", d.warnings, "warn");
+  else out.appendChild(el("p", "msg okmsg", "Nem találtam adathalászatra utaló jelet a fejlécben."));
+  if (d.hops.length) {
+    out.appendChild(el("div", "cat", "Útvonal (az elsőtől)"));
+    const c = el("div", "card");
+    d.hops.forEach((h, i) => c.appendChild(row(null, `${i + 1}. ${h.from || "?"} → ${h.by || "?"}`, h.ip ? [["", h.ip]] : [],
+      (h.date || "") + (h.delay !== null && h.delay !== undefined ? ` (+${Math.round(h.delay)} s)` : ""))));
+    out.appendChild(c);
+  }
+  const acts = el("div", "acts");
+  if (d.sender_ip) acts.appendChild(btnTo("Küldő IP vizsgálata", "ip", d.sender_ip));
+  if (d.from_domain) acts.appendChild(btnTo("Feladó domain: e-mail-biztonság", "mailsec", d.from_domain));
+  acts.appendChild(noteBtn(`E-mail fejléc: ${d.from} | SPF=${a.spf} DKIM=${a.dkim} DMARC=${a.dmarc} | IP ${d.sender_ip || "?"} | ${d.warnings.length} gyanús jel`));
+  out.appendChild(acts);
+}
+function btnTo(text, tab, value) {
+  const b = el("button", "btn small", text); b.type = "button";
+  b.addEventListener("click", () => { const i = $(tab + "-q"); if (i) i.value = value; show(tab); const f = $(tab + "-form"); if (f) f.requestSubmit(); else if (i) i.dispatchEvent(new Event("input")); });
+  return b;
+}
+async function analyzeMh(ev) {
+  if (ev) ev.preventDefault();
+  const q = $("mh-q").value, out = $("mh-out"), msg = $("mh-msg"), t = ticket("mh");
+  out.replaceChildren();
+  if (!q.trim()) { msg.className = "msg"; msg.textContent = "Illeszd be a fejlécet."; return; }
+  try {
+    const d = await api(`/api/mailheaders?text=${enc(q.slice(0, 30000))}`);
+    if (stale("mh", t)) return;
+    msg.textContent = ""; renderMh(d, out);
+  } catch (e) { if (!stale("mh", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+}
+async function simple(key, route, render) {
+  const q = $(key + "-q").value.trim(), out = $(key + "-out"), msg = $(key + "-msg"), t = ticket(key);
+  out.replaceChildren(); msg.textContent = "";
+  if (!q) return;
+  try {
+    const d = await api(`/api/${route}?q=${enc(q)}`);
+    if (stale(key, t)) return;
+    render(d, out);
+  } catch (e) { if (!stale(key, t)) { msg.className = "msg"; msg.textContent = e.message; } }
+}
+function renderGeo(d, out) {
+  if (d.distance) {
+    const st = el("div", "stats");
+    st.append(stat(d.distance.km + " km", "légvonalban"), stat(d.distance.bearing + "°", "irány"), stat(d.distance.direction, "égtáj"));
+    out.appendChild(st);
+  }
+  for (const p of d.points) {
+    out.appendChild(kv([["Tizedes", p.decimal], ["Fok-perc-mp", p.dms], ["Plus Code", p.plus]]));
+    const a = el("div", "acts"); a.append(copyBtn(p.decimal), noteBtn(`Koordináta: ${p.decimal} (${p.dms}, ${p.plus})`)); out.appendChild(a);
+    links(out, "Térképek – " + p.decimal, p.links);
+  }
+}
+function renderCrypto(d, out) {
+  out.appendChild(kv([["Cím", d.address], ["Lánc", d.chain], ["Típus", d.type], ["Ellenőrzőösszeg", d.checksum]]));
+  if (!d.valid) out.appendChild(el("p", "msg", "Az ellenőrzőösszeg hibás: elírt vagy hamis cím – erre küldött pénz elveszhet."));
+  const a = el("div", "acts"); a.append(copyBtn(d.address), noteBtn(`Kriptó-cím (${d.chain}): ${d.address}`)); out.appendChild(a);
+  links(out, "Blokklánc-böngészők", d.links);
+}
+function renderIban(d, out) {
+  out.appendChild(el("p", d.valid ? "msg okmsg" : "msg", d.valid ? "Érvényes IBAN." : "ÉRVÉNYTELEN IBAN."));
+  out.appendChild(kv([["IBAN", d.pretty], ["Ország", d.country], ["Bank", d.bank], ["Számlaszám", d.account]]));
+  if (d.notes.length) listCard(out, "Megjegyzés", d.notes, d.valid ? "warn" : "error");
+  const a = el("div", "acts"); a.append(copyBtn(d.iban), noteBtn(`IBAN: ${d.pretty} (${d.valid ? "érvényes" : "ÉRVÉNYTELEN"}${d.bank ? ", " + d.bank : ""})`)); out.appendChild(a);
+}
+function renderUa(d, out) {
+  if (d.bot) out.appendChild(el("p", "msg", "Nem ember: " + d.bot));
+  out.appendChild(kv([["Böngésző", d.browser || "ismeretlen"], ["Rendszer", d.os || "ismeretlen"], ["Eszköz", d.device], ["Típus", d.model]]));
+  if (d.notes.length) listCard(out, "Megjegyzés", d.notes);
+}
+const renderLinks = (title) => (d, out) => links(out, title, d.links);
+
+// ── evidence: hashes + metadata, computed in the browser ──
+async function evidenceFile() {
+  const f = $("evid-file").files[0], out = $("evid-out"), msg = $("evid-msg"), t = ticket("evid");
+  out.replaceChildren(); msg.textContent = "";
+  if (!f) return;
+  if (f.size > 1024 * 1024 * 1024) { msg.className = "msg"; msg.textContent = "A fájl túl nagy (max. 1 GB)."; return; }
+  if (!crypto.subtle) { msg.className = "msg"; msg.textContent = "A böngésző csak HTTPS-en vagy localhoston engedi a SHA-számítást."; return; }
+  msg.className = "msg okmsg"; msg.textContent = "Számolás…";
+  try {
+    const buf = await f.arrayBuffer(), u8 = new Uint8Array(buf);
+    const ex = (u8[0] === 0xff && u8[1] === 0xd8) || /^(II\*\0|MM\0\*)$/.test(String.fromCharCode(...u8.slice(0, 4))) ? parseExif(u8) : null;
+    const m = {tool: "The OSINT Vault (web)", manifest_version: 1, collected_utc: new Date().toISOString().replace(/\.\d+Z$/, "+00:00"),
+               collector: "", note: $("evid-note").value.trim().slice(0, 2000),
+               file: {name: f.name, size: f.size, modified_utc: new Date(f.lastModified).toISOString().replace(/\.\d+Z$/, "+00:00")},
+               hashes: {sha256: hex(await crypto.subtle.digest("SHA-256", buf)), sha1: hex(await crypto.subtle.digest("SHA-1", buf)), md5: md5(u8)},
+               exif: ex ? ex.fields : [], gps: ex && ex.gps ? ex.gps : null};
+    if (stale("evid", t)) return;
+    msg.textContent = `${f.name} · ${f.size} bájt (helyben számolva)`;
+    out.appendChild(kv([["SHA-256", m.hashes.sha256], ["SHA-1", m.hashes.sha1], ["MD5", m.hashes.md5], ["Gyűjtve (UTC)", m.collected_utc],
+                        ["Módosítva (UTC)", m.file.modified_utc], ["EXIF", m.exif.length ? m.exif.length + " mező" : "nincs"],
+                        ["GPS", m.gps ? m.gps.join(", ") : "nincs"]]));
+    const a = el("div", "acts"), dl = el("a", "btn primary", "Igazolás letöltése (.evidence.json)");
+    dl.href = URL.createObjectURL(new Blob([JSON.stringify(m, null, 2)], {type: "application/json"}));
+    dl.download = f.name + ".evidence.json";
+    a.append(dl, copyBtn(m.hashes.sha256), noteBtn(`Bizonyíték: ${f.name} SHA-256 ${m.hashes.sha256}${m.note ? " — " + m.note : ""}`));
+    out.appendChild(a);
+    out.appendChild(el("p", "msg okmsg", "Tipp: a SHA-256-ot küldd el magadnak e-mailben vagy tedd fel nyilvánosan – így az is igazolható, hogy a fájl már ekkor létezett."));
+  } catch (e) { if (!stale("evid", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+}
+async function evidenceVerify() {
+  const f = $("evid-vfile").files[0], j = $("evid-vman").files[0], msg = $("evid-vmsg");
+  msg.textContent = "";
+  if (!f || !j) return;
+  try {
+    let want;
+    try { want = String(JSON.parse(await j.text()).hashes.sha256).toLowerCase(); } catch (e) { throw new Error("Nem olvasható igazolás (.evidence.json)."); }
+    const got = hex(await crypto.subtle.digest("SHA-256", await f.arrayBuffer()));
+    msg.className = got === want ? "msg okmsg" : "msg";
+    msg.textContent = got === want ? `VÁLTOZATLAN: ${f.name} – a SHA-256 egyezik az igazolással.` : `MEGVÁLTOZOTT: ${f.name} – várt ${want}, kapott ${got}.`;
+  } catch (e) { msg.className = "msg"; msg.textContent = e.message; }
 }
 
 // ── always fresh: an open page notices a new server version by itself ──
@@ -5528,6 +6560,24 @@ async function init() {
   $("arch-form").addEventListener("submit", (e) => lookup("arch", "wayback", e, renderArchive));
   $("rob-form").addEventListener("submit", (e) => lookup("rob", "robots", e, renderRobots));
   $("exif-file").addEventListener("change", () => readExifFile().catch((e) => { $("exif-msg").textContent = "Hiba: " + e.message; }));
+  $("pw-q").addEventListener("input", renderPw);
+  $("pw-show").addEventListener("click", () => { const i = $("pw-q"); i.type = i.type === "password" ? "text" : "password"; $("pw-show").textContent = i.type === "password" ? "Mutat" : "Elrejt"; });
+  $("pw-go").addEventListener("click", checkPwned);
+  $("mh-form").addEventListener("submit", analyzeMh);
+  $("geo-q").addEventListener("input", () => debounce("geo", () => simple("geo", "geo", renderGeo)));
+  $("crypto-q").addEventListener("input", () => debounce("crypto", () => simple("crypto", "crypto", renderCrypto)));
+  $("iban-q").addEventListener("input", () => debounce("iban", () => simple("iban", "iban", renderIban)));
+  $("img-q").addEventListener("input", () => debounce("img", () => simple("img", "imgsearch", renderLinks("Keresők"))));
+  $("ua-q").addEventListener("input", () => debounce("ua", () => simple("ua", "useragent", renderUa)));
+  $("ua-mine").addEventListener("click", () => { $("ua-q").value = navigator.userAgent; simple("ua", "useragent", renderUa); });
+  $("evid-file").addEventListener("change", evidenceFile);
+  $("evid-vfile").addEventListener("change", evidenceVerify);
+  $("evid-vman").addEventListener("change", evidenceVerify);
+  $("evid-url").addEventListener("input", () => debounce("evidu", () => {
+    const q = $("evid-url").value.trim(), out = $("evid-uout"), msg = $("evid-umsg");
+    out.replaceChildren(); msg.textContent = "";
+    if (q) api(`/api/archivelinks?q=${enc(q)}`).then((d) => links(out, "Archiválás", d.links)).catch((e) => { msg.className = "msg"; msg.textContent = e.message; });
+  }));
   $("note-add").addEventListener("click", () => { if (addNote($("note-text").value)) { $("note-text").value = ""; renderNotes(); } });
   $("phone-q").addEventListener("input", () => debounce("phone", loadPhone));
   $("lint-q").addEventListener("input", () => debounce("lint", loadLint));
@@ -5677,6 +6727,7 @@ self.addEventListener('fetch', (e) => {
 # Build id: changes with any change of the page or the service worker, so open pages and the
 # offline cache notice every update, not only version bumps.
 import hashlib as _hashlib
+WEB_PAGE = WEB_PAGE.replace("__COMMON_PW__", json.dumps(COMMON_PASSWORDS, ensure_ascii=False))
 BUILD = _hashlib.sha256((VERSION + WEB_PAGE + SERVICE_WORKER).encode("utf-8")).hexdigest()[:12]
 WEB_PAGE = WEB_PAGE.replace("__BUILD__", BUILD)
 SERVICE_WORKER = SERVICE_WORKER.replace("__BUILD__", BUILD)
@@ -5811,6 +6862,46 @@ def web_route(path: str):
         finally:
             _EXT_SLOTS.release()
         if "error" in r: return bad(r["error"], 502 if route != "/api/robots" else 400)
+        return js(r)
+    if route == "/api/pwned":
+        p = arg("prefix")
+        if not re.fullmatch(r"[0-9A-Fa-f]{5}", p): return bad("Érvénytelen előtag (5 hexadecimális karakter kell).")
+        if not _EXT_SLOTS.acquire(blocking=False):
+            return bad("Túl sok lekérdezés fut egyszerre, várj pár másodpercet.", 429)
+        try:
+            r = pwned_range(p)
+        finally:
+            _EXT_SLOTS.release()
+        if "error" in r: return bad(r["error"], 502)
+        return js(r)
+    if route == "/api/mailheaders":
+        r = parse_email_headers((qs.get("text", [""])[0] or "")[:30000])
+        if not r: return bad("Nem találtam e-mail fejlécet.")
+        return js(r)
+    if route == "/api/geo":
+        pts = parse_coords((qs.get("q", [""])[0] or "")[:2000])
+        if not pts: return bad("Nem találtam koordinátát (pl. 47.4979, 19.0402).")
+        out = []
+        for p in pts[:2]:
+            c = coord_info(*p); c["links"] = [{"name": n, "url": u} for n, u in c["links"]]; out.append(c)
+        return js({"points": out, "distance": geo_distance(pts[0], pts[1]) if len(pts) > 1 else None})
+    if route == "/api/crypto":
+        r = crypto_address(arg("q"))
+        if not r: return bad("Nem ismert kriptó-címformátum (BTC, ETH/EVM, LTC, DOGE, TRX, XMR).")
+        r["links"] = [{"name": n, "url": u} for n, u in r["links"]]
+        return js(r)
+    if route == "/api/iban":
+        r = iban_check(arg("q"))
+        if not r: return bad("Nem IBAN formátum (két betű, két szám, majd a számla).")
+        return js(r)
+    if route in ("/api/imgsearch", "/api/archivelinks"):
+        q = (qs.get("q", [""])[0] or "").strip()[:2000]
+        ls = (reverse_image_links if route == "/api/imgsearch" else archive_links)(q)
+        if not ls: return bad("Adj meg egy http(s) URL-t.")
+        return js({"links": [{"name": n, "url": u} for n, u in ls]})
+    if route == "/api/useragent":
+        r = parse_user_agent((qs.get("q", [""])[0] or "")[:1000])
+        if not r: return bad("Üres User-Agent.")
         return js(r)
     if route == "/api/version":
         return js({"version": VERSION, "build": BUILD})
@@ -6099,7 +7190,7 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
             why = None if health or result else self._limited(ip)
             if result:
                 status, ctype, body, extra = result
-            elif len(self.path) > 4096:
+            elif len(self.path) > 60000:      # long pasted texts (IOC, e-mail headers) travel in the query
                 status, ctype, body, extra = 414, "text/plain; charset=utf-8", "Túl hosszú cím.".encode("utf-8"), {}
             elif why:
                 status, ctype, body, extra = 429, "text/plain; charset=utf-8", why.encode("utf-8"), {"Retry-After": "60"}
@@ -6446,6 +7537,45 @@ def cli_main():
         r = subdomains(d) if cmd == "--subdomains" else wayback(d)
         if "error" in r: err(r["error"]); return 1
         (action_subdomains if cmd == "--subdomains" else action_wayback)(d); return 0
+    if cmd == "--password":
+        action_password(); return 0 if sys.stdin.isatty() else (2 if _LAST_PW.get("pwned") else 0)
+    if cmd == "--mailheaders":
+        src = args[1] if len(args) > 1 else "-"
+        try:
+            raw = sys.stdin.read() if src == "-" else open(src, encoding="utf-8", errors="replace").read()
+        except OSError as e:
+            err(str(e)); return 1
+        r = parse_email_headers(raw)
+        if not r: err("Nem találtam e-mail fejlécet."); return 1
+        action_mailheaders(raw); return 2 if r["warnings"] else 0
+    if cmd in ("--geo", "--crypto", "--iban", "--imgsearch", "--useragent", "--archive"):
+        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
+        val = " ".join(args[1:])
+        if cmd == "--geo":
+            if not parse_coords(val): err(f"Nem találtam koordinátát: {val}"); return 1
+            action_geo(val); return 0
+        if cmd == "--crypto":
+            r = crypto_address(val)
+            if not r: err(f"Nem ismert kriptó-cím: {val}"); return 1
+            action_crypto(val); return 0 if r["valid"] else 2
+        if cmd == "--iban":
+            r = iban_check(val)
+            if not r: err(f"Nem IBAN: {val}"); return 1
+            action_iban(val); return 0 if r["valid"] else 2
+        if cmd == "--useragent":
+            action_useragent(val); return 0
+        fn, act = (reverse_image_links, action_imgsearch) if cmd == "--imgsearch" else (archive_links, action_archive)
+        if not fn(val): err(f"Érvénytelen URL: {val}"); return 1
+        act(val); return 0
+    if cmd in ("--evidence", "--verify"):
+        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz fájl kell."); return 1
+        if cmd == "--verify":
+            r = verify_evidence(args[1], args[2] if len(args) > 2 else None)
+            if "error" in r: err(r["error"]); return 1
+            if r["intact"]: ok(f"VÁLTOZATLAN: {r['file']} (SHA-256 egyezik, gyűjtve: {r['collected_utc']})"); return 0
+            err(f"MEGVÁLTOZOTT: {r['file']}\n    várt:   {r['expected']}\n    kapott: {r['actual']}"); return 2
+        if not os.path.isfile(args[1]): err(f"Nincs ilyen fájl: {args[1]}"); return 1
+        action_evidence(args[1], " ".join(args[2:])); return 0
     if cmd == "--totp-setup":
         action_totp_setup(); return 0
     if cmd == "--check-update":
@@ -6547,6 +7677,16 @@ MENU = [
     ("49", C.BLUE, "DNS-rekordok", action_dns),
     ("50", C.BLUE, "E-mail-biztonság (SPF, DMARC, DKIM)", action_mailsec),
     ("51", C.BLUE, "WHOIS / RDAP (domain, IP)", action_whois),
+    None,
+    ("52", C.GREEN, "Jelszó-ellenőrző (erősség, kiszivárgott-e)", action_password),
+    ("53", C.GREEN, "E-mail fejléc-elemző (adathalászat)", action_mailheaders),
+    ("54", C.GREEN, "Koordináták, térképek, távolság", action_geo),
+    ("55", C.GREEN, "Kriptó-cím elemző", action_crypto),
+    ("56", C.GREEN, "IBAN-ellenőrző", action_iban),
+    ("57", C.GREEN, "Fordított képkeresés", action_imgsearch),
+    ("58", C.GREEN, "User-Agent elemző", action_useragent),
+    ("59", C.GREEN, "Bizonyíték-mentés (hash + metaadat)", action_evidence),
+    ("60", C.GREEN, "Weboldal archiválása", action_archive),
 ]
 
 

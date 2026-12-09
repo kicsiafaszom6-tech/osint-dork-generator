@@ -1513,7 +1513,7 @@ class TestWebNavigation(unittest.TestCase):
         self.assertEqual(sorted(sections), sorted(buttons))
         self.assertEqual(len(buttons), len(set(buttons)))
         self.assertEqual(buttons[0], "home")
-        self.assertEqual(len(re.findall(r'<div class="nav-group"', page)), 4)
+        self.assertEqual(len(re.findall(r'<div class="nav-group"', page)), 5)
         self.assertNotIn('<section id="tab-home" hidden', page)                      # home opens first
         for t in sections:
             if t != "home": self.assertIn(f'<section id="tab-{t}" hidden', page)
@@ -1694,7 +1694,8 @@ class TestLogin(unittest.TestCase):
         st, h, _ = self.req(base + "/login", {"password": "titok-jelszo"}, headers={"Origin": base})
         self.assertEqual(st, 303)
         self.assertEqual(self.req(base + "/login", {"password": "a" * 5000})[0], 413)
-        self.assertEqual(self.req(base + "/" + "a" * 5000)[0], 414)
+        self.assertEqual(self.req(base + "/" + "a" * 61000)[0], 414)
+        self.assertNotEqual(self.req(base + "/api/iocs?text=" + "a" * 20000)[0], 414)    # long pasted text still fine
         self.assertEqual(self.req(base + "/healthz")[0], 200)
         open_base = self.start(password=None)                              # no password: no login at all
         self.assertEqual(self.req(open_base + "/login", {"password": "x"})[0], 405)
@@ -2277,6 +2278,206 @@ class TestWebCheck(unittest.TestCase):
         self.assertIn(base + "/.git/HEAD", out)
         self.assertEqual(run(["--webcheck", "not a url"]).returncode, 1)
         self.assertEqual(run(["--webcheck"]).returncode, 1)
+
+
+class TestMoreTools(unittest.TestCase):
+    """Password, e-mail headers, coordinates, crypto, IBAN, image search, User-Agent, evidence."""
+
+    def api(self, path):
+        st, _, body, _ = dork.web_route(path)
+        return st, json.loads(body)
+
+    def test_password_strength(self):
+        self.assertEqual(dork.password_strength("password")["score"], 0)
+        self.assertEqual(dork.password_strength("qwerty1990")["score"], 0)
+        self.assertEqual(dork.password_strength("Jelszo")["score"], 0)       # "jelszo" is common
+        strong = dork.password_strength("Korte-Alma-Bicikli-42!")
+        self.assertEqual(strong["score"], 4); self.assertEqual(strong["notes"], [])
+        self.assertEqual(dork.password_strength("")["label"], "üres")
+        self.assertTrue(any("Évszám" in n for n in dork.password_strength("Viktor#1987xyz")["notes"]))
+        self.assertTrue(any("Sorozat" in n for n in dork.password_strength("Zk!abcd9Qp")["notes"]))
+
+    def test_pwned_range_only_sends_prefix(self):
+        seen = {}
+
+        def fake(url, timeout=25.0, limit=0, cache=True, headers=None):
+            seen["url"], seen["headers"] = url, headers
+            return b"0018A45C4D1DEF81644B54AB7F969B88D65:3\r\n00D4F6E8FA6EECAD2A3AA415EEC418D38EC:0\r\nbad line\r\n", None
+        with mock.patch.object(dork, "_http_get", fake):
+            r = dork.pwned_range("abcde")
+        self.assertEqual(seen["url"], "https://api.pwnedpasswords.com/range/ABCDE")
+        self.assertEqual(seen["headers"], {"Add-Padding": "true"})
+        self.assertEqual(r["suffixes"], {"0018A45C4D1DEF81644B54AB7F969B88D65": 3})   # padding rows (count 0) dropped
+        self.assertIn("error", dork.pwned_range("abcd"))
+        self.assertIn("error", dork.pwned_range("ghijk"))
+        with mock.patch.object(dork, "_http_get", fake):
+            self.assertEqual(self.api("/api/pwned?prefix=ABCDE")[0], 200)
+        self.assertEqual(self.api("/api/pwned?prefix=ABCD")[0], 400)
+
+    def test_password_check_matches_suffix(self):
+        import hashlib
+        h = hashlib.sha1(b"hunter2").hexdigest().upper()
+        with mock.patch.object(dork, "pwned_range", lambda p: {"prefix": p, "suffixes": {h[5:]: 17}}):
+            self.assertEqual(dork.password_check("hunter2")["pwned"], 17)
+        with mock.patch.object(dork, "pwned_range", lambda p: {"error": "x"}):
+            r = dork.password_check("hunter2")
+            self.assertIsNone(r["pwned"]); self.assertEqual(r["pwned_error"], "x")
+
+    PHISH = ("Received: from mail.evil.example (mail.evil.example [185.12.33.7]) by mx.google.com; Mon, 2 Dec 2024 10:00:05 +0000\n"
+             "Received: from [192.168.1.10] (unknown [192.168.1.10]) by mail.evil.example; Mon, 2 Dec 2024 10:00:00 +0000\n"
+             "Authentication-Results: mx.google.com; spf=softfail smtp.mailfrom=evil.example; dkim=none; dmarc=fail header.from=x\n"
+             "From: \"OTP Bank <info@otpbank.hu>\" <noreply@evil.example>\nReply-To: help@other.example\n"
+             "Return-Path: <bounce@evil.example>\nTo: v@example.com\nSubject: Zarolva\nDate: Mon, 2 Dec 2024 10:00:00 +0000\n\nbody\n")
+
+    def test_email_headers_phishing(self):
+        r = dork.parse_email_headers(self.PHISH)
+        self.assertEqual(r["auth"], {"spf": "softfail", "dkim": "none", "dmarc": "fail"})
+        self.assertEqual(r["sender_ip"], "185.12.33.7")                     # first public hop, not the LAN one
+        self.assertEqual([h["ip"] for h in r["hops"]], ["192.168.1.10", "185.12.33.7"])
+        self.assertEqual(r["hops"][1]["delay"], 5.0)
+        w = " ".join(r["warnings"])
+        for part in ("DMARC", "SPF", "Reply-To", "info@otpbank.hu"):
+            self.assertIn(part, w)
+        st, d = self.api("/api/mailheaders?text=" + urllib.parse.quote(self.PHISH))
+        self.assertEqual(st, 200); self.assertEqual(d["sender_ip"], "185.12.33.7")
+
+    def test_email_headers_clean_and_odd(self):
+        clean = ("Received: from a.example.com ([8.8.4.4]) by mx.example.org; Mon, 2 Dec 2024 10:00:00 +0000\n"
+                 "Authentication-Results: mx; spf=pass; dkim=pass header.d=example.com; dmarc=pass\n"
+                 "DKIM-Signature: v=1; d=example.com; s=s1\nFrom: Anna <anna@example.com>\nDate: Mon, 2 Dec 2024 10:00:00 +0000\n\n")
+        r = dork.parse_email_headers(clean)
+        self.assertEqual(r["warnings"], []); self.assertEqual(r["dkim_domain"], "example.com")
+        back = ("Received: from b ([8.8.8.8]) by c; Mon, 2 Dec 2024 09:00:00 +0000\n"
+                "Received: from a ([1.1.1.1]) by b; Mon, 2 Dec 2024 10:00:00 +0000\nFrom: x@y.z\nDate: Mon, 2 Dec 2099 10:00:00 +0000\n\n")
+        w = " ".join(dork.parse_email_headers(back)["warnings"])
+        self.assertIn("korábbi", w); self.assertIn("jövőben", w)
+        self.assertIsNone(dork.parse_email_headers(""))
+        for junk in ("x" * 50000, "Received: from\n\n", "From: <>\nDate: nonsense\nReceived: ;;;\n\n", "\r\n\r\n:", "A: [999.1.1.1]\n"):
+            dork.parse_email_headers(junk)                                    # never raises
+        self.assertEqual(self.api("/api/mailheaders?text=")[0], 400)
+
+    def test_coordinates(self):
+        pts = dork.parse_coords("47°29'52.4\"N 19°02'24.7\"E")
+        self.assertAlmostEqual(pts[0][0], 47.4979, places=3); self.assertAlmostEqual(pts[0][1], 19.0402, places=3)
+        self.assertEqual(dork.parse_coords("https://www.google.com/maps/@47.4979,19.0402,15z"), [(47.4979, 19.0402)])
+        self.assertEqual(dork.parse_coords("https://www.openstreetmap.org/#map=17/47.4979/19.0402"), [(47.4979, 19.0402)])
+        self.assertEqual(dork.parse_coords("-33.8688, 151.2093"), [(-33.8688, 151.2093)])
+        self.assertEqual(dork.parse_coords("33.8688 S, 151.2093 E"), [(-33.8688, 151.2093)])
+        self.assertEqual(dork.parse_coords("12, 34"), [])                     # plain integers are not coordinates
+        self.assertEqual(dork.parse_coords("95.1, 10.2"), [])                 # latitude out of range
+        self.assertEqual(dork.plus_code(47.4979, 19.0402), "8FVXF2XR+53")
+        lat, lon = dork.plus_decode("8FVXF2XR+53")
+        self.assertAlmostEqual(lat, 47.4979, places=3); self.assertAlmostEqual(lon, 19.0402, places=3)
+        self.assertEqual(dork.parse_coords("8FVC9G8F+6X"), [dork.plus_decode("8FVC9G8F+6X")])
+        self.assertIsNone(dork.plus_decode("hello"))
+        d = dork.geo_distance((47.4979, 19.0402), (48.2082, 16.3738))     # Budapest → Vienna
+        self.assertAlmostEqual(d["km"], 214, delta=2); self.assertEqual(d["direction"], "ÉNy")
+        self.assertEqual(dork._dms(47.4979, "N", "S"), "47°29'52.4\"N")
+        self.assertEqual(dork._dms(-0.99999999, "N", "S"), "1°00'00.0\"S")
+        st, d = self.api("/api/geo?q=" + urllib.parse.quote("47.4979, 19.0402 ; 48.2082, 16.3738"))
+        self.assertEqual(st, 200); self.assertEqual(len(d["points"]), 2); self.assertEqual(len(d["points"][0]["links"]), 10)
+        self.assertIsNotNone(d["distance"])
+        self.assertEqual(self.api("/api/geo?q=semmi")[0], 400)
+
+    def test_crypto_addresses(self):
+        good = {"1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa": "Bitcoin", "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy": "Bitcoin",
+                "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq": "Bitcoin",
+                "bc1p5d7rjq7g6rdk2yhzks9smlaqtedr4dekq08ge8ztwac72sfr9rusxg3297": "Bitcoin",
+                "TJCnKsPa7y5okkXvQAidZBzqx3QyQ6sxMW": "Tron", "DH5yaieqoZN36fDVciNyRueRGvGLR3mr7L": "Dogecoin"}
+        for a, chain in good.items():
+            r = dork.crypto_address(a)
+            self.assertEqual((r["chain"], r["valid"]), (chain, True), a)
+        self.assertFalse(dork.crypto_address("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb")["valid"])     # one char changed
+        self.assertIsNone(dork.crypto_address("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdx"))      # bad bech32 checksum
+        self.assertIn("Taproot", dork.crypto_address("bc1p5d7rjq7g6rdk2yhzks9smlaqtedr4dekq08ge8ztwac72sfr9rusxg3297")["type"])
+        self.assertTrue(dork.crypto_address("0x742d35Cc6634C0532925a3b844Bc454e4438f44e")["chain"].startswith("Ethereum"))
+        for junk in ("", "hello", "0x123", "1" * 200, "bc1", "1 2 3"):
+            self.assertIsNone(dork.crypto_address(junk), junk)
+        st, d = self.api("/api/crypto?q=bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq")
+        self.assertEqual(st, 200); self.assertTrue(d["links"][0]["url"].startswith("https://mempool.space/"))
+        self.assertEqual(self.api("/api/crypto?q=hello")[0], 400)
+
+    def test_iban(self):
+        r = dork.iban_check("HU42 1177 3016 1111 1018 0000 0000")
+        self.assertTrue(r["valid"]); self.assertEqual(r["bank"], "OTP Bank"); self.assertEqual(r["account"], "11773016-11111018")
+        self.assertFalse(dork.iban_check("HU43 1177 3016 1111 1018 0000 0000")["valid"])
+        self.assertTrue(dork.iban_check("DE89 3704 0044 0532 0130 00")["valid"])
+        self.assertTrue(dork.iban_check("gb82-west-1234-5698-7654-32")["valid"])
+        short = dork.iban_check("DE89370400440532013")
+        self.assertFalse(short["valid"]); self.assertTrue(any("hossz" in n for n in short["notes"]))
+        self.assertTrue(dork._hu_giro_ok("117730161111101800000000"[:16]))
+        self.assertFalse(dork._hu_giro_ok("1177301711111018"))
+        self.assertIsNone(dork.iban_check("hello")); self.assertIsNone(dork.iban_check(""))
+        self.assertEqual(self.api("/api/iban?q=" + urllib.parse.quote("HU42 1177 3016 1111 1018 0000 0000"))[1]["bank"], "OTP Bank")
+
+    def test_image_and_archive_links(self):
+        ls = dork.reverse_image_links("hxxps://example[.]com/a.jpg")
+        self.assertEqual(len(ls), 5); self.assertIn("https%3A%2F%2Fexample.com%2Fa.jpg", ls[0][1])
+        self.assertIsNone(dork.reverse_image_links("javascript:alert(1)"))
+        al = dork.archive_links("https://example.com/x")
+        self.assertEqual(al[0][1], "https://web.archive.org/save/https://example.com/x")
+        self.assertIsNone(dork.archive_links("ftp://x")); self.assertIsNone(dork.archive_links("https://a b.com"))
+        self.assertEqual(self.api("/api/imgsearch?q=https://example.com/a.jpg")[0], 200)
+        self.assertEqual(self.api("/api/archivelinks?q=nope")[0], 400)
+
+    def test_user_agent(self):
+        r = dork.parse_user_agent("Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+        self.assertEqual((r["browser"], r["os"], r["device"], r["model"], r["bot"]), ("Chrome 120", "Android 13", "telefon", "SM-S918B", None))
+        r = dork.parse_user_agent("Mozilla/5.0 (iPhone; CPU iPhone OS 17_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Mobile/15E148 Safari/604.1")
+        self.assertEqual((r["browser"], r["os"], r["device"]), ("Safari 17", "iOS 17.1", "telefon"))
+        r = dork.parse_user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0")
+        self.assertEqual((r["browser"], r["os"], r["device"]), ("Microsoft Edge 120", "Windows 10/11", "asztali gép"))
+        self.assertIn("Headless", dork.parse_user_agent("Mozilla/5.0 HeadlessChrome/120.0.0.0")["bot"])
+        self.assertIn("sqlmap", dork.parse_user_agent("sqlmap/1.7#stable (https://sqlmap.org)")["bot"])
+        self.assertIn("curl", dork.parse_user_agent("curl/8.4.0")["bot"])
+        self.assertEqual(dork.parse_user_agent("Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Gecko/20100101 Firefox/121.0")["browser"], "Firefox 121")
+        self.assertIsNone(dork.parse_user_agent("   "))
+        self.assertEqual(self.api("/api/useragent?q=curl/8.0")[0], 200)
+
+    def test_evidence_manifest_and_verify(self):
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d)
+        f = os.path.join(d, "kep.bin")
+        with open(f, "wb") as h: h.write(b"hello evidence")
+        out, m = dork.write_evidence(f, "teszt")
+        self.assertEqual(out, f + ".evidence.json")
+        self.assertEqual(m["hashes"]["sha256"], "9af4c73b2a919f220f4b008e466b52808a1987122d95ff0f2dde00968e36e844")
+        self.assertEqual((m["file"]["size"], m["note"], m["exif"], m["gps"]), (14, "teszt", [], None))
+        self.assertTrue(dork.verify_evidence(out)["intact"])
+        with open(f, "ab") as h: h.write(b"!")
+        r = dork.verify_evidence(out)
+        self.assertFalse(r["intact"]); self.assertNotEqual(r["expected"], r["actual"])
+        self.assertIn("error", dork.verify_evidence(os.path.join(d, "nincs.json")))
+        bad = os.path.join(d, "rossz.evidence.json")
+        with open(bad, "w") as h: h.write("[1,2]")
+        self.assertIn("error", dork.verify_evidence(bad))
+        env = dict(os.environ, NO_COLOR="1")
+        p = subprocess.run([sys.executable, SCRIPT, "--verify", out], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(p.returncode, 2); self.assertIn("MEGVÁLTOZOTT", p.stdout)
+
+    def test_cli_new_flags(self):
+        env = dict(os.environ, NO_COLOR="1")
+        run = lambda *a: subprocess.run([sys.executable, SCRIPT, *a], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(run("--iban", "HU42 1177 3016 1111 1018 0000 0000").returncode, 0)
+        self.assertEqual(run("--iban", "HU43 1177 3016 1111 1018 0000 0000").returncode, 2)
+        self.assertEqual(run("--crypto", "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb").returncode, 2)
+        self.assertEqual(run("--geo", "nincs").returncode, 1)
+        self.assertIn("Távolság", run("--geo", "47.4979,19.0402 48.2082,16.3738").stdout)
+        self.assertEqual(run("--archive", "https://example.com").returncode, 0)
+        self.assertEqual(run("--imgsearch", "nope").returncode, 1)
+        self.assertIn("Firefox", run("--useragent", "Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Gecko/20100101 Firefox/121.0").stdout)
+        p = subprocess.run([sys.executable, SCRIPT, "--mailheaders", "-"], input=self.PHISH, capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(p.returncode, 2); self.assertIn("185.12.33.7", p.stdout)
+        p = subprocess.run([sys.executable, SCRIPT, "--password"], input="password\n", capture_output=True, text=True, env=env, timeout=60)
+        self.assertIn("nagyon gyenge", p.stdout); self.assertNotIn("password", p.stdout.split("JELSZÓ-ELLENŐRZŐ")[1])   # never echoed
+        for flag in ("--geo", "--crypto", "--iban", "--evidence", "--verify"):
+            self.assertEqual(run(flag).returncode, 1, flag)
+
+    def test_web_page_has_new_tabs(self):
+        page = dork.WEB_PAGE
+        for tab in ("pw", "mh", "geo", "crypto", "iban", "img", "ua", "evid"):
+            self.assertIn(f'data-tab="{tab}"', page); self.assertIn(f'id="tab-{tab}"', page)
+        self.assertNotIn("__COMMON_PW__", page)
+        self.assertIn('"jelszo"', page)
 
 
 if __name__ == "__main__":
