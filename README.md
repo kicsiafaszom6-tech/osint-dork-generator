@@ -51,11 +51,15 @@ python3 dork.py --help   # az összes kapcsoló
 | `--exif <kép>` | 41 | JPEG/TIFF metaadat: gyártó, típus, objektív, sorozatszám, dátum, expozíció, GPS + térképlinkek; a weben a kép nem töltődik fel |
 | `--time <érték>` | 42 | Unix (s/ms/µs), Windows FILETIME, WebKit/Chrome, ISO 8601, EXIF-dátum, e-mail dátum vagy `most` → UTC, Budapest, New York (nyári időszámítással), hét napja, relatív idő |
 | `--note <szöveg>` / `--notes` | 43 | nyomozási napló időbélyeggel, Markdown fájlba (`~/osint-naplo.md`, vagy `OSINT_VAULT_NOTES`); a weben a böngészőben tárolva, minden dorknál „Naplóba” gomb |
-| `--webcheck <url>` | 44 | **weboldal-ellenőrző**: ténylegesen lekéri az oldalt, és csak ellenőrzött hibát jelez, bizonyítékkal (a szerver válasza) és a hibás oldal linkjével: HTTPS és tanúsítvány, HTTP→HTTPS átirányítás, biztonsági fejlécek, sütik, CORS, verziószivárgás, könyvtárlistázás, vegyes tartalom, nyilvános `.git`/`.env`/adatbázis-mentés/`phpinfo` (tartalom-aláírással és kontrollkéréssel, hogy ne legyen téves találat). A válaszból felismert **technológiákat** is listázza (szerver, nyelv, CMS, keretrendszer, CDN, analitika), mindegyiket a forrás-fejléccel/kódrészlettel. Kilépési kód: 2, ha súlyos hibát talált. Csak saját vagy engedéllyel vizsgált oldalra! |
+| `--webcheck <url>` | 44 | **weboldal-ellenőrző**: ténylegesen lekéri az oldalt, és csak ellenőrzött hibát jelez, bizonyítékkal (a szerver válasza) és a hibás oldal linkjével: HTTPS és tanúsítvány, HTTP→HTTPS átirányítás, biztonsági fejlécek, sütik, CORS, verziószivárgás, könyvtárlistázás, vegyes tartalom, nyilvános `.git`/`.env`/adatbázis-mentés/`phpinfo` (tartalom-aláírással és kontrollkéréssel, hogy ne legyen téves találat). Kb. 50 ismert érzékeny útvonalat néz (forráskód-tároló, `.env`-változatok, privát kulcsok, felhőkulcsok, mentések és archívumok, naplók, phpinfo, admin-felületek, könyvtárlistázás, Spring actuator …), és ellenőrzi az elavult szoftvereket (PHP, jQuery, Bootstrap, AngularJS – csak a válaszban szereplő verzióból), a jelszómezőt HTTP-n, a külső scriptek SRI-védelmét, a gyenge CSP-t, valamint a domain e-mail-védelmét (SPF, DMARC). A válaszból felismert **technológiákat** is listázza (szerver, nyelv, CMS, keretrendszer, CDN, analitika), mindegyiket a forrás-fejléccel/kódrészlettel. Kilépési kód: 2, ha súlyos hibát talált. Csak saját vagy engedéllyel vizsgált oldalra! |
 | `--subdomains <domain>` | 45 | **aldomain-kereső** a nyilvános tanúsítvány-naplókból (crt.sh): minden név valódi tanúsítványban szerepelt; első/utolsó tanúsítvány dátuma, aktív/lejárt, ★ az érzékeny nevekre (admin, dev, vpn, staging, git …) |
 | `--wayback <domain>` | 46 | **archívum** (Wayback Machine): első és utolsó mentés, évenként egy mentés, és az archivált dokumentumok, adatbázis-mentések, konfigurációs fájlok, amiket az oldalról már levettek |
 | `--robots <url>` | 47 | **robots.txt + sitemap**: a keresők elől elrejtett útvonalak, a sitemap(ek) összes URL-je (sitemap-index és `.gz` is), ★ az érdekes útvonalakra |
 | `--update` / `--check-update` | 48 | **frissítés** a GitHubról: csak a `main` ág tesztelt, hibátlanul lefordítható változatát telepíti, a régit `dork.py.bak`-ként megtartja, régebbi verzióra soha nem ír vissza |
+| `--dns <domain>` | 49 | **DNS-rekordok** (A, AAAA, CNAME, MX, NS, TXT, CAA, SOA) és DNSSEC-állapot, titkosított DNS-lekérdezéssel (DNS-over-HTTPS) |
+| `--mailsec <domain>` | 50 | **e-mail-biztonság**: hamisítható-e a feladó? SPF (`+all`, `?all`, több rekord, hiányzó `all`), DMARC (hiányzik, `p=none`, hibás), 17 szokásos DKIM-szelektor; bizonyítékkal és javítással. Kilépési kód: 2, ha súlyos hibát talált |
+| `--whois <domain\|IP>` | 51 | **WHOIS / RDAP**: regisztráció dátuma és kora (a nagyon új domain adathalász-jel), lejárat, regisztrátor, visszaélés-bejelentési cím, névszerverek; IP-címnél a hálózat tulajdonosa és tartománya |
+| `--totp-setup` | – | kétlépcsős belépés kulcsa a webes felülethez (lásd lent) |
 
 Példák:
 
@@ -134,6 +138,8 @@ Védelem a szerveren:
 | HTTPS (Caddy, automatikus Let's Encrypt) + HSTS | lehallgatás, jelszólopás a hálózaton |
 | jelszó (HTTP Basic), időzítés-biztos összehasonlítás | idegen hozzáférés |
 | 10 hibás jelszó / 15 perc / IP → kizárás | jelszó-próbálgatás (brute force) |
+| Kétlépcsős belépés (TOTP, `OSINT_VAULT_TOTP_SECRET`), egyszer használható kódok | ellopott vagy kitalált jelszó |
+| Belépőoldal: HttpOnly + SameSite + (HTTPS-en) Secure munkamenet-süti, Origin-ellenőrzés, kilépés | sütilopás, belépés idegen oldalról (CSRF) |
 | 600 kérés / perc / IP, 20 mp-es kapcsolat-időkorlát | túlterhelés, lassú kapcsolatos támadás |
 | CSP egyszer használatos kulccsal (nonce), csak `textContent` a felületen | beinjektált szkript (XSS) |
 | csak publikus címek a weboldal-ellenőrzőben, minden átirányításnál újra ellenőrizve | belső hálózat letapogatása (SSRF) |
@@ -161,7 +167,8 @@ OSINT_VAULT_PASSWORD='valami-eros-jelszo' python3 dork.py --serve --host 0.0.0.0
 |---|---|---|
 | `--host` / `HOST` | `127.0.0.1` | melyik címen figyeljen (`0.0.0.0` = minden hálózat) |
 | `--port` / `PORT` | `8080` | port |
-| `OSINT_VAULT_PASSWORD` | — | jelszó (HTTP Basic); ha üres, nincs védelem |
+| `OSINT_VAULT_PASSWORD` | — | jelszó: a böngészőben belépőoldal (12 órás munkamenet-süti, Kilépés gomb), szkriptből HTTP Basic; ha üres, nincs védelem |
+| `OSINT_VAULT_TOTP_SECRET` | — | kétlépcsős belépés (jelszó + 6 jegyű kód a telefonról); kulcs: `python3 dork.py --totp-setup`. Bekapcsolva a Basic auth nem működik, egy kód csak egyszer használható |
 | `OSINT_VAULT_TRUST_PROXY` | — | `1`: a kliens IP-címét és a HTTPS-t a saját proxytól (X-Forwarded-*) veszi; csak proxy mögött |
 | `OSINT_VAULT_WEBCHECK_PRIVATE` | — | `1`: a weboldal-ellenőrző belső címeket is vizsgálhat (alapból tiltva) |
 

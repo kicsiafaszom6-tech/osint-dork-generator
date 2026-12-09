@@ -768,7 +768,11 @@ def action_help():
         ("--subdomains <domain>", "aldomainek tanúsítvány-naplókból (crt.sh)"),
         ("--wayback <domain>", "Wayback Machine: első/utolsó mentés, évek, elfelejtett fájlok"),
         ("--robots <url>", "robots.txt szabályok + sitemap URL-ek, érdekes útvonalak"),
+        ("--dns <domain>", "DNS-rekordok (A, AAAA, MX, NS, TXT, CAA, SOA) + DNSSEC"),
+        ("--mailsec <domain>", "e-mail-biztonság: SPF, DMARC, DKIM – hamisítható-e a feladó"),
+        ("--whois <domain|IP>", "regisztrációs adatok (RDAP): kor, lejárat, regisztrátor, IP-tulajdonos"),
         ("--update", "frissítés a legújabb tesztelt verzióra (--check-update: csak ellenőrzés)"),
+        ("--totp-setup", "kétlépcsős belépés kulcsának létrehozása a webes felülethez"),
         ("--serve", "webes felület (--host, --port; jelszó: OSINT_VAULT_PASSWORD)"),
         ("--version", "verzió"),
         ("-h, --help", "ez a súgó"),
@@ -2541,6 +2545,13 @@ def action_notes(text: Optional[str] = None):
 _NOT_HTML = lambda b: not re.match(rb"\s*(<!doctype|<html|<head|<body|<meta|<title|<div|<p\b)", b[:200], re.I)
 _SQL_DUMP = lambda b, c: _NOT_HTML(b) and bool(
     re.search(rb"(-- MySQL dump|-- PostgreSQL database dump|CREATE TABLE|INSERT INTO)", b[:20000]))
+_ENV_FILE = lambda b, c: b"<" not in b[:2000] and len(re.findall(rb"(?m)^[A-Z][A-Z0-9_]{1,60}=", b[:20000])) >= 2
+_PRIVATE_KEY = lambda b, c: re.match(rb"\s*-----BEGIN (RSA |OPENSSH |EC |DSA )?PRIVATE KEY-----", b[:100]) is not None
+_PHP_SECRETS = lambda b, c: b[:100].lstrip().startswith(b"<?php") and re.search(
+    rb"(?i)(password|passwd|db_pass|\$pass)", b[:30000]) is not None
+_PHP_LOG = lambda b, c: _NOT_HTML(b) and re.search(rb"PHP (Warning|Fatal error|Notice|Parse error|Deprecated):", b[:20000]) is not None
+_PHPINFO = lambda b, c: b"<title>phpinfo()</title>" in b[:5000] and b"PHP Version" in b
+_DIR_LISTING = lambda b, c: re.search(rb"<title>\s*Index of /", b[:2000], re.I) is not None
 # (path, level, title, verifier(body, content_type) -> bool, fix). A finding needs HTTP 200, content matching the
 # file's own format, AND a control request (the same name under a random folder) that does NOT match — so
 # catch-all pages, "soft 404" responses and pages that echo the path never count.
@@ -2565,28 +2576,120 @@ WEBCHECK_PROBES = [
      lambda b, c: b"<title>Apache Status</title>" in b[:2000] and b"Apache Server Status for" in b, "Korlátozd helyi elérésre (Require local)."),
     ("/.DS_Store", "alacsony", "A .DS_Store fájl nyilvános (a mappa fájlneveit elárulja)",
      lambda b, c: b[:8] == b"\x00\x00\x00\x01Bud1", "Töröld, és tiltsd le a rejtett fájlok kiszolgálását."),
+    # ── source control, secrets, keys ──
+    ("/.git/config", "magas", "A .git/config nyilvános (a tároló címe, néha hozzáférési tokennel)",
+     lambda b, c: _NOT_HTML(b) and re.match(rb"\s*\[core\]", b[:200]) is not None, "Tiltsd le a /.git elérését."),
+    ("/.svn/wc.db", "magas", "A .svn mappa nyilvános: a forráskód letölthető",
+     lambda b, c: b[:16] == b"SQLite format 3\x00", "Tiltsd le a /.svn elérését."),
+    ("/.env.local", "magas", "A .env.local fájl nyilvános (jelszavak, API-kulcsok)", _ENV_FILE, "Vedd ki a webgyökérből, cseréld le a titkokat."),
+    ("/.env.production", "magas", "A .env.production fájl nyilvános (éles jelszavak)", _ENV_FILE, "Vedd ki a webgyökérből, cseréld le a titkokat."),
+    ("/.env.backup", "magas", "A .env.backup fájl nyilvános (jelszavak)", _ENV_FILE, "Töröld, és cseréld le a titkokat."),
+    ("/.aws/credentials", "magas", "AWS-hozzáférési kulcs nyilvános",
+     lambda b, c: _NOT_HTML(b) and re.search(rb"(?im)^\s*aws_access_key_id\s*=", b[:5000]) is not None,
+     "Azonnal tiltsd le a kulcsot az AWS-konzolban, és vedd ki a webgyökérből."),
+    ("/.ssh/id_rsa", "magas", "Privát SSH-kulcs nyilvános", _PRIVATE_KEY, "Azonnal cseréld le a kulcsot mindenhol, és töröld a webgyökérből."),
+    ("/id_rsa", "magas", "Privát SSH-kulcs nyilvános", _PRIVATE_KEY, "Azonnal cseréld le a kulcsot mindenhol, és töröld."),
+    ("/.npmrc", "magas", "Az .npmrc nyilvános (npm hozzáférési token)",
+     lambda b, c: _NOT_HTML(b) and b"_authToken=" in b[:5000], "Vond vissza a tokent az npm-en, és töröld a fájlt."),
+    ("/.vscode/sftp.json", "magas", "A szerkesztő SFTP-beállítása nyilvános (szerver, felhasználó, jelszó)",
+     lambda b, c: b.lstrip()[:1] == b"{" and b'"host"' in b[:5000] and (b'"password"' in b[:5000] or b'"privateKeyPath"' in b[:5000]),
+     "Töröld a webgyökérből, és cseréld le a jelszót."),
+    # ── config backups ──
+    ("/config.php.bak", "magas", "Konfiguráció-mentés nyilvános (config.php.bak)", _PHP_SECRETS, "Töröld, és cseréld le a benne lévő jelszavakat."),
+    ("/configuration.php.bak", "magas", "Joomla-konfiguráció mentése nyilvános", _PHP_SECRETS, "Töröld, és cseréld le a jelszavakat."),
+    ("/settings.php.bak", "magas", "Drupal-beállítások mentése nyilvános", _PHP_SECRETS, "Töröld, és cseréld le a jelszavakat."),
+    ("/wp-config.php.old", "magas", "WordPress-konfiguráció mentése nyilvános (wp-config.php.old)", _PHP_SECRETS,
+     "Töröld, és cseréld le az adatbázis-jelszót."),
+    ("/web.config", "közepes", "Az IIS web.config nyilvános (beállítások, kapcsolati adatok)",
+     lambda b, c: re.match(rb"\s*(<\?xml[^>]{0,100}>\s*)?<configuration", b[:300]) is not None and b"<system." in b[:20000],
+     "Tiltsd le a web.config kiszolgálását."),
+    ("/docker-compose.yml", "közepes", "A docker-compose.yml nyilvános (infrastruktúra, néha jelszavak)",
+     lambda b, c: _NOT_HTML(b) and re.search(rb"(?m)^services:\s*$", b[:20000]) is not None, "Vedd ki a webgyökérből."),
+    # ── archives ──
+    ("/backup.zip", "magas", "Teljes mentés letölthető (backup.zip)", lambda b, c: b[:4] == b"PK\x03\x04", "Töröld a webgyökérből."),
+    ("/site.zip", "magas", "Teljes mentés letölthető (site.zip)", lambda b, c: b[:4] == b"PK\x03\x04", "Töröld a webgyökérből."),
+    ("/backup.tar.gz", "magas", "Teljes mentés letölthető (backup.tar.gz)", lambda b, c: b[:3] == b"\x1f\x8b\x08", "Töröld a webgyökérből."),
+    ("/database.sql", "magas", "Adatbázis-mentés nyilvános (database.sql)", _SQL_DUMP, "Töröld a webgyökérből."),
+    # ── logs, debug, admin ──
+    ("/storage/logs/laravel.log", "magas", "A Laravel naplója nyilvános (hibák, gyakran titkok)",
+     lambda b, c: re.match(rb"\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] \w+\.(ERROR|INFO|DEBUG|WARNING)", b[:200]) is not None,
+     "Tiltsd le a /storage elérését (a webgyökér a /public legyen)."),
+    ("/error_log", "közepes", "PHP-hibanapló nyilvános (fájlútvonalak, belső hibák)", _PHP_LOG, "Töröld, és ne a webgyökérbe naplózz."),
+    ("/php_errors.log", "közepes", "PHP-hibanapló nyilvános", _PHP_LOG, "Töröld, és ne a webgyökérbe naplózz."),
+    ("/info.php", "közepes", "phpinfo() oldal nyilvános (info.php)", _PHPINFO, "Töröld a fájlt."),
+    ("/test.php", "közepes", "phpinfo() oldal nyilvános (test.php)", _PHPINFO, "Töröld a fájlt."),
+    ("/server-info", "közepes", "Az Apache server-info oldal nyilvános (teljes konfiguráció)",
+     lambda b, c: b"Apache Server Information" in b[:5000], "Korlátozd helyi elérésre (Require local)."),
+    ("/actuator/env", "magas", "A Spring Boot /actuator/env nyilvános (környezeti változók, titkok)",
+     lambda b, c: b.lstrip()[:1] == b"{" and b'"propertySources"' in b[:50000], "Kapcsold ki vagy védd jelszóval az actuator végpontokat."),
+    ("/elmah.axd", "közepes", "Az ELMAH hibanapló nyilvános (kérések, sütik)",
+     lambda b, c: b"Error Log for" in b[:5000] and b"ELMAH" in b[:20000], "Korlátozd helyi elérésre (allowRemoteAccess=0)."),
+    ("/_profiler/", "közepes", "A Symfony profiler nyilvános (kérések, beállítások)",
+     lambda b, c: b"Symfony Profiler" in b[:5000], "Éles környezetben kapcsold ki (APP_ENV=prod)."),
+    ("/phpmyadmin/", "közepes", "A phpMyAdmin belépőoldala az internetről elérhető",
+     lambda b, c: re.search(rb"<title>[^<]{0,40}phpMyAdmin", b[:5000], re.I) is not None,
+     "Tedd IP-szűrés vagy VPN mögé, vagy töröld."),
+    ("/adminer.php", "közepes", "Az Adminer adatbázis-kezelő az internetről elérhető",
+     lambda b, c: b"Adminer" in b[:5000] and b"<form" in b[:20000] and b"auth[" in b[:20000],
+     "Töröld, vagy tedd IP-szűrés mögé."),
+    # ── information leaks ──
+    ("/wp-json/wp/v2/users", "alacsony", "A WordPress kiadja a felhasználóneveket (REST API)",
+     lambda b, c: b.lstrip()[:1] == b"[" and b'"slug":' in b[:20000], "Korlátozd a /wp-json/wp/v2/users végpontot (biztonsági bővítmény)."),
+    ("/xmlrpc.php", "alacsony", "A WordPress xmlrpc.php elérhető (jelszó-próbálgatásra használják)",
+     lambda b, c: b"XML-RPC server accepts POST requests only" in b[:500], "Tiltsd le, ha nem használod."),
+    ("/uploads/", "közepes", "Könyvtárlistázás: /uploads/", _DIR_LISTING, "Kapcsold ki a könyvtárlistázást (autoindex off / Options -Indexes)."),
+    ("/backup/", "közepes", "Könyvtárlistázás: /backup/", _DIR_LISTING, "Kapcsold ki a könyvtárlistázást, és ne tárolj mentést a webgyökérben."),
+    ("/files/", "közepes", "Könyvtárlistázás: /files/", _DIR_LISTING, "Kapcsold ki a könyvtárlistázást."),
+    ("/crossdomain.xml", "alacsony", "A crossdomain.xml bármely oldalnak engedélyt ad (Flash/PDF-kliensek)",
+     lambda b, c: b"<cross-domain-policy" in b[:2000] and re.search(rb'allow-access-from\s+domain="\*"', b[:5000]) is not None,
+     "Szűkítsd a saját domainjeidre, vagy töröld."),
 ]
 _WC_ORIGIN = "https://osint-vault-check.invalid"
 _WC_LEVELS = {"magas": 30, "közepes": 12, "alacsony": 4}
 
 
-def _mixed_content(html_text: str) -> Optional[Tuple[str, str]]:
-    """First <script|iframe|img|link|audio|video|source> loading an http:// resource. Uses the stdlib HTML
-    parser (linear time) — a regex here can be made to backtrack for minutes by a hostile page."""
+_LOADED_LINK_RELS = {"stylesheet", "icon", "shortcut", "apple-touch-icon", "preload", "modulepreload", "manifest", "prefetch"}
+
+
+def _page_scan(html_text: str, page_host: str = "") -> dict:
+    """One pass over the page with the stdlib HTML parser (linear time; a regex could be made to backtrack for
+    minutes by a hostile page). Only resources the browser really loads count: <link rel=canonical> does not.
+    -> {"mixed": (tag, url) | None, "no_sri": [external script URLs without integrity],
+        "password": bool, "http_form": action | None}"""
     from html.parser import HTMLParser
-    found = []
+    out = {"mixed": None, "no_sri": [], "password": False, "http_form": None}
 
     class P(HTMLParser):
         def handle_starttag(self, tag, attrs):
-            if found or tag not in ("script", "iframe", "img", "link", "audio", "video", "source"): return
-            for k, v in attrs:
-                if k in ("src", "href") and v and v.strip().lower().startswith("http://"):
-                    found.append((tag, v.strip())); return
+            a = {k: (v or "").strip() for k, v in attrs}
+            if tag == "link":
+                rels = set(a.get("rel", "").lower().split())
+                url = a.get("href", "") if rels & _LOADED_LINK_RELS else ""
+            elif tag in ("script", "iframe", "img", "audio", "video", "source", "embed"):
+                url = a.get("src", "")
+            else:
+                url = ""
+            if url.lower().startswith("http://") and not out["mixed"]:
+                out["mixed"] = (tag, url)
+            if tag == "script" and url.lower().startswith(("http://", "https://", "//")) and "integrity" not in a:
+                host = urllib.parse.urlsplit(url if not url.startswith("//") else "https:" + url).hostname or ""
+                if host and page_host and host != page_host and not host.endswith("." + page_host) \
+                        and len(out["no_sri"]) < 5 and url not in out["no_sri"]:
+                    out["no_sri"].append(url[:200])
+            if tag == "input" and a.get("type", "").lower() == "password":
+                out["password"] = True
+            if tag == "form" and a.get("action", "").lower().startswith("http://") and not out["http_form"]:
+                out["http_form"] = a["action"][:200]
     try:
         P(convert_charrefs=True).feed(html_text)
     except Exception:
-        return None
-    return found[0] if found else None
+        pass
+    return out
+
+
+def _mixed_content(html_text: str) -> Optional[Tuple[str, str]]:
+    """First resource the page really loads over http:// (see _page_scan)."""
+    return _page_scan(html_text)["mixed"]
 
 
 def _wc_check_host(host: str) -> Tuple[List[str], Optional[str]]:
@@ -2870,11 +2973,40 @@ def web_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> di
     if re.search(r"<title>\s*Index of /", text, re.I):
         add("közepes", "Könyvtárlistázás be van kapcsolva", "<title>Index of /…</title>",
             "Kapcsold ki (nginx: autoindex off; Apache: Options -Indexes).", final)
-    if is_https and html:
-        m = _mixed_content(text)
-        if m:
-            add("alacsony", "Vegyes tartalom: HTTPS-oldal titkosítatlan HTTP-erőforrást tölt be",
-                f"<{m[0]} … {m[1][:150]}>", "Az összes erőforrást https://-sel töltsd be.", final)
+    scan = _page_scan(text, (fp.hostname or "").lower()) if html else {"mixed": None, "no_sri": [], "password": False, "http_form": None}
+    if is_https and scan["mixed"]:
+        m = scan["mixed"]
+        add("alacsony", "Vegyes tartalom: HTTPS-oldal titkosítatlan HTTP-erőforrást tölt be",
+            f"<{m[0]} … {m[1][:150]}>", "Az összes erőforrást https://-sel töltsd be.", final)
+    if not is_https and scan["password"]:
+        add("magas", "Jelszómező titkosítatlan (HTTP) oldalon: a jelszó lehallgatható", '<input type="password"> — ' + final,
+            "Csak HTTPS-en kérj jelszót.", final)
+    if is_https and scan["http_form"]:
+        add("közepes", "Űrlap titkosítatlan HTTP-címre küld adatot", f'<form action="{scan["http_form"]}">',
+            "Az action https:// legyen.", final)
+    if scan["no_sri"]:
+        add("alacsony", f"Külső script integritás-ellenőrzés (SRI) nélkül ({len(scan['no_sri'])})",
+            " | ".join(scan["no_sri"][:3]),
+            "Adj integrity=\"sha384-…\" és crossorigin attribútumot a külső scriptekhez (ha a CDN feltörik, ez véd).", final)
+    if csp and html:
+        src = re.search(r"(?i)(?:^|;)\s*script-src\s+([^;]*)", csp) or re.search(r"(?i)(?:^|;)\s*default-src\s+([^;]*)", csp)
+        val = src.group(1).lower() if src else ""
+        if "'unsafe-inline'" in val and "'nonce-" not in val and "'sha" not in val and "'strict-dynamic'" not in val:
+            add("alacsony", "A CSP engedi az inline scripteket ('unsafe-inline'): XSS ellen alig véd",
+                f"Content-Security-Policy: {csp[:200]}", "Használj nonce-t vagy hash-t az 'unsafe-inline' helyett.", final)
+    for level, title, ev, fix in outdated_software(headers, body):
+        add(level, title, ev, fix, final)
+
+    # ── e-mail spoofing protection (DNS, in the background while the files are probed) ──
+    import ipaddress as _ip
+    mail_host = (fp.hostname or "").lower()
+    if mail_host.startswith("www."): mail_host = mail_host[4:]
+    try:
+        _ip.ip_address(mail_host); mail_host = ""
+    except ValueError:
+        pass
+    mail_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    mail_job = mail_pool.submit(mail_security, mail_host) if "." in mail_host and not allow_private else None
 
     # ── exposed files (in parallel) ──
     import secrets
@@ -2889,20 +3021,28 @@ def web_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> di
         if ce: return item, st, b, "kontrollkérés sikertelen: " + ce, False
         fake = cst == 200 and (cb == b or verify(cb, (ch.get("Content-Type") or "").lower() if ch else ""))
         return item, st, b, None, not fake
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
         results = list(ex.map(probe, WEBCHECK_PROBES))
-    errors = 0
+    errors = hits = 0
     for (path, level, title, verify, fix), st, b, e3, confirmed in results:
         if e3: errors += 1; continue
         if confirmed:
+            hits += 1
             snippet = re.sub(r"[^\x20-\x7e]", "·", b[:120].decode("latin-1")).strip()
             add(level, title, f"GET {path} → 200, tartalom: {snippet} (kontroll: {control_dir}{path} → nem ilyen)",
                 fix, origin + path)
     if errors:
         unknown.append(f"Nyilvános fájlok: {errors}/{len(WEBCHECK_PROBES)} kérés nem kapott választ")
-    if not any(f["url"].startswith(origin + "/.") or f["url"].endswith((".sql", ".bak", ".php", "-status"))
-               for f in findings):
+    if not hits:
         passed.append(f"Nincs nyilvános érzékeny fájl ({len(WEBCHECK_PROBES) - errors} útvonal ellenőrizve)")
+    if mail_job is not None:
+        ms = mail_job.result()
+        if "error" in ms:
+            unknown.append("E-mail-védelem (SPF/DMARC): " + ms["error"])
+        else:
+            for f in ms["findings"]: add(f["level"], f["title"], f["evidence"], f["fix"], f["url"])
+            passed.extend(ms["passed"]); unknown.extend("E-mail-védelem: " + x for x in ms["unknown"])
+    mail_pool.shutdown(wait=False)
     st, h, b, e4 = _wc_fetch(origin + "/.well-known/security.txt", allow_private, timeout, verify=not cert_bad, limit=20000)
     if not e4 and st == 200 and re.search(rb"(?im)^Contact:", b):
         passed.append("Van security.txt (hibabejelentési kapcsolat)")
@@ -3055,6 +3195,266 @@ def _http_get(url: str, timeout: float = 25.0, limit: int = 8000000, cache: bool
         if len(_EXT_CACHE) > 200: _EXT_CACHE.clear()
         _EXT_CACHE[url] = (time.time(), body)
     return body, None
+
+
+# ── outdated software: only versions the response itself states, compared with published end-of-life dates ──
+PHP_EOL = {"5": "2018-12-31", "7.0": "2019-01-10", "7.1": "2019-12-01", "7.2": "2020-11-30", "7.3": "2021-12-06",
+           "7.4": "2022-11-28", "8.0": "2023-11-26", "8.1": "2025-12-31", "8.2": "2026-12-31", "8.3": "2027-12-31",
+           "8.4": "2028-12-31"}
+
+
+def _vt(v: str) -> Tuple[int, ...]:
+    return tuple(int(x) for x in v.split(".") if x.isdigit())
+
+
+def outdated_software(headers, body: bytes, today: Optional[str] = None) -> List[Tuple[str, str, str, str]]:
+    """[(level, title, evidence, fix)] for software whose version is stated in the response and is past its
+    end of life or has a published vulnerability fixed in a later version."""
+    import datetime
+    today = today or datetime.date.today().isoformat()
+    out = []
+    powered = (headers.get("X-Powered-By") or "") if headers is not None else ""
+    m = re.search(r"(?i)php/(\d{1,2})\.(\d{1,2})", powered[:200])
+    if m:
+        key = m.group(1) if m.group(1) == "5" else f"{m.group(1)}.{m.group(2)}"
+        eol = PHP_EOL.get(key) or ("2018-12-31" if int(m.group(1)) < 5 else None)
+        if eol and eol < today:
+            out.append(("közepes", f"Elavult PHP {m.group(1)}.{m.group(2)}: már nem kap biztonsági javítást (vége: {eol})",
+                        f"X-Powered-By: {powered[:100]}", "Frissíts támogatott PHP-verzióra (php.net/supported-versions)."))
+    low = (body or b"")[:300000].lower()
+    for rx, name, vulnerable, why, fix in (
+        (rb"jquery[.-]?(\d{1,2}\.\d{1,2}\.\d{1,2})(?:\.slim)?(?:\.min)?\.js", "jQuery", lambda v: v < (3, 5, 0),
+         "ismert XSS-hibák (CVE-2020-11022, CVE-2020-11023)", "Frissíts jQuery 3.5.0 vagy újabbra."),
+        (rb"jquery@(\d{1,2}\.\d{1,2}\.\d{1,2})", "jQuery", lambda v: v < (3, 5, 0),
+         "ismert XSS-hibák (CVE-2020-11022, CVE-2020-11023)", "Frissíts jQuery 3.5.0 vagy újabbra."),
+        (rb"bootstrap[@/-](\d\.\d{1,2}\.\d{1,2})", "Bootstrap", lambda v: v < (3, 4, 1) or (4, 0, 0) <= v < (4, 3, 1),
+         "ismert XSS-hiba (CVE-2019-8331)", "Frissíts Bootstrap 3.4.1 / 4.3.1 vagy újabbra."),
+        (rb"angular(?:js)?[@/.-](1\.\d{1,2}\.\d{1,2})", "AngularJS", lambda v: v[0] == 1,
+         "az AngularJS 1.x támogatása 2021 végén megszűnt, ismert hibái javítatlanok", "Válts támogatott keretrendszerre."),
+    ):
+        mm = re.search(rx, low)
+        if not mm: continue
+        ver = mm.group(1).decode()
+        if vulnerable(_vt(ver)):
+            out.append(("közepes", f"Elavult {name} {ver}: {why}", f"Forrásban: {mm.group(0).decode()}", fix))
+    return out
+
+
+# ── DNS over HTTPS (fixed public resolvers; nothing to install, works on every OS) ──
+_DOH = ("https://dns.google/resolve?name={n}&type={t}",
+        "https://cloudflare-dns.com/dns-query?name={n}&type={t}&ct=application/dns-json")
+DNS_TYPES = {"A": 1, "NS": 2, "CNAME": 5, "SOA": 6, "MX": 15, "TXT": 16, "AAAA": 28, "CAA": 257}
+
+
+def _txt(data: str) -> str:
+    """'"v=spf1 " "-all"' (quoted, split) -> 'v=spf1 -all'."""
+    parts = re.findall(r'"((?:[^"\\]|\\.)*)"', data)
+    return "".join(p.replace('\\"', '"') for p in parts) if parts else data
+
+
+def dns_query(name: str, rtype: str) -> dict:
+    """-> {"answers": [...], "ad": DNSSEC-validated, "nx": no such name} or {"error"}."""
+    q = urllib.parse.quote(name.rstrip("."), safe=".-_")
+    last = None
+    for tpl in _DOH:
+        body, e = _http_get(tpl.format(n=q, t=rtype), timeout=10, limit=300000)
+        if e: last = e; continue
+        try:
+            d = json.loads(body.decode("utf-8", "replace"))
+        except ValueError:
+            last = "hibás DNS-válasz"; continue
+        if not isinstance(d, dict) or d.get("Status") not in (0, 3):
+            last = f"DNS-hiba (kód: {d.get('Status') if isinstance(d, dict) else '?'})"; continue
+        code = DNS_TYPES[rtype]
+        ans = [str(a.get("data", "")) for a in d.get("Answer") or [] if isinstance(a, dict) and a.get("type") == code]
+        if rtype == "TXT": ans = [_txt(x) for x in ans]
+        return {"answers": ans, "ad": bool(d.get("AD")), "nx": d.get("Status") == 3}
+    return {"error": last or "A DNS nem elérhető."}
+
+
+def _pool(jobs: dict) -> dict:
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(jobs) or 1)) as ex:
+        futs = {k: ex.submit(f, *a) for k, (f, *a) in jobs.items()}
+        return {k: f.result() for k, f in futs.items()}
+
+
+def dns_records(domain: str) -> dict:
+    r = _pool({t: (dns_query, domain, t) for t in ("A", "AAAA", "CNAME", "MX", "NS", "TXT", "CAA", "SOA")})
+    errors = [f"{t}: {v['error']}" for t, v in r.items() if "error" in v]
+    if len(errors) == len(r): return {"error": errors[0].split(": ", 1)[1]}
+    return {"domain": domain, "records": {t: v.get("answers", []) for t, v in r.items()},
+            "dnssec": any(v.get("ad") for v in r.values()), "exists": not all(v.get("nx") for v in r.values() if "nx" in v),
+            "errors": errors}
+
+
+DKIM_SELECTORS = ("default", "google", "selector1", "selector2", "k1", "k2", "mail", "dkim", "s1", "s2", "smtp", "mx",
+                  "everlytickey1", "mandrill", "zoho", "protonmail", "fm1")
+
+
+def mail_security(domain: str, dkim: bool = False) -> dict:
+    """SPF and DMARC as published in DNS: can someone send e-mail in this domain's name?"""
+    pre, base, suffix = _split_domain(domain)
+    org = f"{base}.{suffix}"
+    jobs = {"mx": (dns_query, domain, "MX"), "txt": (dns_query, domain, "TXT"), "dmarc": (dns_query, "_dmarc." + domain, "TXT")}
+    if org != domain: jobs["dmarc_org"] = (dns_query, "_dmarc." + org, "TXT")
+    if dkim:
+        for sel in DKIM_SELECTORS: jobs["dkim:" + sel] = (dns_query, f"{sel}._domainkey.{domain}", "TXT")
+    r = _pool(jobs)
+    if all("error" in r[k] for k in ("mx", "txt", "dmarc")): return {"error": r["mx"]["error"]}
+    findings, passed, unknown = [], [], []
+    add = lambda level, title, ev, fix: findings.append({"level": level, "title": title, "evidence": ev, "fix": fix,
+                                                          "url": f"https://dns.google/query?name={domain}"})
+    mx = sorted({a.split()[-1].rstrip(".").lower() for a in r["mx"].get("answers", []) if a.split()})
+    null_mx = mx in ([""], ["."]) or mx == []
+    accepts = bool(mx) and not (len(mx) == 1 and mx[0] in ("", "."))
+    if "error" in r["mx"]: unknown.append("MX: " + r["mx"]["error"])
+    spf = [t for t in r["txt"].get("answers", []) if t.lower().startswith("v=spf1")]
+    if "error" in r["txt"]:
+        unknown.append("SPF: " + r["txt"]["error"])
+    elif not spf:
+        if accepts:
+            add("közepes", "Nincs SPF-rekord: bárki küldhet e-mailt a domain nevében", f"TXT {domain}: nincs v=spf1 rekord",
+                "Adj meg SPF-et a valódi levelezőidre, pl.: v=spf1 include:_spf.google.com -all")
+        else:
+            add("alacsony", "Nincs SPF-rekord (a domain nem fogad levelet, mégis hamisítható a feladó)",
+                f"TXT {domain}: nincs v=spf1 rekord", "Levelet nem küldő domainre: v=spf1 -all")
+    elif len(spf) > 1:
+        add("közepes", "Több SPF-rekord: érvénytelen, a levelezők figyelmen kívül hagyják", " | ".join(x[:150] for x in spf),
+            "Vond össze egyetlen v=spf1 rekordba.")
+    else:
+        rec = spf[0]
+        m = re.search(r"(?i)(?:^|\s)([+?~-]?)all(?:\s|$)", rec)
+        q = (m.group(1) or "+") if m else None
+        if q == "+":
+            add("magas", "SPF „+all”: kifejezetten bárkinek engedi a levélküldést a domain nevében", rec[:200], "Cseréld -all-ra.")
+        elif q == "?":
+            add("közepes", "SPF „?all”: semleges, nem véd a hamisítás ellen", rec[:200], "Használj ~all-t vagy -all-t.")
+        elif q in ("~", "-"):
+            passed.append(f"SPF rendben ({q}all): {rec[:120]}")
+        elif "redirect=" in rec.lower():
+            passed.append(f"SPF (átirányítva): {rec[:120]}")
+        else:
+            add("alacsony", "Az SPF nem zárul „all” szabállyal (nem mondja meg, mi legyen a többi feladóval)", rec[:200],
+                "Tedd a végére: -all (vagy ~all).")
+    dm = [t for t in r["dmarc"].get("answers", []) if t.lower().startswith("v=dmarc1")]
+    where = "_dmarc." + domain
+    if not dm and "dmarc_org" in r:
+        dm = [t for t in r["dmarc_org"].get("answers", []) if t.lower().startswith("v=dmarc1")]
+        where = "_dmarc." + org
+    if "error" in r["dmarc"]:
+        unknown.append("DMARC: " + r["dmarc"]["error"])
+    elif not dm:
+        add("közepes" if accepts or spf else "alacsony",
+            "Nincs DMARC-rekord: a hamis feladójú leveleket a címzettek nem utasítják el",
+            f"TXT _dmarc.{domain}: nincs v=DMARC1 rekord",
+            f"Kezdd így: v=DMARC1; p=none; rua=mailto:dmarc@{org} — majd szigoríts p=quarantine / p=reject-re.")
+    else:
+        rec = dm[0]
+        pm = re.search(r"(?i)(?:^|;)\s*p\s*=\s*(\w+)", rec)
+        pol = pm.group(1).lower() if pm else None
+        if pol in ("quarantine", "reject"):
+            passed.append(f"DMARC rendben (p={pol}, {where})")
+        elif pol == "none":
+            add("alacsony", "A DMARC csak megfigyel (p=none): a hamis leveleket nem szűri", f"{where}: {rec[:200]}",
+                "Ha a jelentések rendben vannak: p=quarantine, majd p=reject.")
+        else:
+            add("közepes", "Hibás DMARC-rekord (hiányzik a p= szabály)", f"{where}: {rec[:200]}", "Adj meg p=none/quarantine/reject értéket.")
+    dkim_found = []
+    if dkim:
+        for sel in DKIM_SELECTORS:
+            v = r.get("dkim:" + sel, {})
+            rec = next((t for t in v.get("answers", []) if "p=" in t), None)
+            if rec: dkim_found.append({"selector": sel, "record": rec[:300]})
+    if any(v.get("ad") for v in r.values() if isinstance(v, dict)):
+        passed.append("DNSSEC: a zóna aláírt, a válaszok hitelesítettek")
+    return {"domain": domain, "mx": [x for x in mx if x not in ("", ".")], "null_mx": null_mx and not accepts,
+            "spf": spf, "dmarc": dm, "dmarc_at": where if dm else None, "dkim": dkim_found,
+            "dkim_checked": list(DKIM_SELECTORS) if dkim else [], "findings": findings, "passed": passed, "unknown": unknown}
+
+
+def _vcard(entity: dict) -> dict:
+    out = {}
+    try:
+        for item in entity.get("vcardArray", [None, []])[1]:
+            if isinstance(item, list) and len(item) >= 4 and item[0] in ("fn", "email", "tel", "adr", "org"):
+                v = item[3]
+                if isinstance(v, list): v = ", ".join(str(x) for x in v if x)
+                out.setdefault(item[0], str(v)[:200])
+    except (TypeError, AttributeError, IndexError):
+        pass
+    return out
+
+
+def rdap_lookup(q: str) -> dict:
+    """Registration data (RDAP, the successor of WHOIS) for a domain or an IP address."""
+    import ipaddress, datetime
+    q = (q or "").strip()
+    try:
+        ip = str(ipaddress.ip_address(q)); kind = "ip"
+    except ValueError:
+        ip = None; kind = "domain"
+        q = normalize_domain(q) or ""
+        if not q: return {"error": "Érvénytelen domain vagy IP-cím."}
+    target = ip or q
+    body, e = _http_get(f"https://rdap.org/{kind}/{urllib.parse.quote(target)}", timeout=25, limit=2000000)
+    if e:
+        if "HTTP 404" in e:
+            return {"error": "Ehhez nincs nyilvános RDAP-adat (például a .hu nem támogatja). Próbáld a regisztrátor WHOIS-oldalát.",
+                    "links": {"who.is": f"https://who.is/whois/{target}", "ICANN Lookup": f"https://lookup.icann.org/en/lookup?name={target}"}}
+        return {"error": e}
+    try:
+        d = json.loads(body.decode("utf-8", "replace"))
+    except ValueError:
+        return {"error": "Hibás RDAP-válasz."}
+    if not isinstance(d, dict): return {"error": "Hibás RDAP-válasz."}
+    events = {}
+    for ev in d.get("events") or []:
+        if isinstance(ev, dict) and isinstance(ev.get("eventAction"), str) and isinstance(ev.get("eventDate"), str):
+            events.setdefault(ev["eventAction"], ev["eventDate"][:10])
+    roles = {}
+
+    def walk(ents, depth=0):
+        for en in ents or []:
+            if not isinstance(en, dict) or depth > 3: continue
+            for role in en.get("roles") or []:
+                if isinstance(role, str) and role not in roles:
+                    v = _vcard(en)
+                    if v: roles[role] = v
+            walk(en.get("entities"), depth + 1)
+    walk(d.get("entities"))
+    today = datetime.date.today()
+
+    def days(s):
+        try:
+            return (datetime.date.fromisoformat(s) - today).days
+        except (TypeError, ValueError):
+            return None
+    out = {"kind": kind, "query": target, "handle": d.get("handle"), "name": d.get("ldhName") or d.get("name"),
+           "status": [x for x in d.get("status") or [] if isinstance(x, str)], "events": events,
+           "registrar": roles.get("registrar", {}).get("fn"), "abuse": roles.get("abuse", {}).get("email"),
+           "registrant": roles.get("registrant", {}).get("fn") or roles.get("registrant", {}).get("org"),
+           "nameservers": sorted({str(n.get("ldhName", "")).lower() for n in d.get("nameservers") or []
+                                  if isinstance(n, dict) and n.get("ldhName")}),
+           "notes": [], "source": f"https://rdap.org/{kind}/{target}"}
+    reg, exp = events.get("registration"), events.get("expiration")
+    if reg and days(reg) is not None:
+        age = -days(reg)
+        out["age_days"] = age
+        if kind == "domain" and age < 90:
+            out["notes"].append(("warn", f"Nagyon új domain ({age} napos): az adathalász oldalak jellemzően frissen regisztráltak."))
+    if exp and days(exp) is not None:
+        left = days(exp)
+        out["expires_in"] = left
+        if 0 <= left < 30: out["notes"].append(("warn", f"{left} nap múlva lejár: ha nem újítják meg, bárki megszerezheti."))
+        elif left < 0: out["notes"].append(("warn", "A regisztráció lejárt."))
+    if kind == "ip":
+        out["range"] = f"{d.get('startAddress', '')} – {d.get('endAddress', '')}".strip(" –")
+        out["country"] = d.get("country")
+        cidrs = [f"{c.get('v4prefix') or c.get('v6prefix')}/{c.get('length')}" for c in d.get("cidr0_cidrs") or []
+                 if isinstance(c, dict) and (c.get("v4prefix") or c.get("v6prefix"))]
+        out["cidrs"] = cidrs
+    return out
 
 
 _INTERESTING = re.compile(r"(?:^|[^a-z])(admin|administrator|dev|develop|test|testing|staging|stage|uat|qa|preprod|vpn|"
@@ -3302,6 +3702,75 @@ def action_robots(raw: Optional[str] = None):
         pause()
 
 
+def action_dns(domain: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  DNS-REKORDOK{C.RESET} {C.GRAY}— A, AAAA, MX, NS, TXT, CAA, SOA (DNS-over-HTTPS){C.RESET}\n")
+    if domain is None:
+        raw = prompt("Domain (pl. example.com, 0 = vissza):")
+        if raw in ("0", ""): return
+        domain = normalize_domain(raw)
+        if not domain: err("Érvénytelen domain."); pause(); return
+    r = dns_records(domain)
+    if "error" in r: err(r["error"]); pause(); return
+    if not r["exists"]: warn("Ilyen név nincs a DNS-ben (NXDOMAIN).")
+    for t, vals in r["records"].items():
+        for v in vals: print(f"  {C.CYAN}{t:<6}{C.RESET} {v}")
+    print()
+    (ok if r["dnssec"] else info)("DNSSEC: " + ("aláírt zóna, hitelesített válasz" if r["dnssec"] else "nincs (vagy nem hitelesített)"))
+    for x in r["errors"]: info("Nem sikerült: " + x)
+    pause()
+
+
+def action_mailsec(domain: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  E-MAIL-BIZTONSÁG{C.RESET} {C.GRAY}— SPF, DMARC, DKIM: hamisítható-e a domain nevében küldött levél{C.RESET}\n")
+    if domain is None:
+        raw = prompt("Domain (pl. example.com, 0 = vissza):")
+        if raw in ("0", ""): return
+        domain = normalize_domain(raw)
+        if not domain: err("Érvénytelen domain."); pause(); return
+    r = mail_security(domain, dkim=True)
+    if "error" in r: err(r["error"]); pause(); return
+    print(f"  {C.CYAN}MX:{C.RESET}    {', '.join(r['mx']) or '(nincs: nem fogad levelet)'}")
+    print(f"  {C.CYAN}SPF:{C.RESET}   {' | '.join(r['spf']) or '(nincs)'}")
+    print(f"  {C.CYAN}DMARC:{C.RESET} {' | '.join(r['dmarc']) or '(nincs)'}" + (f" {C.GRAY}({r['dmarc_at']}){C.RESET}" if r["dmarc_at"] else ""))
+    print(f"  {C.CYAN}DKIM:{C.RESET}  " + (", ".join(d["selector"] for d in r["dkim"]) or f"{C.GRAY}nem találtam a {len(r['dkim_checked'])} szokásos szelektorral (ettől még lehet){C.RESET}"))
+    print()
+    color = {"magas": C.RED, "közepes": C.YELLOW, "alacsony": C.CYAN}
+    for f in r["findings"]:
+        print(f"  {color[f['level']]}[{f['level'].upper()}]{C.RESET} {C.BOLD}{f['title']}{C.RESET}")
+        print(f"      {C.GRAY}Bizonyíték:{C.RESET} {f['evidence']}\n      {C.GRAY}Javítás:{C.RESET} {f['fix']}")
+    for x in r["passed"]: ok(x)
+    for x in r["unknown"]: info("Nem sikerült: " + x)
+    pause()
+
+
+def action_whois(q: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  WHOIS / RDAP{C.RESET} {C.GRAY}— regisztráció, lejárat, regisztrátor, névszerverek, IP-tulajdonos{C.RESET}\n")
+    if q is None:
+        q = prompt("Domain vagy IP-cím (0 = vissza):")
+        if q in ("0", ""): return
+    r = rdap_lookup(q)
+    if "error" in r:
+        err(r["error"])
+        for k, v in (r.get("links") or {}).items(): print(f"  {C.GRAY}{k}:{C.RESET} {v}")
+        pause(); return
+    rows = [("Név", r.get("name")), ("Azonosító", r.get("handle")), ("Regisztrátor", r.get("registrar")),
+            ("Tulajdonos", r.get("registrant")), ("Visszaélés-bejelentés", r.get("abuse")),
+            ("Regisztrálva", r["events"].get("registration")), ("Utolsó módosítás", r["events"].get("last changed")),
+            ("Lejár", r["events"].get("expiration")), ("Tartomány", r.get("range")), ("Ország", r.get("country")),
+            ("CIDR", ", ".join(r.get("cidrs") or [])), ("Névszerverek", ", ".join(r["nameservers"])),
+            ("Állapot", ", ".join(r["status"]))]
+    for k, v in rows:
+        if v: print(f"  {C.CYAN}{k + ':':<22}{C.RESET} {v}")
+    if r.get("age_days") is not None: print(f"  {C.CYAN}{'Kor:':<22}{C.RESET} {r['age_days']} nap")
+    print()
+    for kind, msg in r["notes"]: warn(msg)
+    print(f"  {C.GRAY}Forrás: {r['source']}{C.RESET}")
+    pause()
+
+
 # ── self-update (terminal use; the Docker image is updated by deploy/update.sh) ──
 UPDATE_URL = "https://raw.githubusercontent.com/kicsiafaszom6-tech/osint-dork-generator/main/dork.py"
 
@@ -3487,6 +3956,9 @@ main{padding:22px 28px 48px;min-width:0}
 .lvl.közepes{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
 .lvl.alacsony{background:var(--accent-soft);color:var(--accent)}
 
+nav.side a.logout{display:flex;align-items:center;gap:10px;margin-top:14px;padding:9px 12px;border-radius:10px;color:var(--mute);text-decoration:none;font-size:14.5px}
+nav.side a.logout[hidden]{display:none}
+nav.side a.logout:hover{background:var(--accent-soft);color:var(--accent)}
 .tag{display:inline-block;padding:1px 7px;border-radius:99px;font:600 11px/1.6 var(--sans,system-ui);margin-left:6px;white-space:nowrap;
   background:var(--accent-soft);color:var(--accent)}
 .tag.warn{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
@@ -3663,6 +4135,9 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <symbol id="i-tree" viewBox="0 0 24 24"><circle cx="12" cy="4.5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="12" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 6.5V17M12 11H5v6M12 11h7v6"/></symbol>
   <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11h14V8M10 12h4"/></symbol>
   <symbol id="i-robot" viewBox="0 0 24 24"><rect x="5" y="8" width="14" height="11" rx="2"/><path d="M12 4v4M9 13h.01M15 13h.01M9 16h6M3 12v3M21 12v3"/></symbol>
+  <symbol id="i-dns" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></symbol>
+  <symbol id="i-mailsec" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="11" rx="2"/><path d="m2 7 7 5 7-5"/><path d="M19 11l3 1.2v2.6c0 2-1.3 3.6-3 4.2-1.7-.6-3-2.2-3-4.2v-2.6z"/></symbol>
+  <symbol id="i-id" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2.2"/><path d="M5.5 16c.6-1.6 1.9-2.4 3.5-2.4s2.9.8 3.5 2.4M15 10h3M15 13h3"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
 </svg>
 
@@ -3688,6 +4163,9 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <button data-tab="subs" data-desc="Aldomainek valódi tanúsítványokból (crt.sh)"><svg class="i"><use href="#i-tree"/></svg>Aldomainek</button>
   <button data-tab="archive" data-desc="Régi verziók és elfelejtett fájlok (Wayback)"><svg class="i"><use href="#i-archive"/></svg>Archívum</button>
   <button data-tab="robots" data-desc="Rejtett útvonalak a robots.txt-ből és a sitemapből"><svg class="i"><use href="#i-robot"/></svg>robots.txt + sitemap</button>
+  <button data-tab="whois" data-desc="Ki regisztrálta, mikor, meddig – domain és IP"><svg class="i"><use href="#i-id"/></svg>WHOIS / RDAP</button>
+  <button data-tab="dns" data-desc="A, MX, NS, TXT, CAA rekordok, DNSSEC"><svg class="i"><use href="#i-dns"/></svg>DNS-rekordok</button>
+  <button data-tab="mailsec" data-desc="Hamisítható-e a feladó? SPF, DMARC, DKIM"><svg class="i"><use href="#i-mailsec"/></svg>E-mail-biztonság</button>
   <button data-tab="typo" data-desc="Megtévesztő, elgépelt domainváltozatok"><svg class="i"><use href="#i-typo"/></svg>Typosquatting</button>
   <button data-tab="user" data-desc="Ugyanaz a név 15 platformon"><svg class="i"><use href="#i-user"/></svg>Felhasználónév</button>
   <button data-tab="email" data-desc="Céges címformátumok egy névből"><svg class="i"><use href="#i-mail"/></svg>E-mail</button>
@@ -3705,6 +4183,7 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <button data-tab="notes" data-desc="Időbélyeges nyomozási jegyzetek"><svg class="i"><use href="#i-note"/></svg>Napló</button>
   <button data-tab="ref" data-desc="Módszertan, eszközök, jogi háttér"><svg class="i"><use href="#i-book"/></svg>Tudástár</button>
   <button data-tab="export" data-desc="Dorkok letöltése txt / md / csv / json"><svg class="i"><use href="#i-down"/></svg>Export</button>
+  <a class="logout" id="logout" href="/logout" hidden><svg class="i"><use href="#i-arrow"/></svg>Kilépés</a>
 </nav>
 <div class="scrim" id="scrim" hidden></div>
 
@@ -3781,6 +4260,36 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   </div>
   <p class="msg" id="em-msg"></p>
   <div id="em-out"></div>
+</section>
+
+<section id="tab-whois" hidden>
+  <div class="sec-head"><h2>WHOIS / RDAP</h2>
+    <p>Regisztrációs adatok a hivatalos RDAP-szolgáltatásokból: mikor regisztrálták (a nagyon új domain adathalász-jel), mikor jár le, ki a regisztrátor, hová lehet visszaélést bejelenteni. IP-címnél: a hálózat tulajdonosa és tartománya.</p></div>
+  <form class="panel" id="whois-form"><label for="whois-q">Domain vagy IP-cím</label>
+    <div class="inline"><input id="whois-q" placeholder="example.com · 8.8.8.8" autocomplete="off" spellcheck="false" inputmode="url">
+      <button type="submit" class="btn primary" id="whois-go">Lekérdezés</button></div></form>
+  <p class="msg" id="whois-msg"></p>
+  <div id="whois-out"></div>
+</section>
+
+<section id="tab-dns" hidden>
+  <div class="sec-head"><h2>DNS-rekordok</h2>
+    <p>A domain összes fontos rekordja (A, AAAA, CNAME, MX, NS, TXT, CAA, SOA) és a DNSSEC-állapot, titkosított DNS-lekérdezéssel (DNS-over-HTTPS).</p></div>
+  <form class="panel" id="dns-form"><label for="dns-q">Domain</label>
+    <div class="inline"><input id="dns-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
+      <button type="submit" class="btn primary" id="dns-go">Lekérdezés</button></div></form>
+  <p class="msg" id="dns-msg"></p>
+  <div id="dns-out"></div>
+</section>
+
+<section id="tab-mailsec" hidden>
+  <div class="sec-head"><h2>E-mail-biztonság</h2>
+    <p>Küldhet-e bárki levelet a domain nevében? Az SPF, a DMARC és a szokásos DKIM-kulcsok ellenőrzése a DNS-ből, bizonyítékkal és javítási javaslattal.</p></div>
+  <form class="panel" id="mailsec-form"><label for="mailsec-q">Domain</label>
+    <div class="inline"><input id="mailsec-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
+      <button type="submit" class="btn primary" id="mailsec-go">Ellenőrzés</button></div></form>
+  <p class="msg" id="mailsec-msg"></p>
+  <div id="mailsec-out"></div>
 </section>
 
 <section id="tab-subs" hidden>
@@ -3877,7 +4386,7 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
     <label for="wc-q">Weboldal</label>
     <div class="inline"><input id="wc-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
       <button type="submit" class="btn primary" id="wc-go">Ellenőrzés</button></div>
-    <p class="note">Csak saját vagy engedéllyel vizsgált oldalt ellenőrizz. Kb. 25 szokásos GET-kérést küld (fejlécek, tanúsítvány, nyilvános fájlok), támadást nem.</p>
+    <p class="note">Csak saját vagy engedéllyel vizsgált oldalt ellenőrizz. Kb. 100 szokásos GET-kérést küld (fejlécek, tanúsítvány, ~50 ismert érzékeny útvonal kontrollkéréssel, SPF/DMARC a DNS-ből), támadást nem.</p>
   </form>
   <p class="msg" id="wc-msg"></p>
   <div id="wc-out"></div>
@@ -4352,6 +4861,98 @@ function renderRobots(d, out) {
     const c = el("div", "card"); c.appendChild(linkList(d.urls, (x) => x)); out.appendChild(c);
   }
   for (const x of d.unknown) out.appendChild(el("p", "note", x));
+}
+
+function findingCard(f) {
+  const c = el("div", "card finding " + f.level), title = el("div");
+  title.append(el("span", "lvl " + f.level, f.level.toUpperCase()), document.createTextNode(f.title));
+  c.append(title, el("code", "", f.evidence), el("div", "desc", "Javítás: " + f.fix));
+  const a = el("div", "acts"), h = safeHref(f.url);
+  if (h) a.appendChild(extLink(h, "Megnyitás", "btn small"));
+  a.append(copyBtn(`${f.title}\n${f.evidence}\n${f.url}`), noteBtn(`Hiba (${f.level}): ${f.title} — ${f.evidence}`));
+  c.appendChild(a);
+  return c;
+}
+function listCard(out, title, items, cls) {
+  if (!items.length) return;
+  out.appendChild(el("div", "cat", title));
+  const ul = el("ul", "issues"); items.forEach((x) => ul.appendChild(el("li", cls || "", x)));
+  const c = el("div", "card"); c.appendChild(ul); out.appendChild(c);
+}
+function renderDns(d, out) {
+  const r = d.records, st = el("div", "stats");
+  st.append(stat(r.A.length + r.AAAA.length, "IP-cím"), stat(r.MX.length, "levelező (MX)"), stat(d.dnssec ? "igen" : "nem", "DNSSEC"));
+  out.appendChild(st);
+  if (!d.exists) out.appendChild(el("p", "msg", "Ilyen név nincs a DNS-ben (NXDOMAIN)."));
+  const LABEL = {A: "A (IPv4)", AAAA: "AAAA (IPv6)", CNAME: "CNAME (álnév)", MX: "MX (levelezés)", NS: "NS (névszerverek)", TXT: "TXT", CAA: "CAA (ki adhat tanúsítványt)", SOA: "SOA"};
+  for (const [t, vals] of Object.entries(r)) {
+    if (!vals.length) continue;
+    out.appendChild(el("div", "cat", `${LABEL[t] || t} (${vals.length})`));
+    const box = el("div", "links");
+    for (const v of vals) {
+      if (t === "A" || t === "AAAA") box.appendChild(row("https://bgp.he.net/ip/" + v, v, [], "hálózat ↗"));
+      else box.appendChild(el("div", "lrow", v));
+    }
+    const c = el("div", "card"); c.appendChild(box);
+    const a = el("div", "acts"); a.appendChild(copyBtn(vals.join("\n"))); c.appendChild(a);
+    out.appendChild(c);
+  }
+  for (const x of d.errors) out.appendChild(el("p", "note", "Nem sikerült: " + x));
+}
+function renderMail(d, out) {
+  const st = el("div", "stats");
+  st.append(stat(d.spf.length ? "van" : "nincs", "SPF"), stat(d.dmarc.length ? "van" : "nincs", "DMARC"), stat(d.dkim.length, "DKIM-kulcs"));
+  out.appendChild(st);
+  const box = el("div", "links");
+  box.append(el("div", "lrow", "MX: " + (d.mx.join(", ") || "nincs (nem fogad levelet)")),
+             el("div", "lrow", "SPF: " + (d.spf.join(" | ") || "nincs")),
+             el("div", "lrow", "DMARC: " + (d.dmarc.join(" | ") || "nincs") + (d.dmarc_at ? ` (${d.dmarc_at})` : "")));
+  for (const k of d.dkim) box.appendChild(el("div", "lrow", `DKIM ${k.selector}: ${k.record}`));
+  const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
+  if (d.findings.length) out.appendChild(el("div", "cat", "Hibák"));
+  d.findings.forEach((f) => out.appendChild(findingCard(f)));
+  listCard(out, "Rendben", d.passed, "ok");
+  listCard(out, "Nem sikerült", d.unknown);
+  if (!d.dkim.length) out.appendChild(el("p", "note", `DKIM-kulcsot a ${d.dkim_checked.length} szokásos szelektorral nem találtam – ettől még lehet egyedi néven.`));
+}
+function renderWhois(d, out) {
+  for (const n of d.notes) out.appendChild(el("p", "msg", "⚠ " + n.text));
+  const st = el("div", "stats");
+  if (d.kind === "domain") {
+    st.append(stat(d.events.registration || "–", "regisztrálva"), stat(d.events.expiration || "–", "lejár"),
+              stat(d.age_days != null ? d.age_days + " nap" : "–", "kor"));
+  } else {
+    st.append(stat(d.country || "–", "ország"), stat(d.cidrs.length ? d.cidrs[0] : (d.range || "–"), "hálózat"), stat(d.handle || "–", "azonosító"));
+  }
+  out.appendChild(st);
+  const rows = [["Név", d.name], ["Regisztrátor", d.registrar], ["Tulajdonos", d.registrant], ["Visszaélés-bejelentés", d.abuse],
+    ["Utolsó módosítás", d.events["last changed"]], ["Tartomány", d.range], ["CIDR", (d.cidrs || []).join(", ")],
+    ["Névszerverek", d.nameservers.join(", ")], ["Állapot", d.status.join(", ")]];
+  const box = el("div", "links");
+  for (const [k, v] of rows) if (v) { const r = el("div", "lrow"); r.append(el("b", "", k + ":"), el("span", "", v)); box.appendChild(r); }
+  const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
+  const a = el("div", "acts"); a.appendChild(extLink(d.source, "Forrás: RDAP", "btn small"));
+  a.appendChild(noteBtn(`WHOIS ${d.query}: ` + rows.filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join("; ")));
+  out.appendChild(a);
+}
+async function lookupWhois(ev) {   // RDAP 404 still offers links
+  if (ev) ev.preventDefault();
+  const q = $("whois-q").value.trim(), out = $("whois-out"), msg = $("whois-msg"), go = $("whois-go"), t = ticket("whois");
+  out.replaceChildren();
+  if (!q) { msg.className = "msg"; msg.textContent = "Adj meg egy domaint vagy IP-címet."; return; }
+  msg.className = "msg okmsg"; msg.textContent = "Lekérdezés…"; go.disabled = true;
+  try {
+    const r = await fetch(`/api/whois?q=${enc(q)}`, {headers: {"Accept": "application/json"}});
+    const d = await r.json().catch(() => ({error: "Hibás válasz a szervertől."}));
+    if (stale("whois", t)) return;
+    if (!r.ok) {
+      msg.className = "msg"; msg.textContent = d.error || ("HTTP " + r.status);
+      if (d.links) { const a = el("div", "acts"); for (const [k, v] of Object.entries(d.links)) a.appendChild(extLink(v, k, "btn small")); out.appendChild(a); }
+      return;
+    }
+    msg.textContent = ""; renderWhois(d, out);
+  } catch (e) { if (!stale("whois", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+  finally { if (!stale("whois", t)) go.disabled = false; }
 }
 
 // ── always fresh: an open page notices a new server version by itself ──
@@ -4921,6 +5522,9 @@ async function init() {
   $("time-q").addEventListener("input", () => debounce("time", loadTime));
   $("wc-form").addEventListener("submit", runWebcheck);
   $("subs-form").addEventListener("submit", (e) => lookup("subs", "subdomains", e, renderSubs));
+  $("dns-form").addEventListener("submit", (e) => lookup("dns", "dns", e, renderDns));
+  $("mailsec-form").addEventListener("submit", (e) => lookup("mailsec", "mailsec", e, renderMail));
+  $("whois-form").addEventListener("submit", lookupWhois);
   $("arch-form").addEventListener("submit", (e) => lookup("arch", "wayback", e, renderArchive));
   $("rob-form").addEventListener("submit", (e) => lookup("rob", "robots", e, renderRobots));
   $("exif-file").addEventListener("change", () => readExifFile().catch((e) => { $("exif-msg").textContent = "Hiba: " + e.message; }));
@@ -5088,7 +5692,7 @@ _SECURITY_HEADERS = {
 # The page's only <script> gets a fresh nonce per response, so no injected script could ever run.
 _CSP = ("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; "
         "img-src 'self' data:; manifest-src 'self'; worker-src 'self'; "
-        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 AUTH_MAX_FAILURES, AUTH_WINDOW = 10, 900        # wrong passwords per IP / seconds before a temporary lockout
 RATE_MAX, RATE_WINDOW = 600, 60                  # requests per IP / seconds
 _EXPORT_TYPES = {".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv",
@@ -5175,6 +5779,23 @@ def web_route(path: str):
         out = {k: r[k] for k in ("final_url", "status", "grade", "score", "findings", "passed", "unknown", "tech")}
         out["chain"] = [{"status": st, "url": u} for st, u in r["chain"]]
         return js(out)
+    if route in ("/api/dns", "/api/mailsec", "/api/whois"):
+        q = arg("q")
+        if not q: return bad("Adj meg egy domaint" + (" vagy IP-címet." if route == "/api/whois" else "."))
+        if route != "/api/whois":
+            q = normalize_domain(q)
+            if not q: return bad(f"Érvénytelen domain: {short(arg('q'))}")
+        if not _EXT_SLOTS.acquire(blocking=False):
+            return bad("Túl sok lekérdezés fut egyszerre, várj pár másodpercet.", 429)
+        try:
+            r = dns_records(q) if route == "/api/dns" else mail_security(q, dkim=True) if route == "/api/mailsec" else rdap_lookup(q)
+        finally:
+            _EXT_SLOTS.release()
+        if "error" in r:
+            st, ct, b, h = bad(r["error"], 502 if "links" not in r else 404)
+            return (st, ct, json.dumps(r, ensure_ascii=False).encode("utf-8"), h) if "links" in r else (st, ct, b, h)
+        if route == "/api/whois": r["notes"] = [{"kind": k, "text": t} for k, t in r["notes"]]
+        return js(r)
     if route in ("/api/subdomains", "/api/wayback", "/api/robots"):
         target = arg("q")
         if not target: return bad("Adj meg egy domaint.")
@@ -5287,11 +5908,92 @@ def web_route(path: str):
     return bad("Nem található.", 404)
 
 
+# ── two-factor login (TOTP, RFC 6238): works with Google Authenticator, Microsoft Authenticator, Aegis, 1Password … ──
+def _b32_secret(secret: str) -> Optional[bytes]:
+    import base64
+    s = re.sub(r"[\s-]", "", secret or "").upper()
+    if not s or not re.fullmatch(r"[A-Z2-7]+=*", s): return None
+    try:
+        key = base64.b32decode(s + "=" * (-len(s.rstrip("=")) % 8 if "=" not in s else 0))
+    except (ValueError, TypeError):
+        return None
+    return key if len(key) >= 10 else None
+
+
+def totp_code(key: bytes, counter: int, digits: int = 6) -> str:
+    import hmac, hashlib, struct
+    mac = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    off = mac[-1] & 0x0F
+    return str((struct.unpack(">I", mac[off:off + 4])[0] & 0x7FFFFFFF) % 10 ** digits).zfill(digits)
+
+
+def totp_match(key: bytes, code: str, now: Optional[float] = None, step: int = 30) -> Optional[int]:
+    """The time step the code belongs to (now ±1 step for clock drift), or None."""
+    import hmac, time
+    code = re.sub(r"\s", "", code or "")
+    if not re.fullmatch(r"\d{6}", code): return None
+    t = int((time.time() if now is None else now) // step)
+    for c in (t, t - 1, t + 1):
+        if hmac.compare_digest(totp_code(key, c), code): return c
+    return None
+
+
+def totp_new_secret() -> str:
+    import base64, secrets
+    return base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
+
+
+def action_totp_setup():
+    import time
+    secret = totp_new_secret()
+    key = _b32_secret(secret)
+    uri = f"otpauth://totp/OSINT%20Vault?secret={secret}&issuer=OSINT%20Vault&algorithm=SHA1&digits=6&period=30"
+    print(f"\n{C.BOLD}  KÉTLÉPCSŐS BELÉPÉS BEÁLLÍTÁSA{C.RESET}\n")
+    print(f"  1. Hitelesítő alkalmazásban (Google/Microsoft Authenticator, Aegis …): „Kulcs megadása”")
+    print(f"     Fiók: OSINT Vault   Kulcs: {C.YELLOW}{' '.join(secret[i:i + 4] for i in range(0, len(secret), 4))}{C.RESET}   Típus: időalapú")
+    print(f"  2. A szerveren (deploy/.env):  {C.CYAN}OSINT_VAULT_TOTP_SECRET={secret}{C.RESET}")
+    print(f"  3. Újraindítás után a belépéshez a jelszó mellé a 6 jegyű kód is kell.\n")
+    print(f"  {C.GRAY}otpauth URI (jelszókezelőkhöz): {uri}{C.RESET}")
+    print(f"  {C.GRAY}Ellenőrzés: most ezt a kódot kell mutatnia: {totp_code(key, int(time.time() // 30))}{C.RESET}")
+    print(f"  {C.RED}A kulcsot ne oszd meg senkivel, és ne tedd nyilvános helyre.{C.RESET}\n")
+
+
+LOGIN_PAGE = """<!DOCTYPE html>
+<html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Belépés · The OSINT Vault</title><meta name="robots" content="noindex">
+<style>
+:root{color-scheme:dark light}
+body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;
+  background:radial-gradient(circle at 50% 30%,#0c4a6e,#020617 70%);color:#e2e8f0;padding:16px}
+*{box-sizing:border-box}
+form{width:100%;max-width:360px;background:rgba(15,23,42,.92);border:1px solid #1e3a5f;border-radius:16px;padding:28px;
+  box-shadow:0 20px 60px rgba(0,0,0,.5)}
+h1{font-size:20px;letter-spacing:.06em;margin:0 0 4px}h1 span{color:#38bdf8}
+p{margin:0 0 18px;color:#94a3b8;font-size:14px}
+label{display:block;font-size:13px;color:#94a3b8;margin:14px 0 6px}
+input{width:100%;box-sizing:border-box;padding:12px 14px;border-radius:10px;border:1px solid #334155;background:#020617;color:#f8fafc;font:inherit}
+input:focus{outline:2px solid #38bdf8;border-color:#38bdf8}
+button{width:100%;margin-top:20px;padding:12px;border:0;border-radius:10px;background:#38bdf8;color:#04121c;font:600 16px system-ui;cursor:pointer}
+.err{background:rgba(239,68,68,.15);color:#fca5a5;border-radius:10px;padding:10px 12px;margin:0 0 6px;font-size:14px}
+</style></head><body>
+<form method="post" action="/login" autocomplete="on">
+  <h1>THE <span>OSINT</span> VAULT</h1><p>Védett felület – jelentkezz be.</p>
+  <!--MSG-->
+  <label for="pw">Jelszó</label><input id="pw" name="password" type="password" autocomplete="current-password" required autofocus>
+  <!--CODE-->
+  <button type="submit">Belépés</button>
+</form></body></html>"""
+_LOGIN_CODE_FIELD = ('<label for="code">Kód a hitelesítő alkalmazásból</label><input id="code" name="code" inputmode="numeric" '
+                     'pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" placeholder="123 456" required>')
+SESSION_COOKIE, SESSION_TTL = "ov_session", 12 * 3600
+
+
 def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[str] = None,
-                quiet: bool = False, trust_proxy: Optional[bool] = None):
+                quiet: bool = False, trust_proxy: Optional[bool] = None, totp_secret: Optional[str] = None):
     """Create (not start) the HTTP server. port=0 picks a free port.
     trust_proxy: take the client IP / scheme from X-Forwarded-For / -Proto (only behind your own reverse proxy;
-    default: OSINT_VAULT_TRUST_PROXY=1)."""
+    default: OSINT_VAULT_TRUST_PROXY=1).
+    totp_secret: base32 key for two-factor login (default: OSINT_VAULT_TOTP_SECRET); needs a password too."""
     import base64, hmac, secrets, time
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -5300,9 +6002,18 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
         expected = password.encode("utf-8")
     if trust_proxy is None:
         trust_proxy = os.environ.get("OSINT_VAULT_TRUST_PROXY") == "1"
+    if totp_secret is None:
+        totp_secret = os.environ.get("OSINT_VAULT_TOTP_SECRET") or None
+    totp_key = _b32_secret(totp_secret) if totp_secret else None
+    if totp_secret and not totp_key:
+        raise ValueError("Érvénytelen OSINT_VAULT_TOTP_SECRET (base32 kulcs kell: python3 dork.py --totp-setup).")
+    if totp_key and expected is None:
+        raise ValueError("A kétlépcsős belépéshez jelszó is kell (OSINT_VAULT_PASSWORD).")
     guard = _threading.Lock()
     failures = {}      # ip -> [timestamps of wrong passwords]
     hits = {}          # ip -> [window start, count]
+    sessions = {}      # token -> expiry
+    used_steps = set()  # TOTP time steps already used: a code works once
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "OSINTVault/" + VERSION
@@ -5342,9 +6053,28 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
             if not quiet:
                 sys.stderr.write(f"{self.address_string()} - {fmt % a}\n")
 
+        def _session(self) -> Optional[str]:
+            for part in self.headers.get("Cookie", "").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == SESSION_COOKIE and v:
+                    with guard:
+                        exp = sessions.get(v)
+                        if exp and exp > time.time(): return v
+                        sessions.pop(v, None)
+            return None
+
+        def _https(self) -> bool:
+            return trust_proxy and self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+
+        def _cookie(self, token: str, max_age: int) -> str:
+            return (f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+                    + ("; Secure" if self._https() else ""))
+
         def _authorized(self) -> bool:
             if expected is None: return True
             if urllib.parse.urlsplit(self.path).path == "/healthz": return True  # for health checks
+            if self._session(): return True
+            if totp_key: return False          # with two-factor login only the login form lets you in
             h = self.headers.get("Authorization", "")
             if not h.startswith("Basic "): return False
             try:
@@ -5354,16 +6084,41 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
             pw = raw.split(b":", 1)[1] if b":" in raw else b""
             return hmac.compare_digest(pw, expected)
 
-        def _reply(self, head_only=False):
+        def _login_page(self, status: int, msg: str = ""):
+            page = LOGIN_PAGE.replace("<!--CODE-->", _LOGIN_CODE_FIELD if totp_key else "")
+            if msg: page = page.replace("<!--MSG-->", f'<div class="err" role="alert">{msg}</div>')
+            return status, "text/html; charset=utf-8", page.encode("utf-8"), {}
+
+        def _wants_html(self) -> bool:
+            return "text/html" in self.headers.get("Accept", "")
+
+        def _reply(self, head_only=False, result=None):
             ip = self._client_ip()
-            health = urllib.parse.urlsplit(self.path).path == "/healthz"
-            why = None if health else self._limited(ip)
-            if why:
+            path = urllib.parse.urlsplit(self.path).path
+            health = path == "/healthz"
+            why = None if health or result else self._limited(ip)
+            if result:
+                status, ctype, body, extra = result
+            elif len(self.path) > 4096:
+                status, ctype, body, extra = 414, "text/plain; charset=utf-8", "Túl hosszú cím.".encode("utf-8"), {}
+            elif why:
                 status, ctype, body, extra = 429, "text/plain; charset=utf-8", why.encode("utf-8"), {"Retry-After": "60"}
+            elif path == "/logout":
+                tok = self._session()
+                if tok:
+                    with guard: sessions.pop(tok, None)
+                status, ctype, body, extra = 303, "text/plain; charset=utf-8", b"", \
+                    {"Location": "/", "Set-Cookie": self._cookie("", 0)}
             elif not self._authorized():
                 if self.headers.get("Authorization"): self._failed_login(ip)
-                status, ctype, body, extra = 401, "text/plain; charset=utf-8", "Jelszó szükséges.".encode("utf-8"), \
-                    {"WWW-Authenticate": 'Basic realm="OSINT Vault", charset="UTF-8"'}
+                if expected is not None and (self._wants_html() or totp_key):
+                    status, ctype, body, extra = self._login_page(401)
+                    if not self._wants_html():
+                        status, ctype, body, extra = 401, "application/json; charset=utf-8", \
+                            json.dumps({"error": "Bejelentkezés szükséges."}).encode("utf-8"), {}
+                else:
+                    status, ctype, body, extra = 401, "text/plain; charset=utf-8", "Jelszó szükséges.".encode("utf-8"), \
+                        {"WWW-Authenticate": 'Basic realm="OSINT Vault", charset="UTF-8"'}
             else:
                 try:
                     status, ctype, body, extra = web_route(self.path)
@@ -5373,12 +6128,14 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
             nonce = secrets.token_urlsafe(18)
             if ctype.startswith("text/html"):
                 body = body.replace(b"<script>", b'<script nonce="' + nonce.encode() + b'">', 1)
+                if status == 200 and expected is not None and self._session():   # logged in with the form: logout link
+                    body = body.replace(b'id="logout" href="/logout" hidden', b'id="logout" href="/logout"', 1)
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Security-Policy", _CSP.format(nonce=nonce))
-            if trust_proxy and self.headers.get("X-Forwarded-Proto", "").lower() == "https":
+            if self._https():
                 self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
             for k, v in list(_SECURITY_HEADERS.items()) + list(extra.items()):
                 self.send_header(k, v)
@@ -5392,12 +6149,55 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
         def _not_allowed(self):
             body = b'{"error": "Method not allowed"}'
             self.send_response(405)
-            self.send_header("Allow", "GET, HEAD")
+            self.send_header("Allow", "GET, HEAD" + (", POST" if expected is not None else ""))
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-        do_POST = do_PUT = do_DELETE = do_PATCH = _not_allowed
+        do_PUT = do_DELETE = do_PATCH = _not_allowed
+
+        def do_POST(self):
+            if expected is None or urllib.parse.urlsplit(self.path).path != "/login":
+                return self._not_allowed()
+            ip = self._client_ip()
+            why = self._limited(ip)
+            if why:
+                return self._reply(result=(429, "text/plain; charset=utf-8", why.encode("utf-8"), {"Retry-After": "60"}))
+            origin = self.headers.get("Origin")
+            if origin and origin != "null" and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host", ""):
+                return self._reply(result=(403, "text/plain; charset=utf-8", "Idegen oldalról nem lehet belépni.".encode("utf-8"), {}))
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = -1
+            if not 0 < n <= 4096:
+                return self._reply(result=(413 if n > 4096 else 400, "text/plain; charset=utf-8", b"", {}))
+            form = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace"), keep_blank_values=True)
+            pw = (form.get("password") or [""])[0].encode("utf-8")
+            good = hmac.compare_digest(pw, expected)
+            step = None
+            if totp_key:
+                step = totp_match(totp_key, (form.get("code") or [""])[0])
+                with guard:
+                    if step is not None and step in used_steps: step = None     # replayed code
+                    if good and step is not None:
+                        used_steps.add(step)
+                        if len(used_steps) > 100: used_steps.discard(min(used_steps))
+                good = good and step is not None
+            if not good:
+                self._failed_login(ip)
+                if not quiet: sys.stderr.write(f"[auth] sikertelen belépés: {ip}\n")
+                msg = "Hibás jelszó vagy kód." if totp_key else "Hibás jelszó."
+                return self._reply(result=self._login_page(401, msg))
+            tok = secrets.token_urlsafe(32)
+            now = time.time()
+            with guard:
+                for k in [k for k, v in sessions.items() if v <= now]: sessions.pop(k)
+                if len(sessions) > 1000: sessions.pop(min(sessions, key=sessions.get))
+                sessions[tok] = now + SESSION_TTL
+                failures.pop(ip, None)
+            if not quiet: sys.stderr.write(f"[auth] sikeres belépés: {ip}\n")
+            self._reply(result=(303, "text/plain; charset=utf-8", b"", {"Location": "/", "Set-Cookie": self._cookie(tok, SESSION_TTL)}))
 
     ThreadingHTTPServer.daemon_threads = True
     ThreadingHTTPServer.allow_reuse_address = True
@@ -5410,12 +6210,19 @@ def serve(host: str = "127.0.0.1", port: int = 8080, password: Optional[str] = N
     except OSError as e:
         err(f"A szerver nem indult el ({host}:{port}): {e}")
         return 1
+    except ValueError as e:
+        err(str(e))
+        return 1
+    if password and len(password) < 12:
+        warn("Rövid jelszó: legalább 12 karaktert ajánlok (pl. négy véletlen szó).")
+    if os.environ.get("OSINT_VAULT_TOTP_SECRET"):
+        ok("Kétlépcsős belépés bekapcsolva (jelszó + 6 jegyű kód).")
     real_port = srv.server_address[1]
     shown = "localhost" if host in ("127.0.0.1", "::1", "localhost") else host
     ok(f"Webes felület: http://{shown}:{real_port}/   (leállítás: Ctrl+C)")
     if host not in ("127.0.0.1", "::1", "localhost"):
         if password:
-            ok("Jelszóval védve (bármilyen felhasználónév + a jelszó).")
+            ok("Jelszóval védve: a böngészőben belépőoldal, szkriptből Basic auth (ha nincs kétlépcsős kód).")
         else:
             warn("Más gépekről is elérhető, jelszó nélkül! Állíts be OSINT_VAULT_PASSWORD-öt.")
     try:
@@ -5616,6 +6423,18 @@ def cli_main():
     if cmd in ("-h", "--help"): action_help(); return 0
     if cmd == "--version":
         print(f"The OSINT Vault — Google Dork Generator v{VERSION} (CLI)"); return 0
+    if cmd in ("--dns", "--mailsec", "--whois"):
+        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
+        if cmd == "--whois":
+            r = rdap_lookup(args[1])
+            if "error" in r: err(r["error"]); return 1
+            action_whois(args[1]); return 0
+        d = normalize_domain(args[1])
+        if not d: err(f"Érvénytelen domain: {args[1]}"); return 1
+        r = dns_records(d) if cmd == "--dns" else mail_security(d)
+        if "error" in r: err(r["error"]); return 1
+        (action_dns if cmd == "--dns" else action_mailsec)(d)
+        return 2 if cmd == "--mailsec" and any(f["level"] == "magas" for f in r["findings"]) else 0
     if cmd in ("--subdomains", "--wayback", "--robots"):
         if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz cím kell."); return 1
         if cmd == "--robots":
@@ -5627,6 +6446,8 @@ def cli_main():
         r = subdomains(d) if cmd == "--subdomains" else wayback(d)
         if "error" in r: err(r["error"]); return 1
         (action_subdomains if cmd == "--subdomains" else action_wayback)(d); return 0
+    if cmd == "--totp-setup":
+        action_totp_setup(); return 0
     if cmd == "--check-update":
         r = check_update()
         if "error" in r: err(r["error"]); return 1
@@ -5723,6 +6544,9 @@ MENU = [
     ("46", C.BLUE, "Archívum (Wayback Machine)", action_wayback),
     ("47", C.BLUE, "robots.txt + sitemap", action_robots),
     ("48", C.BLUE, "Frissítés keresése / telepítése", action_update),
+    ("49", C.BLUE, "DNS-rekordok", action_dns),
+    ("50", C.BLUE, "E-mail-biztonság (SPF, DMARC, DKIM)", action_mailsec),
+    ("51", C.BLUE, "WHOIS / RDAP (domain, IP)", action_whois),
 ]
 
 
