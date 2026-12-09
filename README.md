@@ -161,7 +161,7 @@ bash deploy/laptop/install.sh 'hosszu-jelszo'     # nyilvános, jelszóval
 ```
 
 A szkript háttérszolgáltatásként telepíti a programot és egy ingyenes Cloudflare-alagutat (fiók és
-router-beállítás nélkül). A végén kiírja a nyilvános `https://….trycloudflare.com` címet. Bekapcsoláskor magától
+router-beállítás nélkül). **Óránként magától frissít** a legújabb verzióra (a nyilvános cím közben nem változik); ha egy új verzió nem indulna el, visszaáll az előzőre. A végén kiírja a nyilvános `https://….trycloudflare.com` címet. Bekapcsoláskor magától
 indul, összeomlás után újraindul, és legfeljebb 6 GB memóriát használhat (valójában kb. 50–80 MB-ot).
 
 | Parancs | |

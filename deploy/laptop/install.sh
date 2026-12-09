@@ -7,6 +7,7 @@
 # What it sets up (systemd user services, no root needed except one 'loginctl enable-linger'):
 #   osint-vault.service         the app on 127.0.0.1:8080, restarts by itself, at most 6 GB RAM
 #   osint-vault-tunnel.service  cloudflared: a https://….trycloudflare.com address that reaches the app
+#   osint-vault-update.timer    hourly: downloads the newest version and restarts the app (same address)
 # Both start when the laptop boots. The public address:  bash deploy/laptop/install.sh --url
 # Stop: systemctl --user stop osint-vault-tunnel osint-vault   ·   remove: bash deploy/laptop/install.sh --remove
 set -euo pipefail
@@ -27,8 +28,9 @@ if [ "${1:-}" = "--url" ]; then
   exit 0
 fi
 if [ "${1:-}" = "--remove" ]; then
-  systemctl --user disable --now osint-vault-tunnel osint-vault 2>/dev/null || true
-  rm -f "$UNIT_DIR/osint-vault.service" "$UNIT_DIR/osint-vault-tunnel.service" "$UNIT_DIR/osint-vault.env"
+  systemctl --user disable --now osint-vault-update.timer osint-vault-tunnel osint-vault 2>/dev/null || true
+  rm -f "$UNIT_DIR/osint-vault.service" "$UNIT_DIR/osint-vault-tunnel.service" "$UNIT_DIR/osint-vault.env" \
+        "$UNIT_DIR/osint-vault-update.service" "$UNIT_DIR/osint-vault-update.timer"
   systemctl --user daemon-reload
   echo "Eltávolítva. (A program mappája megmaradt: $APP_DIR)"; exit 0
 fi
@@ -102,8 +104,34 @@ MemoryMax=1G
 WantedBy=default.target
 EOF
 
+cat > "$UNIT_DIR/osint-vault-update.service" <<EOF
+[Unit]
+Description=The OSINT Vault self-update
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $APP_DIR/deploy/laptop/update.sh
+EOF
+
+cat > "$UNIT_DIR/osint-vault-update.timer" <<EOF
+[Unit]
+Description=The OSINT Vault self-update, hourly
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
 systemctl --user daemon-reload
 systemctl --user enable --now osint-vault.service osint-vault-tunnel.service
+systemctl --user enable --now osint-vault-update.timer || true
+# a re-run picks up the newest code at once (the tunnel keeps its address)
+systemctl --user try-restart osint-vault.service || true
 # keep running after logout and start at boot without logging in
 if ! loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q yes; then
   echo "Bekapcsoláskor induljon akkor is, ha nem lépsz be (egyszer kér jelszót):"
@@ -121,3 +149,4 @@ else
 fi
 if [ -z "$PASSWORD" ]; then echo "Figyelem: jelszó nélkül fut, bárki használhatja. Jelszóval: bash $0 'hosszu-jelszo'"; fi
 echo "A cím minden újraindításkor változik. Lekérdezés:  bash $0 --url"
+echo "Automatikus frissítés: óránként (napló: journalctl --user -u osint-vault-update)"

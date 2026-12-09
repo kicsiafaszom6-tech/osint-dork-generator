@@ -2679,6 +2679,12 @@ class TestHardening(unittest.TestCase):
         r = subprocess.run(["bash", os.path.join(ROOT, "deploy", "laptop", "install.sh"), "rovid"], capture_output=True, text=True,
                            encoding="utf-8", stdin=subprocess.DEVNULL, env=dict(ENV, HOME=tempfile.mkdtemp()))
         self.assertEqual(r.returncode, 1); self.assertIn("12 karakteres", r.stdout)       # refuses a short password, changes nothing
+        r = subprocess.run(["bash", "-n", os.path.join(ROOT, "deploy", "laptop", "update.sh")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        src = open(os.path.join(ROOT, "deploy", "laptop", "install.sh"), encoding="utf-8").read()
+        self.assertIn("osint-vault-update.timer", src); self.assertIn("OnUnitActiveSec=1h", src)
+        upd = open(os.path.join(ROOT, "deploy", "laptop", "update.sh"), encoding="utf-8").read()
+        self.assertIn("--ff-only", upd); self.assertIn("reset -q --hard", upd)     # never overwrites local edits; rolls back a broken update
 
     def test_cross_site_requests_blocked(self):
         p = self.start()
