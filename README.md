@@ -26,7 +26,7 @@ python3 dork.py --help   # az összes kapcsoló
 | `--ti`, `--tracking`, `--practical`, `--metadata`, `--ai`, `--socmint`, `--weblayers`, `--forensics`, `--legal`, `--book` | Khera, Prasad & Kwanoran (2024) |
 | `--selftest` | ellenőrzi a Pythont, a platformot és a vágólapot |
 
-### Új funkciók (v2.1–v3.2)
+### Új funkciók (v2.1–v3.3)
 
 | Kapcsoló | Menü | Mit csinál |
 |---|---|---|
@@ -71,6 +71,15 @@ python3 dork.py --help   # az összes kapcsoló
 | `--report <domain> [fájl]` | 61 | **teljes domain-riport**: WHOIS, DNS, e-mail-biztonság, weboldal-ellenőrzés, aldomainek és archívum egyszerre, a legfontosabb megállapításokkal kezdve, Markdown-fájlba (a weben letölthető) |
 | `--idtime <ID\|link>` | 62 | **ID → létrehozás ideje**: Discord-, X/Twitter-, Instagram-, TikTok- és Mastodon-azonosítókba kódolt időbélyeg, ezredmásodpercre – akkor is, ha a dátumot elrejtették |
 | `--textinspect <szöveg\|->` | 63 | **rejtett szöveg-vizsgáló**: láthatatlan karakterek, irány-felülírás (kamu fájlkiterjesztés), „tag” karakterekbe rejtett üzenet, kevert ábécé (cirill „а” a latin helyett), punycode; megtisztított változat. Kilépési kód: 2, ha talált valamit |
+| `--takeover <domain>` | 64 | **aldomain-átvétel**: az összes aktív aldomain (tanúsítvány-naplókból) CNAME-rekordja – ha megszűnt GitHub Pages / Heroku / S3 / Azure / Shopify … szolgáltatásra mutat, bárki átveheti. Csak bizonyítékkal jelez (NXDOMAIN vagy a szolgáltató hibaüzenete). Kilépési kód: 2, ha talált |
+| `--tls <host>` | 65 | **TLS-tanúsítvány**: kiadó, lejárat, protokoll, titkosítás, ujjlenyomat, és milyen **más domainek** vannak ugyanazon a tanúsítványon (ugyanaz az üzemeltető); Censys/Shodan link ugyanerre a tanúsítványra |
+| `--favicon <url>` | 66 | **favicon-lenyomat** (MurmurHash3, ahogy a Shodan számolja): ugyanaz az ikon más IP-címeken – a CDN mögé rejtett valódi szerver, teszt- és admin-felületek, ugyanannak a csalónak a többi oldala (Shodan, FOFA, ZoomEye, Censys) |
+| `--emailcheck <cím>` | 67 | **e-mail-cím vizsgálat**: létezik-e a domain, fogad-e levelet (MX, „null MX”), eldobható / álcázó szolgáltatás, szerepkör-cím, ingyenes vagy céges, melyik levelezőrendszer (Google, Microsoft 365, Proton …), Gmail-pont és „+” alias; Gravatar-lenyomat és 10 kész keresés (HIBP, Epieos, GitHub-commitok, PGP-kulcs, Intelligence X …). Levelet nem küld |
+| `--puzzle <szöveg\|-> [--key K]` | 68 | **rejtvény-labor / titkosítás-törő** (Cicada 3301 szint): Base64/32/85, hex, bináris, decimális, oktális, Morse, A1Z26, URL, ROT13/ROT47, minden Caesar-eltolás, Atbash, **Vigenère kulcs nélkül is** (egyezési index + betűpár-statisztika, angol és magyar szövegre), egybájtos XOR; valószínűség szerint rangsorolva, betűgyakorisággal. Zajra nem ad hamis „megfejtést” |
+| `--runes <szöveg> [--key K]` | 69 | **Gematria Primus** (a Liber Primus ábécéje): 29 rúna ↔ latin, prímértékek, szavankénti prímösszeg; kipróbálja az eltolást, az Atbash-t, a Vigenère-kulcsot (pl. DIVINITY) és a φ(prím) folyamot |
+| `--pgp <fájl\|->` | 70 | **PGP-elemző**: aláírt üzenet szövege, aláíró kulcs azonosítója és ujjlenyomata, dátum, algoritmus, kulcs-ujjlenyomat (ugyanaz, mint a `gpg`-é), felhasználó, CRC24-ellenőrzés, tömörített üzenet kibontása; kulcsszerver-linkek |
+| `--stego <fájl>` | 71 | **szteganográfia**: adat a kép/fájl vége után (JPEG, PNG, GIF, PDF), PNG/JPEG szöveges metaadat, beágyazott ZIP/RAR/7z/PDF/kép/program, a képpontok legalsó bitjeibe rejtett szöveg (LSB), érdekes szövegrészek; a weben a fájl nem töltődik fel. Kilépési kód: 2, ha talált valamit |
+| `--doctor` | 72 | **rendszerállapot / orvos**: mind a 8 külső forrás (DNS, tartalék DNS, crt.sh, Cert Spotter, Wayback, RDAP, HIBP, GitHub) és a belső funkciók öntesztje, automatikus javítással (`--no-fix`: csak ellenőrzés). Kilépési kód: 2, ha valami nem működik |
 | `--totp-setup` | – | kétlépcsős belépés kulcsa a webes felülethez (lásd lent) |
 
 Példák:
@@ -89,7 +98,18 @@ python3 dork.py --ip 192.168.0.0/22
 python3 dork.py --mailheaders gyanus-level.eml
 python3 dork.py --geo "47.4979, 19.0402  48.2082, 16.3738"   # két pont: távolság
 python3 dork.py --evidence felvetel.mp4 "Kossuth tér, 14:05" && python3 dork.py --verify felvetel.mp4.evidence.json
+python3 dork.py --puzzle "Uryyb jbeyq"                     # -> ROT13: Hello world
+python3 dork.py --puzzle - < titkos.txt --key cicada
+python3 dork.py --runes "A WARNING BELIEVE NOTHING"         # rúnák + prímösszeg
+python3 dork.py --stego gyanus-kep.png
+python3 dork.py --emailcheck valaki@example.com
+python3 dork.py --doctor
 ```
+
+**Önjavítás:** ha egy külső forrás átmenetileg nem válaszol, a program kis szünettel újrapróbálja; ha háromszor
+egymás után hibázik, egy percig pihenteti (nem lassít), és közben a legutóbbi (legfeljebb 24 órás) jó választ adja;
+az aldomainekhez tartalék forrásra (Cert Spotter), a DNS-hez tartalék szolgáltatóra (Cloudflare) vált. A webszerver
+összeomlás után magától újraindul, a weboldal pedig egy átmeneti hibánál magától újrapróbálkozik.
 
 A hash-azonosítás a formátum és a hossz alapján tippel (pl. a 32 hexa karakter lehet MD5 vagy NTLM is);
 a hash egyirányú, nem visszafejthető.
@@ -97,7 +117,7 @@ a hash egyirányú, nem visszafejthető.
 A kapcsolós mód nem törli a képernyőt és nem vár Enterre, így a kimenet fájlba vagy csővezetékbe irányítható
 (pl. `python3 dork.py --list > dorkok.txt`). A színeket a `NO_COLOR=1` környezeti változó kapcsolja ki.
 
-## Webes felület (v3.2)
+## Webes felület (v3.3)
 
 **Mindig friss:** a nyitva hagyott oldal 5 percenként (és amikor visszaváltasz a lapra) megnézi, van-e új verzió a szerveren. Ha van, alul megjelenik az „Új verzió érhető el – Frissítés” sáv; ha a lap a háttérben volt, magától újratölt. A kedvencek és a napló megmaradnak.
 
@@ -108,7 +128,7 @@ python3 dork.py --serve                 # http://localhost:8080 — csak erről 
 python3 dork.py --serve --port 9000
 ```
 
-A kezdőlap témák szerint mutatja a funkciókat (Dorkok · Felderítés · Elemzés · Vizsgálat · Munka), funkciókeresővel és a
+A kezdőlap témák szerint mutatja a funkciókat (Dorkok · Felderítés · Elemzés · Vizsgálat · Rejtvény-labor · Munka), funkciókeresővel és a
 legutóbb használtakkal; telefonon a ☰ gomb nyitja a menüt. Minden oldal saját címet kap (pl. `/#phone`), így a
 Vissza gomb és a könyvjelzők is működnek. A talált linkek (URL, domain, IP, hash → VirusTotal, CVE → NVD, a napló
 linkjei) egy koppintásra megnyílnak.
@@ -160,6 +180,11 @@ Védelem a szerveren:
 | csak publikus címek a weboldal-ellenőrzőben, minden átirányításnál újra ellenőrizve | belső hálózat letapogatása (SSRF) |
 | csak olvasható konténer, `nobody` felhasználó, nincs Linux-jogosultság, memória- és folyamatkorlát | ha valami mégis rosszul sül el, ne tudjon továbbterjedni |
 | az app csak a Caddy felől érhető el | közvetlen támadás a Python-szerver ellen |
+| Host-fejléc ellenőrzés (`OSINT_VAULT_ALLOWED_HOSTS`) | DNS-rebinding: idegen oldal nem érheti el a helyi szervert |
+| idegen oldalról indított kérések tiltása (Sec-Fetch-Site) | más weboldal nem használhatja a te nevedben |
+| kérés-csempészés (Transfer-Encoding, dupla Content-Length) és túl hosszú kérés elutasítása | HTTP request smuggling, memória-kimerítés |
+| kapcsolatkorlát IP-nként (32) és összesen (256), külső lekérdezések korlátja (40 / 10 perc / IP) | kapcsolat-elárasztás, a szerver kihasználása mások ellen |
+| automatikus újrapróbálás, pihentetés, tartalék források, a szerver újraindul összeomlás után | kiesés, ha egy külső szolgáltatás vagy maga a szerver hibázik |
 
 Százszázalékos védelem nincs: a legfontosabb a hosszú, egyedi jelszó és az, hogy a szerver operációs rendszere is
 frissüljön (Ubuntu: `sudo apt install unattended-upgrades`).
@@ -186,6 +211,7 @@ OSINT_VAULT_PASSWORD='valami-eros-jelszo' python3 dork.py --serve --host 0.0.0.0
 | `OSINT_VAULT_TOTP_SECRET` | — | kétlépcsős belépés (jelszó + 6 jegyű kód a telefonról); kulcs: `python3 dork.py --totp-setup`. Bekapcsolva a Basic auth nem működik, egy kód csak egyszer használható |
 | `OSINT_VAULT_TRUST_PROXY` | — | `1`: a kliens IP-címét és a HTTPS-t a saját proxytól (X-Forwarded-*) veszi; csak proxy mögött |
 | `OSINT_VAULT_WEBCHECK_PRIVATE` | — | `1`: a weboldal-ellenőrző belső címeket is vizsgálhat (alapból tiltva) |
+| `OSINT_VAULT_ALLOWED_HOSTS` | — | vesszővel elválasztott domainnevek, amelyeken a felület elérhető (pl. `osint.pelda.hu`). Jelszó nélkül csak `localhost` és IP-cím működik (DNS-rebinding elleni védelem); jelszóval minden név, hacsak itt meg nem adod |
 
 A `/healthz` végpont jelszó nélkül is válaszol (`ok`), ezt használja a Docker és a frissítő.
 
@@ -199,6 +225,13 @@ Termuxon a `pkg install termux-api` és a Termux:API alkalmazás kell hozzá.
 
 ```bash
 python3 -m unittest discover -s tests -v
+```
+
+Tömeges teszt (véletlen és rosszindulatú bemenetek minden végpontra és funkcióra, plusz tulajdonság-ellenőrzés,
+pl. hogy a titkosítás oda-vissza ugyanazt adja):
+
+```bash
+python3 tests/fuzz_all.py 20000        # a GitHub Actions minden változtatásnál 400 000 esettel futtatja
 ```
 
 A tesztek nem nyitnak böngészőt és nem írnak a vágólapra; a webszervert egy szabad helyi porton indítják. A GitHub Actions Linuxon, Windowson és macOS-en is lefuttatja őket, és a Docker-képet is felépíti és kipróbálja.

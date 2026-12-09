@@ -11,6 +11,7 @@ services:
       OSINT_VAULT_PASSWORD: ${OSINT_VAULT_PASSWORD:?Állíts be jelszót a .env fájlban (OSINT_VAULT_PASSWORD)}
       OSINT_VAULT_TRUST_PROXY: "1"          # the client IP / HTTPS info comes from Caddy below
       OSINT_VAULT_TOTP_SECRET: ${OSINT_VAULT_TOTP_SECRET:-}   # optional two-factor login (python3 dork.py --totp-setup)
+      OSINT_VAULT_ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}         # optional: only answer on these names (comma separated)
     expose: ["8080"]                        # reachable only through Caddy, never directly
     read_only: true
     tmpfs: [/tmp]

@@ -108,10 +108,35 @@ jobs:
           python -c "import dork; r = dork.password_check('password'); print('password:', r['pwned']); assert r['pwned'] and r['pwned'] > 1000"
           python -c "import dork, secrets; r = dork.password_check(secrets.token_urlsafe(24)); print('random:', r['pwned']); assert r['pwned'] == 0"
           echo "::endgroup::"
+          echo "::group::new recon tools"
+          python dork.py --tls python.org || [ $? -eq 2 ]
+          python dork.py --favicon https://www.python.org || true
+          python dork.py --emailcheck someone@python.org || [ $? -eq 2 ]
+          python dork.py --takeover python.org || [ $? -eq 2 ]
+          echo "::endgroup::"
+          echo "::group::doctor (all outside sources + self-test)"; python dork.py --doctor || [ $? -eq 2 ]; echo "::endgroup::"
+
+  mass-test:
+    # 400 000 random and hostile inputs against every web route and function, plus 100 000 property checks.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 2, 3, 4]          # 4 x 100 000 cases in parallel = 400 000
+    env:
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: 100 000 cases (seed ${{ matrix.seed }})
+        run: python tests/fuzz_all.py 100000 ${{ matrix.seed }}
 
   publish:
     # Only main, and only after every test above passed: the server's updater receives tested images only.
-    needs: [test, docker]
+    needs: [test, docker, mass-test]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
