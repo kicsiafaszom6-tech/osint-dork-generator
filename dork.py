@@ -2630,13 +2630,14 @@ def _pinned_socket(host: str, port: int, timeout):
     import socket
     ips, why = _wc_check_host(host)
     if why: raise OSError(why)
-    err: Optional[OSError] = None
+    errs: List[str] = []
     for ip in ips:
         try:
             return socket.create_connection((ip, port), timeout)
         except OSError as e:
-            err = e
-    raise err if err else OSError(f"A domain nem oldható fel: {host}")
+            errs.append(f"{ip}: {e.strerror or e}")
+    if len(errs) == 1: raise OSError(errs[0])
+    raise OSError("egyik cím sem válaszolt (" + "; ".join(errs[:4]) + ")")
 
 
 class _PinnedHTTP(http.client.HTTPConnection):

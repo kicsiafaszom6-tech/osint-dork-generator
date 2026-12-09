@@ -1934,6 +1934,13 @@ class TestWebCheck(unittest.TestCase):
         with mock.patch.object(dork, "_wc_check_host", lambda h: (["2001:db8::1"], None)), \
                 mock.patch.object(so, "create_connection", fake_connect):
             self.assertRaises(OSError, dork._pinned_socket, "x.example", 443, 3)
+        def refuse(addr, timeout=None):
+            raise OSError(111 if "." in addr[0] else 101, "Connection refused" if "." in addr[0] else "Network is unreachable")
+        with mock.patch.object(dork, "_wc_check_host", lambda h: (["2001:db8::1", "93.184.216.34"], None)), \
+                mock.patch.object(so, "create_connection", refuse):
+            with self.assertRaises(OSError) as cm:
+                dork._pinned_socket("x.example", 443, 3)
+        self.assertIn("93.184.216.34: Connection refused", str(cm.exception))      # the real cause is not hidden
 
     def test_web_route_and_cli(self):
         base = self.site("vuln")
