@@ -760,6 +760,9 @@ def action_help():
         ("--hash <fájl|szöveg|->", "MD5 / SHA-1 / SHA-256 / SHA-512"),
         ("--typo <domain>", "elgépelt / megtévesztő domainváltozatok (typosquatting)"),
         ("--phone <szám>", "telefonszám: formátumok, ország, dorkok"),
+        ("--exif <kép>", "EXIF: kamera, dátum, GPS + térképlinkek"),
+        ("--time <érték>", "időbélyeg: Unix, FILETIME, WebKit, ISO, e-mail dátum, most"),
+        ("--note <szöveg>", "bejegyzés a nyomozási naplóba (--notes: kiírja)"),
         ("--serve", "webes felület (--host, --port; jelszó: OSINT_VAULT_PASSWORD)"),
         ("--version", "verzió"),
         ("-h, --help", "ez a súgó"),
@@ -2163,6 +2166,334 @@ def action_phone(raw: Optional[str] = None):
 
 
 # ══════════════════════════════════════════════════════
+# EXTENSIONS — EXIF metadata, time converter, case notes
+# ══════════════════════════════════════════════════════
+_EXIF_TAGS = {0x010E: "Leírás", 0x010F: "Gyártó", 0x0110: "Típus", 0x0112: "Tájolás", 0x0131: "Szoftver",
+              0x0132: "Módosítva", 0x013B: "Szerző", 0x8298: "Szerzői jog", 0x9003: "Készült",
+              0x9004: "Digitalizálva", 0x9010: "Időzóna", 0x9011: "Időzóna (készítés)",
+              0x829A: "Expozíció", 0x829D: "Rekesz", 0x8827: "ISO", 0x920A: "Gyújtótávolság",
+              0xA002: "Szélesség (px)", 0xA003: "Magasság (px)", 0xA420: "Kép azonosító",
+              0xA430: "Tulajdonos", 0xA431: "Váz sorozatszám", 0xA433: "Objektív gyártó", 0xA434: "Objektív"}
+_EXIF_ORDER = list(_EXIF_TAGS)
+_TYPE_SIZE = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8}
+
+
+def _tiff_ifd(t: bytes, off: int, le: bool):
+    """Read one IFD -> {tag: value}. Raises (IndexError, ValueError, struct.error) on malformed data."""
+    import struct
+    e = "<" if le else ">"
+    n = struct.unpack_from(e + "H", t, off)[0]
+    if n > 512: raise ValueError("too many entries")
+    out = {}
+    for i in range(n):
+        tag, typ, cnt, raw = struct.unpack_from(e + "HHI4s", t, off + 2 + i * 12)
+        size = _TYPE_SIZE.get(typ)
+        if not size or cnt > 1 << 16: continue
+        if size * cnt <= 4:
+            data = raw[:size * cnt]
+        else:
+            p = struct.unpack(e + "I", raw)[0]
+            if p + size * cnt > len(t): continue
+            data = t[p:p + size * cnt]
+        if typ == 2:
+            v = data.split(b"\0", 1)[0].decode("utf-8", "replace").strip(_WS)
+        elif typ in (1, 7):
+            v = data
+        elif typ in (3, 4, 9):
+            f = {3: "H", 4: "I", 9: "i"}[typ]
+            v = list(struct.unpack(e + f * cnt, data))
+        else:
+            f = "I" if typ == 5 else "i"
+            nums = struct.unpack(e + f * (2 * cnt), data)
+            v = [(nums[k], nums[k + 1]) for k in range(0, len(nums), 2)]
+        out[tag] = (typ, v)
+    return out
+
+
+def _rat(r) -> float:
+    return r[0] / r[1] if r[1] else 0.0
+
+
+# number formatting shared, rule for rule, with parseExif() in the web page (half-up rounding, %g)
+_half_up = lambda x, k: __import__("math").floor(x * 10 ** k + 0.5) / 10 ** k
+_fixed = lambda x, k: (f"{_half_up(x, k):.{k}f}".rstrip("0").rstrip(".") if k else str(int(_half_up(x, 0))))
+_WS = " \t\r\n\x0b\x0c"
+
+
+def parse_exif(data: bytes) -> Optional[dict]:
+    """EXIF from JPEG (APP1) or raw TIFF bytes: {'fields': [(name, value)], 'gps': (lat, lon) | None}.
+    None when there is no EXIF block. Never raises on malformed input."""
+    import struct
+    t = None
+    if data[:2] == b"\xff\xd8":
+        i = 2
+        while i + 4 <= len(data) and data[i] == 0xFF:
+            marker, ln = data[i + 1], struct.unpack_from(">H", data, i + 2)[0]
+            if marker == 0xE1 and data[i + 4:i + 10] == b"Exif\0\0":
+                t = data[i + 10:i + 2 + ln]; break
+            if marker in (0xDA, 0xD9) or ln < 2: break
+            i += 2 + ln
+    elif data[:4] in (b"II*\0", b"MM\0*"):
+        t = data
+    if not t or t[:2] not in (b"II", b"MM"): return None
+    le = t[:2] == b"II"
+    try:
+        ifd0 = _tiff_ifd(t, struct.unpack_from("<I" if le else ">I", t, 4)[0], le)
+    except (IndexError, ValueError, struct.error):
+        return None
+    tags = dict(ifd0)
+    gps_raw = {}
+    for ptr, target in ((0x8769, tags), (0x8825, gps_raw)):
+        if ptr in ifd0 and ifd0[ptr][0] == 4:
+            try:
+                target.update(_tiff_ifd(t, ifd0[ptr][1][0], le))
+            except (IndexError, ValueError, struct.error):
+                pass
+    fields: List[Tuple[str, str]] = []
+    for tag in _EXIF_ORDER:
+        if tag not in tags: continue
+        typ, v = tags[tag]
+        if typ == 2:
+            s = v
+        elif typ in (5, 10) and v:
+            x = _rat(v[0])
+            s = (f"1/{_fixed(1 / x, 0)} s" if 0 < x < 1 else f"{x:g} s") if tag == 0x829A else \
+                f"f/{_half_up(x, 1):.1f}" if tag == 0x829D else f"{x:g} mm" if tag == 0x920A else f"{x:g}"
+        elif typ in (3, 4, 9) and v:
+            s = str(v[0])
+        else:
+            continue
+        if s: fields.append((_EXIF_TAGS[tag], s))
+    gps = None
+    try:
+        if gps_raw.get(2, (0,))[0] == 5 and gps_raw.get(4, (0,))[0] == 5:
+            dms = lambda v: _rat(v[0]) + _rat(v[1]) / 60 + _rat(v[2]) / 3600
+            lat, lon = dms(gps_raw[2][1]), dms(gps_raw[4][1])
+            ref = lambda k, d: gps_raw[k][1].upper() if gps_raw.get(k, (0,))[0] == 2 else d
+            if ref(1, "N").startswith("S"): lat = -lat
+            if ref(3, "E").startswith("W"): lon = -lon
+            if -90 <= lat <= 90 and -180 <= lon <= 180 and (lat or lon):
+                gps = (_half_up(lat, 6), _half_up(lon, 6))
+                fields.append(("GPS", f"{_fixed(lat, 6)}, {_fixed(lon, 6)}"))
+                if gps_raw.get(6, (0,))[0] == 5 and gps_raw[6][1]:
+                    below = gps_raw.get(5, (0,))[0] in (1, 7) and gps_raw[5][1][:1] == b"\1"
+                    alt = _rat(gps_raw[6][1][0]) * (-1 if below else 1)
+                    fields.append(("Magasság", f"{alt:g} m"))
+    except (IndexError, TypeError, ZeroDivisionError):
+        gps = None
+    return {"fields": fields, "gps": gps}
+
+
+def gps_links(lat: float, lon: float) -> List[Tuple[str, str]]:
+    return [("Google Maps", f"https://www.google.com/maps?q={lat},{lon}"),
+            ("OpenStreetMap", f"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=17/{lat}/{lon}"),
+            ("Google Street View", f"https://www.google.com/maps/@?api=1&map_action=pano&viewpoint={lat},{lon}")]
+
+
+def action_exif(path: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  EXIF-OLVASÓ{C.RESET} {C.GRAY}— kamera, dátum, GPS egy JPEG/TIFF fájlból{C.RESET}\n")
+    while path is None:
+        v = prompt("Kép elérési útja (0 = vissza):").strip('"\'')
+        if v in ("0", ""): return
+        if os.path.isfile(v): path = v
+        else: warn("Nincs ilyen fájl.")
+    try:
+        with open(path, "rb") as f:
+            data = f.read(64 * 1024 * 1024)
+    except OSError as e:
+        err(str(e)); pause(); return
+    ex = parse_exif(data)
+    if not ex or not ex["fields"]:
+        warn("Nincs EXIF-metaadat a fájlban (vagy nem JPEG/TIFF; a közösségi oldalak általában törlik)."); pause(); return
+    for k, v in ex["fields"]:
+        print(f"  {C.GRAY}{k + ':':<20}{C.RESET} {C.BOLD}{v}{C.RESET}")
+    print()
+    if ex["gps"]:
+        links = gps_links(*ex["gps"])
+        print_links(links); print()
+        if not CLI_MODE: pick_links(links)
+    else:
+        info("Nincs GPS-koordináta a képen."); pause()
+
+
+def _last_sunday(year: int, month: int) -> int:
+    import calendar
+    last = calendar.monthrange(year, month)[1]
+    return last - (calendar.weekday(year, month, last) + 1) % 7
+
+
+def _nth_sunday(year: int, month: int, n: int) -> int:
+    import calendar
+    first = (6 - calendar.weekday(year, month, 1)) % 7 + 1
+    return first + 7 * (n - 1)
+
+
+def _zone_offset(zone: str, utc) -> Tuple[int, str]:
+    """Hours offset and abbreviation by the EU (since 1996) / US (since 1987) daylight-saving rules,
+    so no tz database is needed (Windows Python ships none)."""
+    import datetime
+    y = utc.year
+    if zone == "eu":
+        start = datetime.datetime(y, 3, _last_sunday(y, 3), 1, tzinfo=datetime.timezone.utc)
+        end = datetime.datetime(y, 10, _last_sunday(y, 10), 1, tzinfo=datetime.timezone.utc)
+        return (2, "CEST") if start <= utc < end else (1, "CET")
+    if zone == "us":   # New York: 2:00 local on the 2nd Sunday of March .. 2:00 local on the 1st Sunday of Nov
+        if y >= 2007:
+            start = datetime.datetime(y, 3, _nth_sunday(y, 3, 2), 7, tzinfo=datetime.timezone.utc)
+            end = datetime.datetime(y, 11, _nth_sunday(y, 11, 1), 6, tzinfo=datetime.timezone.utc)
+        else:      # 1987-2006: 1st Sunday of April .. last Sunday of October
+            start = datetime.datetime(y, 4, _nth_sunday(y, 4, 1), 7, tzinfo=datetime.timezone.utc)
+            end = datetime.datetime(y, 10, _last_sunday(y, 10), 6, tzinfo=datetime.timezone.utc)
+        return (-4, "EDT") if start <= utc < end else (-5, "EST")
+    return 0, "UTC"
+
+
+def _ago(seconds: float) -> str:
+    s = abs(seconds)
+    for unit, n in (("éve", 365.25 * 86400), ("napja", 86400), ("órája", 3600), ("perce", 60)):
+        if s >= n:
+            v = int(s // n)
+            return f"{v} {unit}" if seconds >= 0 else f"{v} {unit.replace('éve', 'év').replace('napja', 'nap').replace('órája', 'óra').replace('perce', 'perc')} múlva"
+    return "most"
+
+
+_DAYS_HU = ("hétfő", "kedd", "szerda", "csütörtök", "péntek", "szombat", "vasárnap")
+
+
+def parse_time(text: str, now=None) -> Optional[dict]:
+    """Unix s/ms/µs, Windows FILETIME, WebKit/Chrome time, ISO 8601, 'YYYY-MM-DD HH:MM[:SS]', EXIF
+    'YYYY:MM:DD HH:MM:SS' or 'most'/'now' -> the moment in many formats. Naive local times are Budapest time."""
+    import datetime
+    import email.utils
+    utc = datetime.timezone.utc
+    now = now or datetime.datetime.now(utc)
+    s = (text or "").strip()
+    if not s or len(s) > 64: return None
+    source = None
+    epoch1601 = datetime.datetime(1601, 1, 1, tzinfo=utc)
+    lo, hi = datetime.datetime(1970, 1, 1, tzinfo=utc), datetime.datetime(2200, 1, 1, tzinfo=utc)
+    try:
+        if s.lower() in ("most", "now"):
+            dt, source = now, "most"
+        elif re.fullmatch(r"-?\d{1,19}(\.\d+)?", s):
+            n = float(s) if "." in s else int(s)
+            digits = len(s.lstrip("-").split(".")[0])
+            if digits <= 11: dt, source = datetime.datetime.fromtimestamp(n, utc), "Unix-idő (másodperc)"
+            elif digits <= 14: dt, source = datetime.datetime.fromtimestamp(n / 1000, utc), "Unix-idő (ezredmásodperc)"
+            elif digits <= 16:
+                cand = datetime.datetime.fromtimestamp(n / 1e6, utc)
+                if lo <= cand < hi: dt, source = cand, "Unix-idő (mikroszekundum)"
+                else: dt, source = epoch1601 + datetime.timedelta(microseconds=n), "WebKit / Chrome idő (µs 1601 óta)"
+            elif digits == 17:
+                dt, source = epoch1601 + datetime.timedelta(microseconds=n), "WebKit / Chrome idő (µs 1601 óta)"
+            else:
+                dt, source = epoch1601 + datetime.timedelta(microseconds=n / 10), "Windows FILETIME (100 ns 1601 óta)"
+        else:
+            m = re.fullmatch(r"(\d{4})[-:.](\d{2})[-:.](\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?)?"
+                             r"\s*(Z|UTC|[+-]\d{2}:?\d{2})?", s, re.I)
+            if m:
+                y, mo, d, hh, mi, ss, frac, tz = m.groups()
+                naive = datetime.datetime(int(y), int(mo), int(d), int(hh or 0), int(mi or 0), int(ss or 0),
+                                          int((frac or "0").ljust(6, "0")))
+                if tz:
+                    if tz.upper() in ("Z", "UTC"): off = 0
+                    else:
+                        t2 = tz.replace(":", "")
+                        off = (int(t2[1:3]) * 60 + int(t2[3:5])) * (1 if t2[0] == "+" else -1)
+                    dt = (naive - datetime.timedelta(minutes=off)).replace(tzinfo=utc)
+                    source = "dátum időzónával"
+                else:   # Budapest local time: try both offsets, keep the consistent one
+                    dt = (naive - datetime.timedelta(hours=1)).replace(tzinfo=utc)
+                    if _zone_offset("eu", (naive - datetime.timedelta(hours=2)).replace(tzinfo=utc))[0] == 2:
+                        dt = (naive - datetime.timedelta(hours=2)).replace(tzinfo=utc)
+                    source = "dátum (budapesti idő)"
+            else:
+                p = email.utils.parsedate_tz(s)
+                if not p or p[9] is None: return None
+                dt = datetime.datetime.fromtimestamp(email.utils.mktime_tz(p), utc)
+                source = "RFC 2822 (e-mail fejléc)"
+    except (ValueError, OverflowError, OSError):
+        return None
+    if not datetime.datetime(1601, 1, 1, tzinfo=utc) <= dt < datetime.datetime(9999, 1, 1, tzinfo=utc): return None
+    rows = [("Felismerve", source), ("UTC", dt.strftime("%Y-%m-%d %H:%M:%S") + " UTC")]
+    for zone, label in (("eu", "Budapest"), ("us", "New York")):
+        h, abbr = _zone_offset(zone, dt)
+        rows.append((label, (dt + datetime.timedelta(hours=h)).strftime("%Y-%m-%d %H:%M:%S") + f" {abbr} (UTC{h:+d})"))
+    secs = (dt - lo).total_seconds()
+    ft = int((dt - epoch1601).total_seconds() * 10 ** 7)
+    iso = dt.isocalendar()
+    rows += [("ISO 8601", dt.isoformat().replace("+00:00", "Z")),
+             ("RFC 2822", email.utils.format_datetime(dt)),
+             ("Unix (s)", str(int(secs // 1))), ("Unix (ms)", str(int(secs * 1000 // 1))),
+             ("Windows FILETIME", str(ft)), ("WebKit / Chrome", str(ft // 10)),
+             ("Nap", f"{_DAYS_HU[dt.weekday()]}, {iso[1]}. hét, az év {dt.timetuple().tm_yday}. napja"),
+             ("Relatív", _ago((now - dt).total_seconds()))]
+    return {"input": s, "utc": dt, "rows": rows}
+
+
+def action_time(text: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  IDŐBÉLYEG-ÁTVÁLTÓ{C.RESET} {C.GRAY}— Unix, FILETIME, WebKit, ISO, e-mail dátum, időzónák{C.RESET}\n")
+    while text is None:
+        v = prompt("Időbélyeg vagy dátum (pl. 1700000000, 2024-03-31 02:30, most; 0 = vissza):")
+        if v in ("0", ""): return
+        if parse_time(v): text = v
+        else: warn("Nem ismerem fel ezt a formátumot.")
+    for k, v in parse_time(text)["rows"]:
+        print(f"  {C.GRAY}{k + ':':<18}{C.RESET} {C.BOLD}{v}{C.RESET}")
+    print()
+    pause()
+
+
+def notes_path() -> str:
+    return os.environ.get("OSINT_VAULT_NOTES") or os.path.join(os.path.expanduser("~"), "osint-naplo.md")
+
+
+def add_note(text: str, path: Optional[str] = None) -> str:
+    """Append a timestamped line to the Markdown case log; returns the line written."""
+    import datetime
+    text = " ".join((text or "").split())
+    if not text: raise ValueError("Üres bejegyzés.")
+    path = path or notes_path()
+    line = f"- **{datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}** {text}"
+    new = not os.path.exists(path) or os.path.getsize(path) == 0
+    with open(path, "a", encoding="utf-8") as f:
+        if new: f.write("# OSINT nyomozási napló\n\n")
+        f.write(line + "\n")
+    return line
+
+
+def read_notes(path: Optional[str] = None) -> List[str]:
+    path = path or notes_path()
+    if not os.path.exists(path): return []
+    with open(path, encoding="utf-8") as f:
+        return [l.rstrip("\n") for l in f if l.startswith("- ")]
+
+
+def action_notes(text: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  NYOMOZÁSI NAPLÓ{C.RESET} {C.GRAY}— {notes_path()}{C.RESET}\n")
+    if text is not None:
+        try:
+            ok("Mentve: " + add_note(text))
+        except (ValueError, OSError) as e:
+            err(str(e))
+        return
+    while True:
+        rows = read_notes()
+        for l in rows[-15:]: print("  " + l)
+        if not rows: print(f"  {C.GRAY}(még üres){C.RESET}")
+        print()
+        v = prompt("Új bejegyzés (0 = vissza):")
+        if v in ("0", ""): return
+        try:
+            ok("Mentve: " + add_note(v))
+        except OSError as e:
+            err(str(e)); pause(); return
+
+
+# ══════════════════════════════════════════════════════
 # WEB — built-in web interface (python dork.py --serve)
 # ══════════════════════════════════════════════════════
 WEB_PAGE = r"""<!DOCTYPE html>
@@ -2355,6 +2686,9 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <symbol id="i-hash" viewBox="0 0 24 24"><path d="M5 9h14M5 15h14M10 4 8 20M16 4l-2 16"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></symbol>
   <symbol id="i-typo" viewBox="0 0 24 24"><path d="M4 18 9 5l5 13M6 13h6"/><path d="M15 15c1.5-2 3-2 4.5 0s3 2 4.5 0" transform="translate(-3 2)"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 17-5-5-9 8"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5z"/><path d="M14 3v5h5M8 12h8M8 16h6"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
 </svg>
 
@@ -2383,9 +2717,12 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <button data-tab="ioc"><svg class="i"><use href="#i-shield"/></svg>IOC-kinyerő</button>
   <button data-tab="url"><svg class="i"><use href="#i-link"/></svg>URL-elemző</button>
   <button data-tab="hash"><svg class="i"><use href="#i-hash"/></svg>Hash</button>
+  <button data-tab="exif"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
+  <button data-tab="time"><svg class="i"><use href="#i-clock"/></svg>Időbélyeg</button>
   <button data-tab="codec"><svg class="i"><use href="#i-code"/></svg>Kódolás</button>
   <button data-tab="ops"><svg class="i"><use href="#i-ops"/></svg>Operátorok</button>
   <div class="nav-group">Tudás</div>
+  <button data-tab="notes"><svg class="i"><use href="#i-note"/></svg>Napló</button>
   <button data-tab="ref"><svg class="i"><use href="#i-book"/></svg>Tudástár</button>
   <button data-tab="export"><svg class="i"><use href="#i-down"/></svg>Export</button>
 </nav>
@@ -2510,6 +2847,34 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <div id="hash-out"></div>
 </section>
 
+<section id="tab-exif" hidden>
+  <div class="sec-head"><h2>EXIF-olvasó</h2>
+    <p>Kamera, objektív, dátum és GPS-koordináta JPEG/TIFF képekből. A kép nem töltődik fel: a böngésződ olvassa ki. A közösségi oldalak a feltöltött képekből általában törlik ezeket.</p></div>
+  <div class="panel"><label for="exif-file">Kép</label><input id="exif-file" type="file" accept="image/jpeg,image/tiff,.jpg,.jpeg,.tif,.tiff"></div>
+  <p class="msg" id="exif-msg"></p>
+  <div id="exif-out"></div>
+</section>
+
+<section id="tab-time" hidden>
+  <div class="sec-head"><h2>Időbélyeg-átváltó</h2>
+    <p>Unix-idő (s / ms / µs), Windows FILETIME, WebKit/Chrome, ISO 8601, EXIF-dátum, e-mail fejléc vagy „most”. Időzóna nélküli dátumot budapesti időnek vesz.</p></div>
+  <div class="panel"><label for="time-q">Érték</label><input id="time-q" placeholder="1700000000 · 2024-03-31 14:30 · Tue, 14 Nov 2023 22:13:20 +0000 · most" autocomplete="off" spellcheck="false"></div>
+  <p class="msg" id="time-msg"></p>
+  <div id="time-out"></div>
+</section>
+
+<section id="tab-notes" hidden>
+  <div class="sec-head"><h2>Nyomozási napló</h2>
+    <p>Időbélyeges jegyzetek a nyomozáshoz. Csak ebben a böngészőben tárolódnak; Markdownként letölthető. A dorkok „Naplóba” gombja is ide ír.</p></div>
+  <div class="panel">
+    <label for="note-text">Új bejegyzés</label>
+    <textarea id="note-text" rows="3" placeholder="Mit találtál, hol, milyen kereséssel …"></textarea>
+    <div class="acts"><button type="button" class="btn" id="note-add">Hozzáadás</button></div>
+  </div>
+  <div class="acts" id="notes-acts"></div>
+  <p class="msg" id="notes-msg"></p><div class="list" id="notes-list"></div>
+</section>
+
 <section id="tab-codec" hidden>
   <div class="sec-head"><h2>Dekódoló / kódoló</h2>
     <p>Base64, URL, hex, bináris, HTML, JWT és ROT13 felismerése, valamint a hash típusának azonosítása.</p></div>
@@ -2590,7 +2955,7 @@ function dorkCard(d) {
   c.appendChild(el("code", "", d.dork));
   if (d.description) c.appendChild(el("div", "desc", d.description));
   const acts = el("div", "acts");
-  acts.append(openLink(d.search_url, "Keresés"), copyBtn(d.dork), favBtn(d));
+  acts.append(openLink(d.search_url, "Keresés"), copyBtn(d.dork), favBtn(d), noteBtn(d.dork));
   c.appendChild(acts);
   return c;
 }
@@ -2757,6 +3122,205 @@ async function loadCodec() {
       out.appendChild(c);
     }
   } catch (e) { if (!stale("codec", t)) msg.textContent = e.message; }
+}
+// ── case notes (localStorage) ──
+function notes() {
+  try { const v = JSON.parse(localStorage.getItem("osint-notes") || "[]"); return Array.isArray(v) ? v : []; }
+  catch (_) { return []; }
+}
+function saveNotes(list) { try { localStorage.setItem("osint-notes", JSON.stringify(list)); } catch (_) {} }
+function stamp(d) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function addNote(text) {
+  text = text.replace(/\s+/g, " ").trim();
+  if (!text) return false;
+  const list = notes(); list.push({t: stamp(new Date()), text}); saveNotes(list);
+  return true;
+}
+function noteBtn(text) {
+  const b = el("button", "btn small", "Naplóba");
+  b.type = "button";
+  b.addEventListener("click", () => {
+    addNote(text); b.textContent = "Naplóba ✓"; setTimeout(() => (b.textContent = "Naplóba"), 1500);
+  });
+  return b;
+}
+function notesMarkdown() {
+  return "# OSINT nyomozási napló\n\n" + notes().map((n) => `- **${n.t}** ${n.text}`).join("\n") + "\n";
+}
+function renderNotes() {
+  const list = $("notes-list"), acts = $("notes-acts"), msg = $("notes-msg"), all = notes();
+  list.replaceChildren(); acts.replaceChildren();
+  msg.className = "msg okmsg"; msg.textContent = all.length ? `${all.length} bejegyzés` : "Még nincs bejegyzés.";
+  if (all.length) {
+    const md = notesMarkdown();
+    const dl = el("a", "btn small", "Letöltés (.md)");
+    dl.href = "data:text/markdown;charset=utf-8," + encodeURIComponent(md); dl.download = "osint-naplo.md";
+    const cp = copyBtn(md); cp.textContent = "Összes másolása";
+    const clr = el("button", "btn small", "Napló törlése"); clr.type = "button";
+    clr.addEventListener("click", () => {
+      if (clr.dataset.sure) { saveNotes([]); renderNotes(); return; }
+      clr.dataset.sure = "1"; clr.textContent = "Biztosan? Kattints újra";
+      setTimeout(() => { delete clr.dataset.sure; clr.textContent = "Napló törlése"; }, 3000);
+    });
+    acts.append(dl, cp, clr);
+  }
+  all.slice().reverse().forEach((n, ri) => {
+    const i = all.length - 1 - ri, c = el("div", "card");
+    c.append(el("div", "desc", n.t), el("div", "", n.text));
+    const a = el("div", "acts"), del = el("button", "btn small", "Törlés"); del.type = "button";
+    del.addEventListener("click", () => { const l = notes(); l.splice(i, 1); saveNotes(l); renderNotes(); });
+    a.append(copyBtn(n.text), del); c.appendChild(a);
+    list.appendChild(c);
+  });
+}
+async function loadTime() {
+  const q = $("time-q").value.trim(), out = $("time-out"), msg = $("time-msg"), t = ticket("time");
+  out.replaceChildren(); msg.textContent = "";
+  if (!q) return;
+  try {
+    const d = await api(`/api/time?q=${enc(q)}`);
+    if (stale("time", t)) return;
+    out.replaceChildren();
+    const card = el("div", "card kv");
+    for (const r of d.rows) card.append(el("div", "k", r.name), el("div", "v", r.value));
+    out.appendChild(card);
+  } catch (e) { if (!stale("time", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+}
+// ── EXIF (parsed in the browser, same rules as parse_exif in dork.py) ──
+const EXIF_TAGS = [[0x010E, "Leírás"], [0x010F, "Gyártó"], [0x0110, "Típus"], [0x0112, "Tájolás"], [0x0131, "Szoftver"],
+  [0x0132, "Módosítva"], [0x013B, "Szerző"], [0x8298, "Szerzői jog"], [0x9003, "Készült"], [0x9004, "Digitalizálva"],
+  [0x9010, "Időzóna"], [0x9011, "Időzóna (készítés)"], [0x829A, "Expozíció"], [0x829D, "Rekesz"], [0x8827, "ISO"],
+  [0x920A, "Gyújtótávolság"], [0xA002, "Szélesség (px)"], [0xA003, "Magasság (px)"], [0xA420, "Kép azonosító"],
+  [0xA430, "Tulajdonos"], [0xA431, "Váz sorozatszám"], [0xA433, "Objektív gyártó"], [0xA434, "Objektív"]];
+const TYPE_SIZE = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8};
+function exifIfd(t, off, le) {
+  const dv = new DataView(t.buffer, t.byteOffset, t.byteLength);
+  const n = dv.getUint16(off, le);
+  if (n > 512) throw new Error("too many entries");
+  const out = new Map();
+  for (let i = 0; i < n; i++) {
+    const e = off + 2 + i * 12;
+    if (e + 12 > t.length) throw new RangeError("eof");
+    const tag = dv.getUint16(e, le), typ = dv.getUint16(e + 2, le), cnt = dv.getUint32(e + 4, le);
+    const size = TYPE_SIZE[typ];
+    if (!size || cnt > 65536) continue;
+    let p = e + 8;
+    if (size * cnt > 4) { p = dv.getUint32(e + 8, le); if (p + size * cnt > t.length) continue; }
+    let v;
+    if (typ === 2) {
+      let bytes = t.subarray(p, p + cnt); const z = bytes.indexOf(0); if (z >= 0) bytes = bytes.subarray(0, z);
+      v = new TextDecoder("utf-8").decode(bytes).replace(/^[ \t\r\n\v\f]+|[ \t\r\n\v\f]+$/g, "");
+    } else if (typ === 1 || typ === 7) v = t.subarray(p, p + cnt);
+    else if (typ === 3 || typ === 4 || typ === 9) {
+      v = []; for (let k = 0; k < cnt; k++) v.push(typ === 3 ? dv.getUint16(p + 2 * k, le) : typ === 4 ? dv.getUint32(p + 4 * k, le) : dv.getInt32(p + 4 * k, le));
+    } else {
+      v = []; for (let k = 0; k < cnt; k++) {
+        const a = typ === 5 ? dv.getUint32(p + 8 * k, le) : dv.getInt32(p + 8 * k, le);
+        const b = typ === 5 ? dv.getUint32(p + 8 * k + 4, le) : dv.getInt32(p + 8 * k + 4, le);
+        v.push([a, b]);
+      }
+    }
+    out.set(tag, [typ, v]);
+  }
+  return out;
+}
+const rat = (r) => (r[1] ? r[0] / r[1] : 0);
+function fmtG(x) {   // Python's format(x, "g")
+  if (!isFinite(x)) return String(x);
+  if (x === 0) return Object.is(x, -0) ? "-0" : "0";
+  const [m, e] = x.toExponential(5).split("e"), ex = +e;
+  if (ex < -4 || ex >= 6) return m.replace(/\.?0+$/, "") + "e" + (ex < 0 ? "-" : "+") + String(Math.abs(ex)).padStart(2, "0");
+  return x.toFixed(5 - ex).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+}
+const halfUp = (x, k) => Math.floor(x * 10 ** k + 0.5) / 10 ** k;
+const fixedT = (x, k) => (k ? halfUp(x, k).toFixed(k).replace(/0+$/, "").replace(/\.$/, "") : String(halfUp(x, 0)));
+function parseExif(data) {
+  let t = null;
+  if (data[0] === 0xFF && data[1] === 0xD8) {
+    let i = 2;
+    while (i + 4 <= data.length && data[i] === 0xFF) {
+      const marker = data[i + 1], ln = (data[i + 2] << 8) | data[i + 3];
+      if (marker === 0xE1 && String.fromCharCode(...data.subarray(i + 4, i + 10)) === "Exif\0\0") { t = data.subarray(i + 10, i + 2 + ln); break; }
+      if (marker === 0xDA || marker === 0xD9 || ln < 2) break;
+      i += 2 + ln;
+    }
+  } else {
+    const h = String.fromCharCode(...data.subarray(0, 4));
+    if (h === "II*\0" || h === "MM\0*") t = data;
+  }
+  if (!t || t.length < 8) return null;
+  const bo = String.fromCharCode(t[0], t[1]);
+  if (bo !== "II" && bo !== "MM") return null;
+  const le = bo === "II";
+  let ifd0;
+  try { ifd0 = exifIfd(t, new DataView(t.buffer, t.byteOffset, t.byteLength).getUint32(4, le), le); }
+  catch (_) { return null; }
+  const tags = new Map(ifd0), gps = new Map();
+  for (const [ptr, target] of [[0x8769, tags], [0x8825, gps]]) {
+    const v = ifd0.get(ptr);
+    if (v && v[0] === 4 && v[1].length) { try { exifIfd(t, v[1][0], le).forEach((x, k) => target.set(k, x)); } catch (_) {} }
+  }
+  const fields = [];
+  for (const [tag, name] of EXIF_TAGS) {
+    if (!tags.has(tag)) continue;
+    const [typ, v] = tags.get(tag);
+    let s;
+    if (typ === 2) s = v;
+    else if ((typ === 5 || typ === 10) && v.length) {
+      const x = rat(v[0]);
+      s = tag === 0x829A ? (x > 0 && x < 1 ? `1/${fixedT(1 / x, 0)} s` : `${fmtG(x)} s`)
+        : tag === 0x829D ? `f/${halfUp(x, 1).toFixed(1)}` : tag === 0x920A ? `${fmtG(x)} mm` : fmtG(x);
+    } else if ((typ === 3 || typ === 4 || typ === 9) && v.length) s = String(v[0]);
+    else continue;
+    if (s) fields.push([name, s]);
+  }
+  let pos = null;
+  const g = (k) => gps.get(k) || [0, null];
+  if (g(2)[0] === 5 && g(4)[0] === 5 && g(2)[1].length >= 3 && g(4)[1].length >= 3) {
+    const dms = (v) => rat(v[0]) + rat(v[1]) / 60 + rat(v[2]) / 3600;
+    let lat = dms(g(2)[1]), lon = dms(g(4)[1]);
+    if (g(1)[0] === 2 && g(1)[1].toUpperCase().startsWith("S")) lat = -lat;
+    if (g(3)[0] === 2 && g(3)[1].toUpperCase().startsWith("W")) lon = -lon;
+    if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && (lat || lon)) {
+      pos = [halfUp(lat, 6), halfUp(lon, 6)];
+      fields.push(["GPS", `${fixedT(lat, 6)}, ${fixedT(lon, 6)}`]);
+      if (g(6)[0] === 5 && g(6)[1].length) {
+        const below = (g(5)[0] === 1 || g(5)[0] === 7) && g(5)[1][0] === 1;
+        fields.push(["Magasság", `${fmtG(rat(g(6)[1][0]) * (below ? -1 : 1))} m`]);
+      }
+    }
+  }
+  return {fields, gps: pos};
+}
+async function readExifFile() {
+  const f = $("exif-file").files[0], out = $("exif-out"), msg = $("exif-msg");
+  out.replaceChildren(); msg.textContent = "";
+  if (!f) return;
+  const ex = parseExif(new Uint8Array(await f.slice(0, 64 * 1024 * 1024).arrayBuffer()));
+  if (!ex || !ex.fields.length) {
+    msg.className = "msg"; msg.textContent = "Nincs EXIF-metaadat a fájlban (vagy nem JPEG/TIFF; a közösségi oldalak általában törlik).";
+    return;
+  }
+  msg.className = "msg okmsg"; msg.textContent = `${f.name}: ${ex.fields.length} mező`;
+  const card = el("div", "card kv");
+  for (const [k, v] of ex.fields) card.append(el("div", "k", k), el("div", "v", v));
+  out.appendChild(card);
+  if (ex.gps) {
+    const [la, lo] = ex.gps;
+    out.appendChild(el("div", "cat", "Térkép"));
+    [["Google Maps", `https://www.google.com/maps?q=${la},${lo}`],
+     ["OpenStreetMap", `https://www.openstreetmap.org/?mlat=${la}&mlon=${lo}#map=17/${la}/${lo}`],
+     ["Google Street View", `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${la},${lo}`]]
+      .forEach(([name, url]) => out.appendChild(linkCard({name, url})));
+  } else {
+    out.appendChild(el("p", "msg", "Nincs GPS-koordináta a képen."));
+  }
+  const a = el("div", "acts"), cp = copyBtn(ex.fields.map(([k, v]) => `${k}: ${v}`).join("\n"));
+  a.append(cp, noteBtn(`EXIF ${f.name}: ` + ex.fields.map(([k, v]) => `${k}: ${v}`).join("; ")));
+  out.appendChild(a);
 }
 async function loadTypo() {
   const dom = $("typo-domain").value.trim(), out = $("typo-out"), msg = $("typo-msg"), acts = $("typo-acts"), t = ticket("typo");
@@ -2977,6 +3541,7 @@ async function init() {
     window.scrollTo(0, 0);
     if (b.dataset.tab === "export") renderExport();
     if (b.dataset.tab === "fav") renderFavs();
+    if (b.dataset.tab === "notes") renderNotes();
     if (b.dataset.tab === "ref" && !$("ref-list").childElementCount) loadRef();
   }));
   $("target").addEventListener("input", () => debounce("dorks", loadDorks));
@@ -2990,6 +3555,9 @@ async function init() {
   $("cd-text").addEventListener("input", () => debounce("codec", loadCodec));
   $("ip-q").addEventListener("input", () => debounce("ip", loadIp));
   $("typo-domain").addEventListener("input", () => debounce("typo", loadTypo));
+  $("time-q").addEventListener("input", () => debounce("time", loadTime));
+  $("exif-file").addEventListener("change", () => readExifFile().catch((e) => { $("exif-msg").textContent = "Hiba: " + e.message; }));
+  $("note-add").addEventListener("click", () => { if (addNote($("note-text").value)) { $("note-text").value = ""; renderNotes(); } });
   $("phone-q").addEventListener("input", () => debounce("phone", loadPhone));
   $("lint-q").addEventListener("input", () => debounce("lint", loadLint));
   $("url-q").addEventListener("input", () => debounce("url", loadUrl));
@@ -3211,6 +3779,10 @@ def web_route(path: str):
         text = (qs.get("text", [""])[0] or "")[:15000]
         return js({"bytes": len(text.encode("utf-8")),
                    "hashes": [{"algo": a, "value": h} for a, h in hash_bytes(text.encode("utf-8"))]})
+    if route == "/api/time":
+        t = parse_time(arg("q"))
+        if not t: return bad("Nem ismerem fel: Unix-idő, FILETIME, WebKit, ISO 8601, ÉÉÉÉ-HH-NN ÓÓ:PP, e-mail dátum vagy „most”.")
+        return js({"utc": t["utc"].isoformat(), "rows": [{"name": k, "value": v} for k, v in t["rows"]]})
     if route == "/api/typo":
         domain = normalize_domain(arg("domain"))
         rows = typo_domains(domain) if domain else []
@@ -3522,6 +4094,27 @@ def cli_main():
             for name, h in hash_bytes(data): print(f"{name:<8} {h}")
             return 0
         action_hash(val); return 0
+    if cmd == "--notes":
+        rows = read_notes()
+        for l in rows: print(l)
+        if not rows: info(f"A napló üres: {notes_path()}")
+        return 0
+    if cmd in ("--exif", "--time", "--note"):
+        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
+        val = " ".join(args[1:])
+        if cmd == "--note":
+            try:
+                ok("Mentve: " + add_note(val)); return 0
+            except (ValueError, OSError) as e:
+                err(str(e)); return 1
+        if cmd == "--time":
+            if not parse_time(val): err(f"Nem ismerem fel: {val}"); return 1
+            action_time(val); return 0
+        if not os.path.isfile(val): err(f"Nincs ilyen fájl: {val}"); return 1
+        with open(val, "rb") as f:
+            ex = parse_exif(f.read(64 * 1024 * 1024))
+        action_exif(val)
+        return 0 if ex and ex["fields"] else 1
     if cmd in ("--typo", "--phone"):
         if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
         val = " ".join(args[1:])
@@ -3636,6 +4229,9 @@ MENU = [
     ("38", C.BLUE, "Hash-számító", action_hash),
     ("39", C.BLUE, "Typosquatting domainek", action_typo),
     ("40", C.BLUE, "Telefonszám-elemző", action_phone),
+    ("41", C.BLUE, "EXIF-olvasó (kép metaadat, GPS)", action_exif),
+    ("42", C.BLUE, "Időbélyeg-átváltó", action_time),
+    ("43", C.BLUE, "Nyomozási napló", action_notes),
 ]
 
 

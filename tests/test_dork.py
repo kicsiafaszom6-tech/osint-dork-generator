@@ -337,7 +337,7 @@ class TestCLI(unittest.TestCase):
         for f in ("--category", "--build", "--search", "--copy", "--open", "--target",
                   "--recon", "--username", "--find", "--export", "--engine", "--serve",
                   "--emails", "--decode", "--encode", "--iocs", "--defang", "--refang", "--ip",
-                  "--lint", "--url", "--hash", "--typo", "--phone"):
+                  "--lint", "--url", "--hash", "--typo", "--phone", "--exif", "--time", "--note"):
             self.assertIn(f, out)
 
     def test_category(self):
@@ -1279,6 +1279,180 @@ class TestTypoAndPhone(unittest.TestCase):
         out, _, _ = t.drive(dork.action_phone, ["123", "06301234567", "0"])
         self.assertIn("Érvénytelen szám", out)
         self.assertIn("Telekom", out)
+
+
+def make_exif_jpeg(le=True, gps=True, south_west=False):
+    """Minimal JPEG with an EXIF APP1 block (IFD0 -> Exif IFD + GPS IFD), built by hand."""
+    import struct
+    e = "<" if le else ">"
+
+    def ifd(entries, start):
+        """entries: (tag, type, count, payload bytes). Returns IFD bytes placed at offset 'start'."""
+        head = struct.pack(e + "H", len(entries))
+        data_off = start + 2 + 12 * len(entries) + 4
+        body, extra = b"", b""
+        for tag, typ, cnt, payload in entries:
+            if len(payload) <= 4:
+                body += struct.pack(e + "HHI", tag, typ, cnt) + payload.ljust(4, b"\0")
+            else:
+                body += struct.pack(e + "HHII", tag, typ, cnt, data_off + len(extra))
+                extra += payload + (b"\0" if len(payload) % 2 else b"")
+        return head + body + struct.pack(e + "I", 0) + extra
+
+    asc = lambda t: (2, len(t.encode()) + 1, t.encode() + b"\0")
+    rat = lambda *pairs: (5, len(pairs), b"".join(struct.pack(e + "II", a, b) for a, b in pairs))
+    short = lambda v: (3, 1, struct.pack(e + "H", v))
+    exif_entries = [(0x829A,) + rat((1, 250)), (0x829D,) + rat((56, 10)), (0x8827,) + short(400),
+                    (0x9003,) + asc("2023:04:30 18:22:05"), (0xA434,) + asc("EF50mm f/1.8 STM")]
+    gps_entries = [(1,) + asc("S" if south_west else "N"), (2,) + rat((47, 1), (29, 1), (528, 10)),
+                   (3,) + asc("W" if south_west else "E"), (4,) + rat((19, 1), (2, 1), (24, 1)),
+                   (5, 1, 1, b"\0"), (6,) + rat((1205, 10))]
+    # layout: header(8) | IFD0 | Exif IFD | GPS IFD
+    def build(exif_off, gps_off):
+        entries = [(0x010F,) + asc("Canon"), (0x0110,) + asc("EOS 80D Ő"), (0x0112,) + short(1),
+                   (0x8769, 4, 1, struct.pack(e + "I", exif_off))]
+        if gps: entries.append((0x8825, 4, 1, struct.pack(e + "I", gps_off)))
+        return ifd(entries, 8)
+    exif_off = 8 + len(build(0, 0))            # IFD0 size does not depend on the offsets
+    ex = ifd(exif_entries, exif_off)
+    gps_off = exif_off + len(ex)
+    tiff = (b"II*\0" if le else b"MM\0*") + struct.pack(e + "I", 8) + build(exif_off, gps_off) + ex
+    if gps: tiff += ifd(gps_entries, gps_off)
+    app1 = b"Exif\0\0" + tiff
+    return b"\xff\xd8" + b"\xff\xe0\x00\x10JFIF\0\x01\x01\0\0\x01\0\x01\0\0" + \
+        b"\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + b"\xff\xda\x00\x02" + b"\xff\xd9"
+
+
+class TestExifTimeNotes(unittest.TestCase):
+    def test_exif(self):
+        for le in (True, False):
+            ex = dork.parse_exif(make_exif_jpeg(le=le))
+            f = dict(ex["fields"])
+            self.assertEqual((f["Gyártó"], f["Típus"], f["Tájolás"]), ("Canon", "EOS 80D Ő", "1"))
+            self.assertEqual((f["Expozíció"], f["Rekesz"], f["ISO"]), ("1/250 s", "f/5.6", "400"))
+            self.assertEqual((f["Készült"], f["Objektív"]), ("2023:04:30 18:22:05", "EF50mm f/1.8 STM"))
+            self.assertEqual(ex["gps"], (47.498, 19.04))
+            self.assertEqual((f["GPS"], f["Magasság"]), ("47.498, 19.04", "120.5 m"))
+        ex = dork.parse_exif(make_exif_jpeg(south_west=True))
+        self.assertEqual(ex["gps"], (-47.498, -19.04))
+        ex = dork.parse_exif(make_exif_jpeg(gps=False))
+        self.assertIsNone(ex["gps"])
+        self.assertNotIn("GPS", dict(ex["fields"]))
+        tiff = make_exif_jpeg()[2 + 18 + 4 + 6:]               # bare TIFF works too
+        self.assertEqual(dork.parse_exif(tiff)["gps"], (47.498, 19.04))
+        self.assertEqual(dork.gps_links(47.498, 19.04)[0][1], "https://www.google.com/maps?q=47.498,19.04")
+
+    def test_exif_never_raises(self):
+        import random
+        rnd = random.Random(5)
+        seeds = [make_exif_jpeg(), make_exif_jpeg(le=False)]
+        for _ in range(3000):
+            b = bytearray(rnd.choice(seeds))
+            for _ in range(rnd.randint(1, 20)): b[rnd.randrange(len(b))] = rnd.randrange(256)
+            dork.parse_exif(bytes(b[:rnd.randint(0, len(b))]))
+        for bad in (b"", b"\xff\xd8", b"\xff\xd8\xff\xd9", b"II*\0", b"GIF89a", b"\x89PNG\r\n\x1a\n"):
+            self.assertIsNone(dork.parse_exif(bad))
+
+    def test_time(self):
+        import datetime
+        U = datetime.timezone.utc
+        now = datetime.datetime(2026, 1, 1, tzinfo=U)
+        row = lambda q, k: dict(dork.parse_time(q, now)["rows"])[k]
+        for q in ("1700000000", "1700000000000", "1700000000000000", "133444736000000000", "13344473600000000",
+                  "2023-11-14T22:13:20Z", "2023-11-14 23:13:20", "2023:11:14 23:13:20",
+                  "2023-11-15T03:43:20+05:30", "Tue, 14 Nov 2023 22:13:20 +0000"):
+            self.assertEqual(row(q, "UTC"), "2023-11-14 22:13:20 UTC", q)
+            self.assertEqual(row(q, "Unix (s)"), "1700000000", q)
+        self.assertEqual(row("1700000000", "Windows FILETIME"), "133444736000000000")
+        self.assertEqual(row("1700000000", "Budapest"), "2023-11-14 23:13:20 CET (UTC+1)")
+        self.assertEqual(row("1700000000", "New York"), "2023-11-14 17:13:20 EST (UTC-5)")
+        self.assertEqual(row("1700000000", "Nap"), "kedd, 46. hét, az év 318. napja")
+        self.assertEqual(row("1700000000", "Relatív"), "2 éve")
+        self.assertEqual(row("1800000000", "Relatív"), "1 év múlva")
+        self.assertEqual(row("2024-07-01 12:00", "UTC"), "2024-07-01 10:00:00 UTC")     # summer time
+        self.assertEqual(row("2024-07-01 12:00", "New York"), "2024-07-01 06:00:00 EDT (UTC-4)")
+        self.assertEqual(row("most", "Relatív"), "most")
+        self.assertEqual(row("2024-03-31", "UTC"), "2024-03-30 23:00:00 UTC")
+        for bad in ("", "abc", "2024-13-01", "2024-02-30 10:00", "99999999999999999999", "1" * 70):
+            self.assertIsNone(dork.parse_time(bad), bad)
+
+    def test_dst_rules(self):
+        import datetime
+        U = datetime.timezone.utc
+        # EU: last Sunday of March / October at 01:00 UTC; US: 2nd Sunday of March / 1st Sunday of November
+        self.assertEqual(dork._zone_offset("eu", datetime.datetime(2025, 3, 30, 0, 59, tzinfo=U))[0], 1)
+        self.assertEqual(dork._zone_offset("eu", datetime.datetime(2025, 3, 30, 1, 0, tzinfo=U))[0], 2)
+        self.assertEqual(dork._zone_offset("eu", datetime.datetime(2025, 10, 26, 0, 59, tzinfo=U))[0], 2)
+        self.assertEqual(dork._zone_offset("eu", datetime.datetime(2025, 10, 26, 1, 0, tzinfo=U))[0], 1)
+        self.assertEqual(dork._zone_offset("us", datetime.datetime(2025, 3, 9, 6, 59, tzinfo=U))[0], -5)
+        self.assertEqual(dork._zone_offset("us", datetime.datetime(2025, 3, 9, 7, 0, tzinfo=U))[0], -4)
+        self.assertEqual(dork._zone_offset("us", datetime.datetime(2025, 11, 2, 6, 0, tzinfo=U))[0], -5)
+        self.assertEqual(dork._zone_offset("us", datetime.datetime(2005, 4, 3, 7, 0, tzinfo=U))[0], -4)
+        try:
+            from zoneinfo import ZoneInfo
+            zones = (("eu", ZoneInfo("Europe/Budapest")), ("us", ZoneInfo("America/New_York")))
+        except Exception:       # no tz database (Windows without tzdata): the fixed checks above suffice
+            return
+        t = datetime.datetime(1997, 1, 1, tzinfo=U)
+        while t.year < 2040:
+            for k, z in zones:
+                self.assertEqual(dork._zone_offset(k, t)[0] * 3600, t.astimezone(z).utcoffset().total_seconds(), (k, t))
+            t += datetime.timedelta(hours=37)
+
+    def test_notes(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "n.md")
+            self.assertEqual(dork.read_notes(p), [])
+            line = dork.add_note("  első \n bejegyzés ", p)
+            self.assertRegex(line, r"^- \*\*\d{4}-\d\d-\d\d \d\d:\d\d\*\* első bejegyzés$")
+            dork.add_note("második", p)
+            self.assertEqual(len(dork.read_notes(p)), 2)
+            self.assertTrue(read(p).startswith("# OSINT nyomozási napló\n\n- "))
+            with self.assertRaises(ValueError): dork.add_note("   ", p)
+            env = dict(ENV, OSINT_VAULT_NOTES=p)
+            r = subprocess.run([sys.executable, SCRIPT, "--note", "harmadik", "sor"], env=env, stdout=subprocess.PIPE, timeout=30)
+            self.assertEqual(r.returncode, 0)
+            r = subprocess.run([sys.executable, SCRIPT, "--notes"], env=env, stdout=subprocess.PIPE, timeout=30)
+            self.assertEqual(r.stdout.decode("utf-8").count("\n"), 3)
+            self.assertIn("harmadik sor", r.stdout.decode("utf-8"))
+            with mock.patch.dict(os.environ, {"OSINT_VAULT_NOTES": p}):
+                t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
+                out, _, _ = t.drive(dork.action_notes, ["negyedik", "0"])
+                self.assertIn("harmadik sor", out)
+                self.assertIn("Mentve", out)
+            self.assertEqual(len(dork.read_notes(p)), 4)
+
+    def test_web_cli_menus(self):
+        get = lambda p, st=200: (lambda r: (self.assertEqual(r[0], st, r[2][:200]), json.loads(r[2]))[1])(dork.web_route(p))
+        t = get("/api/time?q=1700000000")
+        self.assertEqual(t["utc"], "2023-11-14T22:13:20+00:00")
+        self.assertEqual(t["rows"][1], {"name": "UTC", "value": "2023-11-14 22:13:20 UTC"})
+        get("/api/time?q=abc", 400)
+        page = dork.web_route("/")[2].decode("utf-8")
+        for needle in ('id="tab-exif"', 'id="tab-time"', 'id="tab-notes"', "function parseExif", "function noteBtn"):
+            self.assertIn(needle, page)
+        with tempfile.TemporaryDirectory() as d:
+            img = os.path.join(d, "a.jpg")
+            with open(img, "wb") as f: f.write(make_exif_jpeg())
+            r = run(["--exif", img])
+            self.assertEqual(r.returncode, 0)
+            self.assertIn("https://www.google.com/maps?q=47.498,19.04", r.stdout.decode("utf-8"))
+            empty = os.path.join(d, "b.jpg")
+            with open(empty, "wb") as f: f.write(b"\xff\xd8\xff\xd9")
+            self.assertEqual(run(["--exif", empty]).returncode, 1)
+            self.assertEqual(run(["--exif", os.path.join(d, "nincs.jpg")]).returncode, 1)
+            t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
+            out, _, _ = t.drive(dork.action_exif, [os.path.join(d, "nincs.jpg"), img, "0"])
+            self.assertIn("Nincs ilyen fájl", out)
+            self.assertIn("EOS 80D", out)
+        self.assertIn("2023-11-14 22:13:20 UTC", run(["--time", "1700000000"]).stdout.decode("utf-8"))
+        self.assertEqual(run(["--time", "abc"]).returncode, 1)
+        for f in ("--exif", "--time", "--note"):
+            self.assertEqual(run([f]).returncode, 1)
+        t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
+        out, _, _ = t.drive(dork.action_time, ["abc", "1700000000", ""])
+        self.assertIn("Nem ismerem fel", out)
+        self.assertIn("CET", out)
 
 
 if __name__ == "__main__":

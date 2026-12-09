@@ -48,6 +48,9 @@ python3 dork.py --help   # az összes kapcsoló
 | `--hash <fájl\|szöveg\|->` | 38 | MD5, SHA-1, SHA-256, SHA-512; a weben a fájl nem töltődik fel, a böngésző számolja |
 | `--typo <domain>` | 39 | elgépelt és megtévesztő domainváltozatok (kihagyott/dupla/felcserélt betű, szomszédos billentyű, hasonló karakter: `0/o`, `rn/m`, kötőjel, más TLD, `login-` előtag …) + márkavédelmi dorkok; semmit nem kérdez le |
 | `--phone <szám>` | 40 | telefonszám (+országkód vagy 06): ország, magyar számnál típus és eredeti szolgáltató, az összes szokásos írásmód, kereső dorkok, WhatsApp/Telegram link |
+| `--exif <kép>` | 41 | JPEG/TIFF metaadat: gyártó, típus, objektív, sorozatszám, dátum, expozíció, GPS + térképlinkek; a weben a kép nem töltődik fel |
+| `--time <érték>` | 42 | Unix (s/ms/µs), Windows FILETIME, WebKit/Chrome, ISO 8601, EXIF-dátum, e-mail dátum vagy `most` → UTC, Budapest, New York (nyári időszámítással), hét napja, relatív idő |
+| `--note <szöveg>` / `--notes` | 43 | nyomozási napló időbélyeggel, Markdown fájlba (`~/osint-naplo.md`, vagy `OSINT_VAULT_NOTES`); a weben a böngészőben tárolva, minden dorknál „Naplóba” gomb |
 
 Példák:
 
@@ -80,7 +83,7 @@ python3 dork.py --serve --port 9000
 ```
 
 Fülek: Dorkok (cél domain + szűrés), Builder (beépített ellenőrzővel), Kedvencek, Domain recon, Typosquatting,
-Felhasználónév, E-mail, Telefonszám, IP / CIDR, IOC-kinyerő, URL-elemző, Hash, Kódolás, Operátorok, Tudástár, Export. A **☆ Kedvenc** gombbal dorkokat menthetsz; ezek csak a böngésződben tárolódnak
+Felhasználónév, E-mail, Telefonszám, IP / CIDR, IOC-kinyerő, URL-elemző, Hash, EXIF, Időbélyeg, Kódolás, Operátorok, Napló, Tudástár, Export. A **☆ Kedvenc** gombbal dorkokat menthetsz; ezek csak a böngésződben tárolódnak
 (localStorage), és a Kedvencek fülön letölthetők.
 A **Tudástár** a terminálos menü összes referencia-anyagát tartalmazza (eszközök, MITRE, Threat Intelligence,
 tracking, forensics, jog, forráskönyv stb.), kereshetően.
