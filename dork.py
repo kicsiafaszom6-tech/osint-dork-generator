@@ -3743,8 +3743,8 @@ def outdated_software(headers, body: bytes, today: Optional[str] = None) -> List
 
 
 # ── DNS over HTTPS (fixed public resolvers; nothing to install, works on every OS) ──
-_DOH = ("https://dns.google/resolve?name={n}&type={t}",
-        "https://cloudflare-dns.com/dns-query?name={n}&type={t}&ct=application/dns-json")
+_DOH = (("https://dns.google/resolve?name={n}&type={t}", None),
+        ("https://cloudflare-dns.com/dns-query?name={n}&type={t}", {"Accept": "application/dns-json"}))   # fallback
 DNS_TYPES = {"A": 1, "NS": 2, "CNAME": 5, "SOA": 6, "MX": 15, "TXT": 16, "AAAA": 28, "CAA": 257}
 
 
@@ -3758,8 +3758,8 @@ def dns_query(name: str, rtype: str) -> dict:
     """-> {"answers": [...], "ad": DNSSEC-validated, "nx": no such name} or {"error"}."""
     q = urllib.parse.quote(name.rstrip("."), safe=".-_")
     last = None
-    for tpl in _DOH:
-        body, e = _http_get(tpl.format(n=q, t=rtype), timeout=10, limit=300000)
+    for tpl, hdr in _DOH:
+        body, e = _http_get(tpl.format(n=q, t=rtype), timeout=10, limit=300000, headers=hdr)
         if e: last = e; continue
         try:
             d = json.loads(body.decode("utf-8", "replace"))
@@ -6168,7 +6168,7 @@ def action_stego(path: Optional[str] = None):
 def _health_sources():
     return (
     ("Google DNS (DNS, e-mail-biztonság)", "https://dns.google/resolve?name=example.com&type=A", None),
-    ("Cloudflare DNS (tartalék)", "https://cloudflare-dns.com/dns-query?name=example.com&type=A&ct=application/dns-json", None),
+    ("Cloudflare DNS (tartalék)", "https://cloudflare-dns.com/dns-query?name=example.com&type=A", {"Accept": "application/dns-json"}),
     ("crt.sh (aldomainek)", "https://crt.sh/?q=example.com&output=json", None),
     ("Cert Spotter (aldomainek, tartalék)", "https://api.certspotter.com/v1/issuances?domain=example.com", None),
     ("Wayback Machine (archívum)", "https://archive.org/wayback/available?url=example.com", None),

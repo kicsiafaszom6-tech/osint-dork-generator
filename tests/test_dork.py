@@ -1723,7 +1723,7 @@ class TestStrongerChecks(unittest.TestCase):
 
     def doh(self, zone):
         """zone: {(name, type): [data]} ; missing name -> NXDOMAIN."""
-        def get(url, timeout=25.0, limit=8000000, cache=True):
+        def get(url, timeout=25.0, limit=8000000, cache=True, headers=None, retries=2):
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
             name, t = q["name"][0], q["type"][0]
             if "dns.google" not in url: return None, "nem kéne ide jutni"
@@ -3094,6 +3094,17 @@ class TestReconTools(unittest.TestCase):
             self.assertIn("error", dork.favicon_lookup("javascript:alert(1)"))
         finally:
             site.shutdown(); site.server_close()
+
+    def test_dns_fallback_sends_json_accept(self):
+        seen = []
+        def fake(url, **k):
+            seen.append((url, k.get("headers")))
+            if "dns.google" in url: return None, "HTTP 503"
+            return json.dumps({"Status": 0, "AD": True, "Answer": [{"type": 1, "data": "1.2.3.4"}]}).encode(), None
+        with mock.patch.object(dork, "_http_get", fake):
+            self.assertEqual(dork.dns_query("example.com", "A"), {"answers": ["1.2.3.4"], "ad": True, "nx": False})
+        self.assertIn("cloudflare-dns.com", seen[1][0])
+        self.assertEqual(seen[1][1], {"Accept": "application/dns-json"})       # Cloudflare answers 400 without it
 
     def test_doctor(self):
         r = dork.system_health(network=False)

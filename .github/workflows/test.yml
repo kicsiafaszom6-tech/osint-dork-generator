@@ -114,6 +114,9 @@ jobs:
           python dork.py --emailcheck someone@python.org || [ $? -eq 2 ]
           python dork.py --takeover python.org || [ $? -eq 2 ]
           echo "::endgroup::"
+          echo "::group::fallback DNS (Cloudflare) on its own"
+          python -c "import dork; dork._DOH = dork._DOH[1:]; r = dork.dns_query('python.org', 'A'); print(r); assert r.get('answers'), r"
+          echo "::endgroup::"
           echo "::group::doctor (all outside sources + self-test)"; python dork.py --doctor || [ $? -eq 2 ]; echo "::endgroup::"
 
   mass-test:
