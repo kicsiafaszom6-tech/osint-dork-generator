@@ -1,0 +1,14 @@
+# One-click free hosting on Render (https://render.com): the "Deploy to Render" button in the README uses this file.
+# Free plan: the service sleeps after ~15 idle minutes and wakes on the next visit (about a minute).
+services:
+  - type: web
+    name: osint-vault
+    runtime: docker
+    plan: free
+    autoDeploy: true            # every change on main that Render sees is rebuilt and deployed
+    healthCheckPath: /healthz
+    envVars:
+      - key: OSINT_VAULT_PASSWORD
+        sync: false             # Render asks for it when you deploy: use a long, unique password
+      - key: OSINT_VAULT_TRUST_PROXY
+        value: "1"              # Render's proxy terminates HTTPS and forwards the client address

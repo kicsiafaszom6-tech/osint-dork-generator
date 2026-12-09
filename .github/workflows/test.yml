@@ -1,0 +1,165 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 3 * * 1"      # weekly: rebuild on the patched base image even without code changes
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.11", "3.13"]
+        include:
+          # Older Pythons are only installable on some runner images
+          # (ubuntu-latest no longer ships 3.8 / 3.9).
+          - os: windows-latest
+            python: "3.8"
+          - os: macos-latest
+            python: "3.9"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Compile
+        run: python -m py_compile dork.py
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build --pull -t osint-vault .
+      - name: Run and probe
+        run: |
+          docker run -d --name ov -p 8080:8080 -e OSINT_VAULT_PASSWORD=ci-secret osint-vault
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8080/healthz && break; sleep 1; done
+          echo
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)" = 401
+          curl -fs -u x:ci-secret http://127.0.0.1:8080/ | grep -q "THE OSINT VAULT"
+          curl -fs -u x:ci-secret "http://127.0.0.1:8080/api/dorks?target=example.com" | python3 -c "import json,sys; assert len(json.load(sys.stdin)['rows']) == 28"
+          for i in $(seq 1 20); do s=$(docker inspect -f '{{.State.Health.Status}}' ov); [ "$s" = healthy ] && break; sleep 3; done
+          docker inspect -f '{{.State.Health.Status}}' ov | grep -qx healthy
+          docker rm -f ov
+      - name: Server stack (Caddy + hardened app) and update / rollback
+        working-directory: deploy
+        run: |
+          IMG=ghcr.io/kicsiafaszom6-tech/osint-dork-generator:latest
+          docker tag osint-vault "$IMG"
+          printf 'DOMAIN=:80\nOSINT_VAULT_PASSWORD=ci-secret\n' > .env
+          docker compose up -d
+          for i in $(seq 1 40); do [ "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q app)")" = healthy ] && break; sleep 3; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/)" = 401
+          curl -fs -u x:ci-secret http://127.0.0.1/ | grep -q "THE OSINT VAULT"
+          curl -sI -u x:ci-secret http://127.0.0.1/ | grep -qi "content-security-policy: .*nonce-"
+          # read-only, no capabilities
+          docker compose exec -T app sh -c 'touch /app/x 2>/dev/null && exit 1 || exit 0'
+          # same image: update.sh does nothing
+          SKIP_PULL=1 ./update.sh
+          # a broken "new version": update.sh must roll back to the working one
+          printf 'FROM osint-vault\nCMD ["sleep", "infinity"]\n' | docker build -t "$IMG" -
+          if SKIP_PULL=1 ./update.sh; then echo "rollback expected"; exit 1; fi
+          for i in $(seq 1 40); do [ "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q app)")" = healthy ] && break; sleep 3; done
+          curl -fs -u x:ci-secret http://127.0.0.1/healthz
+          # a good new version: update.sh switches to it
+          printf 'FROM osint-vault\nLABEL v=2\n' | docker build -t "$IMG" -
+          SKIP_PULL=1 ./update.sh | grep -q "frissítve"
+          curl -fs -u x:ci-secret http://127.0.0.1/ | grep -q "THE OSINT VAULT"
+      - name: Logs
+        if: always()
+        working-directory: deploy
+        run: docker compose logs || true
+
+  live-webcheck:
+    # Real websites, real network: shows in the log what the checker reports. Never blocks a release.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: |
+          for site in https://github.com https://www.python.org http://neverssl.com; do
+            echo "::group::$site"; python dork.py --webcheck "$site" || [ $? -eq 2 ] || echo "::warning::$site nem érhető el (külső hiba)"; echo "::endgroup::"
+          done
+          echo "::group::subdomains"; python dork.py --subdomains python.org | tail -25; echo "::endgroup::"
+          echo "::group::wayback"; python dork.py --wayback python.org | head -40; echo "::endgroup::"
+          echo "::group::robots"; python dork.py --robots https://www.python.org | head -40; echo "::endgroup::"
+          echo "::group::dns"; python dork.py --dns python.org; echo "::endgroup::"
+          echo "::group::mailsec"; python dork.py --mailsec python.org || [ $? -eq 2 ]; echo "::endgroup::"
+          echo "::group::whois"; python dork.py --whois python.org; python dork.py --whois 8.8.8.8; echo "::endgroup::"
+          echo "::group::update check"; python dork.py --check-update || true; echo "::endgroup::"
+          echo "::group::full report"; python dork.py --report python.org /tmp/r.md; head -60 /tmp/r.md; echo "::endgroup::"
+          echo "::group::pwned passwords"
+          python -c "import dork; r = dork.password_check('password'); print('password:', r['pwned']); assert r['pwned'] and r['pwned'] > 1000"
+          python -c "import dork, secrets; r = dork.password_check(secrets.token_urlsafe(24)); print('random:', r['pwned']); assert r['pwned'] == 0"
+          echo "::endgroup::"
+          echo "::group::new recon tools"
+          python dork.py --tls python.org || [ $? -eq 2 ]
+          python dork.py --favicon https://www.python.org || true
+          python dork.py --emailcheck someone@python.org || [ $? -eq 2 ]
+          python dork.py --takeover python.org || [ $? -eq 2 ]
+          echo "::endgroup::"
+          echo "::group::fallback DNS (Cloudflare) on its own"
+          python -c "import dork; dork._DOH = dork._DOH[1:]; r = dork.dns_query('python.org', 'A'); print(r); assert r.get('answers'), r"
+          echo "::endgroup::"
+          echo "::group::doctor (all outside sources + self-test)"; python dork.py --doctor || [ $? -eq 2 ]; echo "::endgroup::"
+
+  mass-test:
+    # 400 000 random and hostile inputs against every web route and function, plus 100 000 property checks.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 2, 3, 4]          # 4 x 100 000 cases in parallel = 400 000
+    env:
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: 100 000 cases (seed ${{ matrix.seed }})
+        run: python tests/fuzz_all.py 100000 ${{ matrix.seed }}
+
+  publish:
+    # Only main, and only after every test above passed: the server's updater receives tested images only.
+    needs: [test, docker, mass-test]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-qemu-action@v3          # also an ARM image: Raspberry Pi, Oracle Cloud free ARM servers
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          pull: true
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/${{ github.repository }}:sha-${{ github.sha }}

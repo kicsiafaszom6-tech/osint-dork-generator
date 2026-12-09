@@ -1,0 +1,3171 @@
+"""Tests for dork.py — stdlib unittest only, no browser or clipboard is touched.
+
+Run:  python -m unittest discover -s tests -v
+"""
+import http.server
+import io
+import json
+import re
+import csv
+import os
+import tempfile
+import shutil
+import subprocess
+import sys
+import unittest
+import urllib.parse
+from contextlib import redirect_stdout
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPT = os.path.join(ROOT, "dork.py")
+sys.path.insert(0, ROOT)
+
+import dork  # noqa: E402
+
+ENV = dict(os.environ, NO_COLOR="1", PYTHONIOENCODING="utf-8",
+           # never launch a real browser from the subprocess tests
+           BROWSER="true" if os.name != "nt" else "rem")
+
+
+def run(args, stdin=""):
+    return subprocess.run([sys.executable, SCRIPT] + args, input=stdin.encode("utf-8"),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          env=ENV, timeout=30)
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def isbn13_ok(s):
+    d = [int(c) for c in s if c.isdigit()]
+    return len(d) == 13 and sum(x * (1 if i % 2 == 0 else 3) for i, x in enumerate(d)) % 10 == 0
+
+
+class TestData(unittest.TestCase):
+    def test_counts_match_labels(self):
+        self.assertEqual(sum(len(c[2]) for c in dork.CATEGORIES), 28)
+        self.assertEqual(len(dork.CATEGORIES), 6)
+        self.assertEqual(len(dork.OSINT_TOOLS), 18)
+        self.assertEqual(len(dork.OSINT_FRAMEWORK), 32)
+        self.assertEqual(len(dork.PAPER_RECS), 11)
+        self.assertEqual(len(dork.MITRE_RECON), 10)
+        self.assertEqual(len(dork.METADATA_TOOLS), 6)
+        self.assertEqual(len(dork.PRACTICAL_STEPS), 8)
+        self.assertEqual(len(dork.BOOK_CHAPTERS), dork.BOOK_INFO["chapters"])
+
+    def test_shapes(self):
+        for name, hu, items in dork.CATEGORIES:
+            self.assertTrue(name and hu and items)
+            for d, desc in items:
+                self.assertTrue(d.strip() and desc.strip())
+                self.assertEqual(d.count('"') % 2, 0, d)
+        for row in dork.OPERATORS:
+            self.assertEqual(len(row), 3)
+        for row in dork.OSINT_TOOLS:
+            self.assertEqual(len(row), 4)
+
+    def test_no_duplicate_dorks(self):
+        dorks = [d for _, _, items in dork.CATEGORIES for d, _ in items]
+        self.assertEqual(len(dorks), len(set(dorks)))
+
+    def test_urls_well_formed(self):
+        urls = [u for _, u, _, _ in dork.OSINT_TOOLS]
+        urls += [u for _, u, _ in dork.TI_FREE_SOURCES + dork.METADATA_TOOLS]
+        urls += [u for _, u in dork.TOR_SEARCH_ENGINES + dork.LEGAL_INTL]
+        urls.append(dork.PAPER_URL)
+        for u in urls:
+            p = urllib.parse.urlparse(u)
+            self.assertIn(p.scheme, ("http", "https"), u)
+            self.assertTrue(p.netloc and " " not in u, u)
+
+    def test_no_dead_google_operators(self):
+        everything = [d for _, _, items in dork.CATEGORIES for d, _ in items]
+        everything += [ex for _, ex, _ in dork.OPERATORS]
+        for d in everything:
+            for op in ("cache:", "related:", "filename:"):
+                self.assertNotIn(op, d)
+
+    def test_isbns_valid(self):
+        isbns = [part.split("(")[0].strip() for part in dork.BOOK_INFO["isbn"].split("·")]
+        self.assertEqual(len(isbns), 3)
+        for i in isbns:
+            self.assertTrue(isbn13_ok(i), i)
+
+
+class TestHelpers(unittest.TestCase):
+    def test_find_category(self):
+        self.assertEqual(dork.find_category("exposure")[0], "Exposure")
+        self.assertEqual(dork.find_category(" CLOUD ")[0], "Cloud")
+        self.assertEqual(dork.find_category("Dokumentumok")[0], "Document")
+        self.assertEqual(dork.find_category("1")[0], "Identity")
+        self.assertEqual(dork.find_category("6")[0], "Cloud")
+        self.assertIsNone(dork.find_category("7"))
+        self.assertIsNone(dork.find_category("0"))
+        self.assertIsNone(dork.find_category("nincs"))
+
+    def test_clean_site(self):
+        self.assertEqual(dork.clean_site("https://www.Example.com/a/b"), "www.example.com")
+        self.assertEqual(dork.clean_site("example.com"), "example.com")
+        self.assertEqual(dork.clean_site(".gov"), ".gov")
+        self.assertEqual(dork.clean_site(""), "")
+
+
+class TestOpenGoogle(unittest.TestCase):
+    def _url(self, q):
+        with mock.patch("dork.shutil.which", return_value=None), \
+             mock.patch("dork.webbrowser.open", return_value=True) as wb:
+            self.assertTrue(dork.open_google(q))
+            return wb.call_args[0][0]
+
+    def test_dork_is_searched(self):
+        u = self._url('site:example.com filetype:pdf "a b"')
+        self.assertTrue(u.startswith("https://www.google.com/search?q="))
+        self.assertEqual(urllib.parse.parse_qs(urllib.parse.urlparse(u).query)["q"][0],
+                         'site:example.com filetype:pdf "a b"')
+
+    def test_dork_containing_scheme_is_searched(self):
+        u = self._url('inurl:"http://x" admin')
+        self.assertTrue(u.startswith("https://www.google.com/search?q="))
+
+    def test_plain_url_opened_directly(self):
+        self.assertEqual(self._url("https://www.shodan.io"), "https://www.shodan.io")
+        self.assertEqual(self._url("  http://x.onion "), "http://x.onion")
+
+    def test_termux_success_and_fallback(self):
+        ok = mock.Mock(returncode=0)
+        bad = mock.Mock(returncode=1)
+        with mock.patch("dork.shutil.which", return_value="/bin/termux-open-url"), \
+             mock.patch("dork.subprocess.run", return_value=ok), \
+             mock.patch("dork.webbrowser.open") as wb:
+            self.assertTrue(dork.open_google("x"))
+            wb.assert_not_called()
+        with mock.patch("dork.shutil.which", return_value="/bin/termux-open-url"), \
+             mock.patch("dork.subprocess.run", return_value=bad), \
+             mock.patch("dork.webbrowser.open", return_value=False) as wb:
+            self.assertFalse(dork.open_google("x"))
+            wb.assert_called_once()
+
+    def test_browser_exception(self):
+        with mock.patch("dork.shutil.which", return_value=None), \
+             mock.patch("dork.webbrowser.open", side_effect=RuntimeError):
+            self.assertFalse(dork.open_google("x"))
+
+
+class TestClipboard(unittest.TestCase):
+    def setUp(self):
+        # make sure a locally installed pyperclip / tkinter don't interfere
+        self.p = mock.patch.dict(sys.modules, {"pyperclip": None, "tkinter": None})
+        self.p.start()
+
+    def tearDown(self):
+        self.p.stop()
+
+    def test_linux_uses_first_available_tool(self):
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append((cmd, kw))
+            return mock.Mock(returncode=0)
+        with mock.patch("dork.platform.system", return_value="Linux"), \
+             mock.patch("dork.shutil.which", side_effect=lambda c: "/x" if c == "xclip" else None), \
+             mock.patch("dork.subprocess.run", side_effect=fake_run):
+            self.assertTrue(dork.copy_to_clipboard("árvíztűrő"))
+        cmd, kw = calls[0]
+        self.assertEqual(cmd[0], "xclip")
+        self.assertEqual(kw["input"], "árvíztűrő".encode("utf-8"))
+        # xclip must not inherit stdout, otherwise piping our output hangs
+        self.assertEqual(kw["stdout"], subprocess.DEVNULL)
+
+    def test_linux_nothing_available(self):
+        with mock.patch("dork.platform.system", return_value="Linux"), \
+             mock.patch("dork.shutil.which", return_value=None):
+            self.assertFalse(dork.copy_to_clipboard("x"))
+            self.assertFalse(dork.clipboard_available())
+
+    def test_linux_tool_fails(self):
+        with mock.patch("dork.platform.system", return_value="Linux"), \
+             mock.patch("dork.shutil.which", return_value="/x"), \
+             mock.patch("dork.subprocess.run", return_value=mock.Mock(returncode=1)):
+            self.assertFalse(dork.copy_to_clipboard("x"))
+
+    def test_windows_clip_utf16(self):
+        with mock.patch("dork.platform.system", return_value="Windows"), \
+             mock.patch("dork.subprocess.run", return_value=mock.Mock(returncode=0)) as r:
+            self.assertTrue(dork.copy_to_clipboard("é"))
+        self.assertEqual(r.call_args[1]["input"], "é".encode("utf-16"))
+
+    def test_macos(self):
+        with mock.patch("dork.platform.system", return_value="Darwin"), \
+             mock.patch("dork.subprocess.run", return_value=mock.Mock(returncode=0)) as r:
+            self.assertTrue(dork.copy_to_clipboard("x"))
+        self.assertEqual(r.call_args[0][0], "pbcopy")
+
+    def test_pyperclip_preferred(self):
+        fake = mock.Mock()
+        with mock.patch.dict(sys.modules, {"pyperclip": fake}):
+            self.assertTrue(dork.copy_to_clipboard("x"))
+            self.assertTrue(dork.clipboard_available())
+        fake.copy.assert_called_once_with("x")
+
+
+class InteractiveBase(unittest.TestCase):
+    """Drive interactive functions with scripted input, no real side effects."""
+
+    def drive(self, fn, answers):
+        answers = list(answers)
+
+        def fake_input(_msg=""):
+            if not answers:
+                raise EOFError
+            return answers.pop(0)
+        out = io.StringIO()
+        with mock.patch("builtins.input", side_effect=fake_input), \
+             mock.patch("dork.copy_to_clipboard", return_value=True) as cp, \
+             mock.patch("dork.open_google", return_value=True) as og, \
+             mock.patch("dork.clear_screen"), \
+             mock.patch("dork._INPUT_CLOSED", False), \
+             mock.patch("dork.CLI_MODE", False), \
+             mock.patch("dork.ENGINE", "google"), \
+             redirect_stdout(out):
+            fn()
+        return out.getvalue(), cp, og
+
+
+class TestBuilder(InteractiveBase):
+    def build(self, answers):
+        out, cp, og = self.drive(dork.action_builder, answers)
+        return (cp.call_args[0][0] if cp.called else None), out, og
+
+    def test_full(self):
+        q, _, og = self.build([
+            "https://www.example.com/x", ".PDF", "index of", "admin",
+            "belső anyag", "xlsx", "teszt, -demo", "extra", "n", ""])
+        self.assertEqual(q, 'site:www.example.com filetype:pdf intitle:"index of" '
+                            'inurl:admin "belső anyag" OR xlsx -teszt -demo extra')
+        og.assert_not_called()
+
+    def test_open_in_google(self):
+        q, _, og = self.build(["example.com", "", "", "", "", "", "", "", "i", ""])
+        self.assertEqual(q, "site:example.com")
+        og.assert_called_once_with("site:example.com")
+
+    def test_or_first_has_no_leading_or(self):
+        q, _, _ = self.build(["", "", "", "", "", "foo", "", "", "n", ""])
+        self.assertEqual(q, "foo")
+
+    def test_quoted_phrase_not_double_quoted(self):
+        q, _, _ = self.build(["", "", "", "", '"már idézett"', "", "", "", "n", ""])
+        self.assertEqual(q, '"már idézett"')
+
+    def test_zero_skips_field(self):
+        q, _, _ = self.build(["0", "pdf", "0", "0", "0", "0", "0", "0", "n", ""])
+        self.assertEqual(q, "filetype:pdf")
+
+    def test_empty(self):
+        q, out, _ = self.build([""] * 8 + [""])
+        self.assertIsNone(q)
+        self.assertIn("Üres lekérdezés", out)
+
+    def test_eof_does_not_build_garbage(self):
+        q, _, _ = self.build([])
+        self.assertIsNone(q)
+
+
+class TestMenus(InteractiveBase):
+    def test_library_pick_and_copy(self):
+        out, cp, og = self.drive(dork.action_dork_library, ["4", "1", "n", "", "0", "0"])
+        cp.assert_called_once_with('site:pastebin.com "password" "username"')
+        og.assert_not_called()
+        self.assertIn("DORK LIBRARY — 28", out)
+
+    def test_library_invalid_inputs_warn(self):
+        out, cp, _ = self.drive(dork.action_dork_library, ["x", "", "99", "", "1", "abc", "", "9", "", "0", "0"])
+        self.assertGreaterEqual(out.count("Érvénytelen"), 4)
+        cp.assert_not_called()
+
+    def test_tools_open(self):
+        out, cp, og = self.drive(dork.action_tools, ["1", ""])
+        cp.assert_called_once_with("https://www.shodan.io")
+        og.assert_called_once_with("https://www.shodan.io")
+
+    def test_tools_invalid(self):
+        out, cp, og = self.drive(dork.action_tools, ["99", ""])
+        self.assertIn("Érvénytelen", out)
+        og.assert_not_called()
+
+    def test_paper_open(self):
+        _, _, og = self.drive(dork.action_paper, ["i", ""])
+        og.assert_called_once_with(dork.PAPER_URL)
+
+    def test_every_main_menu_entry(self):
+        for key, _, label, _ in [m for m in dork.MENU if m]:
+            with self.subTest(menu=key):
+                with mock.patch("sys.argv", ["dork.py"]):
+                    out, _, _ = self.drive(dork.main, [key])  # then EOF -> back/exit
+                self.assertIn("nyomozás, nem találgatás", out)
+
+    def test_main_invalid_then_exit(self):
+        with mock.patch("sys.argv", ["dork.py"]):
+            out, _, _ = self.drive(dork.main, ["99", "", "0"])
+        self.assertIn("Érvénytelen választás", out)
+
+
+class TestCLI(unittest.TestCase):
+    FLAGS = ["--list", "--operators", "--usecases", "--workflow", "--methodology",
+             "--examples", "--selftest", "--tools", "--mitre", "--framework", "--recs",
+             "--paper", "--ti", "--tracking", "--practical", "--metadata", "--ai",
+             "--socmint", "--weblayers", "--tor", "--forensics", "--legal", "--book",
+             "--help", "-h", "--version"]
+
+    def test_every_flag(self):
+        for f in self.FLAGS:
+            with self.subTest(flag=f):
+                r = run([f])
+                self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+                out = r.stdout.decode("utf-8")
+                self.assertTrue(out.strip())
+                self.assertNotIn("\033[", out)   # NO_COLOR / not a tty
+                self.assertNotIn("▸ Enter", out)  # never waits for Enter
+                self.assertEqual(r.stderr, b"")
+
+    def test_help_lists_every_flag(self):
+        out = run(["--help"]).stdout.decode("utf-8")
+        for f in self.FLAGS:
+            if f not in ("-h", "--tor"):
+                self.assertIn(f, out)
+        for f in ("--category", "--build", "--search", "--copy", "--open", "--target",
+                  "--recon", "--username", "--find", "--export", "--engine", "--serve",
+                  "--emails", "--decode", "--encode", "--iocs", "--defang", "--refang", "--ip",
+                  "--lint", "--url", "--hash", "--typo", "--phone", "--exif", "--time", "--note", "--webcheck"):
+            self.assertIn(f, out)
+
+    def test_category(self):
+        for arg in ("Exposure", "exposure", "4", "Kitettség / Kiszivárgás"):
+            with self.subTest(arg=arg):
+                r = run(["--category", arg])
+                self.assertEqual(r.returncode, 0)
+                self.assertIn("site:pastebin.com", r.stdout.decode("utf-8"))
+
+    def test_list_has_all_dorks(self):
+        out = run(["--list"]).stdout.decode("utf-8")
+        for _, _, items in dork.CATEGORIES:
+            for d, _ in items:
+                self.assertIn(d, out)
+
+    def test_errors(self):
+        for args in (["--bogus"], ["--category"], ["--category", "nincs"],
+                     ["--search"], ["--copy"], ["--open"]):
+            with self.subTest(args=args):
+                self.assertEqual(run(args).returncode, 1)
+
+    def test_build_cli(self):
+        r = run(["--build"], "example.com\npdf\n\n\n\n\n\n\nn\n\n")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("site:example.com filetype:pdf", r.stdout.decode("utf-8"))
+
+    def test_build_cli_eof(self):
+        r = run(["--build"], "")
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn("site:0", r.stdout.decode("utf-8"))
+
+    def test_copy_cli(self):
+        r = run(["--copy", "site:example.com"])
+        self.assertEqual(r.returncode, 0)
+        self.assertTrue(r.stdout.strip())
+
+    def test_interactive_exit(self):
+        r = run([], "0\n")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("nyomozás, nem találgatás", r.stdout.decode("utf-8"))
+
+    def test_interactive_eof(self):
+        r = run([], "")
+        self.assertEqual(r.returncode, 0)
+
+    def test_interactive_walk_all(self):
+        # visit every menu item, leaving each with 0 / Enter
+        script = "".join(f"{k}\n0\n\n0\n" for k in [m[0] for m in dork.MENU if m]) + "0\n"
+        r = run([], script)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+
+
+class TestTargetPack(unittest.TestCase):
+    def test_normalize_domain(self):
+        self.assertEqual(dork.normalize_domain("https://www.Example.com/a?b"), "example.com")
+        self.assertEqual(dork.normalize_domain("sub.example.co.uk"), "sub.example.co.uk")
+        self.assertEqual(dork.normalize_domain("example.com:8443"), "example.com")
+        self.assertEqual(dork.normalize_domain("example.hu."), "example.hu")
+        self.assertEqual(dork.normalize_domain("www.hu"), "www.hu")
+        for bad in ("", "nincs pont", "localhost", "-bad.com", "a..b.com", "x" * 64 + ".com",
+                    'evil.com" OR "', "1.2.3.4"):
+            self.assertIsNone(dork.normalize_domain(bad), bad)
+
+    def test_company(self):
+        self.assertEqual(dork.company_of("www.acme.hu"), "acme")
+        self.assertEqual(dork.company_of("acme.co.uk"), "acme")
+
+    def test_every_dork_is_targeted(self):
+        rows = dork.all_dorks("acme.hu")
+        self.assertEqual(len(rows), 28)
+        for cat, d, _ in rows:
+            self.assertTrue("acme.hu" in d or "acme" in d, d)
+            self.assertNotIn("example.com", d)
+            self.assertNotIn("[Company Name]", d)
+            self.assertNotIn("site:.gov", d)
+            self.assertNotIn("site:.edu", d)
+            self.assertEqual(d.count('"') % 2, 0, d)
+
+    def test_rules(self):
+        p = dork.personalize
+        self.assertEqual(p('site:pastebin.com "password"', "acme.hu"), 'site:pastebin.com "password" "acme.hu"')
+        self.assertEqual(p('site:.gov filetype:pdf "x"', "acme.hu"), 'site:acme.hu filetype:pdf "x"')
+        self.assertEqual(p('filetype:sql "x"', "acme.hu"), 'site:acme.hu filetype:sql "x"')
+        self.assertEqual(p('intitle:"index of" site:example.com', "acme.hu"), 'intitle:"index of" site:acme.hu')
+        self.assertEqual(p('site:linkedin.com intitle:"at [Company Name]"', "acme.hu"),
+                         'site:linkedin.com intitle:"at acme"')
+        # an exclusion such as -site:google.com must survive
+        self.assertEqual(p('inurl:admin -site:google.com', "acme.hu"),
+                         'site:acme.hu inurl:admin -site:google.com')
+
+    def test_find(self):
+        self.assertEqual(len(dork.find_dorks("S3")), 2)
+        self.assertTrue(dork.find_dorks("PASSWORD"))
+        self.assertTrue(any(c == "Operator" for c, _, _ in dork.find_dorks("intitle")))
+        self.assertTrue(dork.find_dorks("bizalmas"))  # Hungarian description
+        self.assertEqual(dork.find_dorks(""), [])
+        self.assertEqual(dork.find_dorks("zzzznincs"), [])
+
+
+class TestLinks(unittest.TestCase):
+    def check_urls(self, links, must_contain):
+        self.assertTrue(links)
+        for name, u in links:
+            p = urllib.parse.urlparse(u)
+            self.assertEqual(p.scheme, "https", u)
+            self.assertTrue(p.netloc and " " not in u, u)
+            self.assertIn(must_contain, urllib.parse.unquote(u), u)
+            self.assertTrue(dork.is_url(u))
+
+    def test_recon(self):
+        links = dork.recon_links("acme.hu")
+        self.assertEqual(len(links), 12)
+        self.check_urls(links, "acme.hu")
+        self.assertIn("https://crt.sh/?q=%25.acme.hu", [u for _, u in links])
+
+    def test_username(self):
+        for good in ("john_doe", "@john.doe", "J-D-99"):
+            self.assertTrue(dork.valid_username(good), good)
+        for bad in ("", "a b", "x/../y", "é", "a" * 41, "<script>"):
+            self.assertFalse(dork.valid_username(bad), bad)
+        links = dork.username_links("@john_doe")
+        self.assertEqual(len(links), len(dork.USERNAME_SITES) + 1)
+        self.check_urls(links, "john_doe")
+        self.assertIn("https://github.com/john_doe", [u for _, u in links])
+
+    def test_engines(self):
+        for key, (name, base) in dork.SEARCH_ENGINES.items():
+            u = dork.search_url('site:x.com "a b"', key)
+            self.assertTrue(u.startswith(base))
+            q = urllib.parse.urlparse(u).query
+            self.assertIn('site:x.com "a b"', [v for vals in urllib.parse.parse_qs(q).values() for v in vals])
+
+    def test_open_uses_selected_engine(self):
+        with mock.patch("dork.ENGINE", "ddg"), \
+             mock.patch("dork.shutil.which", return_value=None), \
+             mock.patch("dork.webbrowser.open", return_value=True) as wb:
+            dork.open_google("site:x.com")
+            dork.open_google("https://crt.sh/?q=%25.x.com")
+        self.assertTrue(wb.call_args_list[0][0][0].startswith("https://duckduckgo.com/?q="))
+        self.assertEqual(wb.call_args_list[1][0][0], "https://crt.sh/?q=%25.x.com")
+
+
+class TestExport(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def path(self, name):
+        return os.path.join(self.tmp.name, name)
+
+    def test_txt(self):
+        self.assertEqual(dork.export_dorks(self.path("a.txt")), 28)
+        lines = [l for l in read(self.path("a.txt")).splitlines()
+                 if l and not l.startswith("#")]
+        self.assertEqual(lines, [d for _, d, _ in dork.all_dorks()])
+
+    def test_md(self):
+        dork.export_dorks(self.path("a.md"), "acme.hu")
+        text = read(self.path("a.md"))
+        self.assertIn("acme.hu", text.splitlines()[0])
+        self.assertEqual(text.count("\n| "), 28 + 1)
+
+    def test_csv(self):
+        dork.export_dorks(self.path("a.csv"), "acme.hu")
+        with open(self.path("a.csv"), encoding="utf-8", newline="") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 28)
+        self.assertEqual(rows[0]["dork"], dork.personalize(dork.CATEGORIES[0][2][0][0], "acme.hu"))
+        self.assertTrue(all(r["search_url"].startswith("https://") for r in rows))
+
+    def test_json(self):
+        dork.export_dorks(self.path("a.JSON"))
+        data = json.loads(read(self.path("a.JSON")))
+        self.assertEqual(len(data), 28)
+        self.assertEqual(set(data[0]), {"category", "dork", "description", "search_url"})
+        self.assertIn("címek", read(self.path("a.JSON")))  # UTF-8, not \u escapes
+
+    def test_bad_extension(self):
+        with self.assertRaises(ValueError):
+            dork.export_dorks(self.path("a.pdf"))
+        with self.assertRaises(ValueError):
+            dork.export_dorks(self.path("noext"))
+        self.assertFalse(os.path.exists(self.path("a.pdf")))
+
+    def test_bad_dir(self):
+        with self.assertRaises(OSError):
+            dork.export_dorks(self.path("nincs/ilyen/mappa.txt"))
+
+
+class TestExtensionMenus(InteractiveBase):
+    def test_target_pick(self):
+        out, cp, og = self.drive(dork.action_target, ["rossz", "https://www.acme.hu/", "15", "i", "", "0"])
+        self.assertIn("Érvénytelen domain", out)
+        cp.assert_called_once_with('site:pastebin.com "password" "username" "acme.hu"')
+        og.assert_called_once()
+
+    def test_recon_pick_and_all(self):
+        out, cp, og = self.drive(dork.action_recon, ["acme.hu", "3", "a", "x", "0"])
+        cp.assert_called_once_with("https://crt.sh/?q=%25.acme.hu")
+        self.assertEqual(og.call_count, 1 + 12)
+        self.assertIn("12/12 megnyitva", out)
+
+    def test_username(self):
+        out, cp, og = self.drive(dork.action_username, ["a b", "john_doe", "1", "0"])
+        self.assertIn("Csak betű", out)
+        cp.assert_called_once_with("https://github.com/john_doe")
+
+    def test_find(self):
+        out, cp, _ = self.drive(dork.action_find, ["s3", "2", "n", "", "0"])
+        cp.assert_called_once_with('inurl:s3.amazonaws.com "AllUsers" OR "public"')
+        out, _, _ = self.drive(dork.action_find, ["zzzz", ""])
+        self.assertIn("Nincs találat", out)
+
+    def test_export(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "x.csv")
+            out, _, _ = self.drive(dork.action_export, [p, "acme.hu", ""])
+            self.assertIn("28 dork kiírva", out)
+            self.assertIn("acme.hu", read(p))
+            out, _, _ = self.drive(dork.action_export, [os.path.join(t, "x.pdf"), "", ""])
+            self.assertIn("Ismeretlen formátum", out)
+
+    def test_engine_switch(self):
+        out, _, _ = self.drive(lambda: (dork.action_engine(), print("NOW=" + dork.ENGINE)), ["3", ""])
+        self.assertIn("NOW=ddg", out)
+        out, _, _ = self.drive(dork.action_engine, ["9", ""])
+        self.assertIn("Érvénytelen", out)
+
+
+class TestExtensionCLI(unittest.TestCase):
+    def out(self, args, rc=0):
+        r = run(args)
+        self.assertEqual(r.returncode, rc, (args, r.stdout, r.stderr))
+        return r.stdout.decode("utf-8")
+
+    def test_target(self):
+        o = self.out(["--target", "https://www.acme.hu/"])
+        self.assertIn('site:pastebin.com "password" "username" "acme.hu"', o)
+        self.assertNotIn("example.com", o)
+        self.assertNotIn("▸", o)
+
+    def test_target_with_list_and_category(self):
+        self.assertIn("site:acme.hu", self.out(["--list", "--target", "acme.hu"]))
+        o = self.out(["--target", "acme.hu", "--category", "Infra"])
+        self.assertIn("site:acme.hu", o)
+        self.assertNotIn("Cloud", o)
+
+    def test_export_cli(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "out.json")
+            self.out(["--export", p, "--target", "acme.hu"])
+            self.assertEqual(len(json.loads(read(p))), 28)
+            self.out(["--export", os.path.join(t, "x.exe")], rc=1)
+        self.out(["--export"], rc=1)
+
+    def test_recon_username_find(self):
+        self.assertIn("crt.sh", self.out(["--recon", "acme.hu"]))
+        self.assertIn("https://github.com/john_doe", self.out(["--username", "john_doe"]))
+        self.assertIn("2 találat", self.out(["--find", "s3"]))
+        self.out(["--find", "zzzznincs"], rc=1)
+        self.out(["--recon", "nem domain"], rc=1)
+        self.out(["--username", "a/b"], rc=1)
+        for f in ("--recon", "--username", "--find"):
+            self.out([f], rc=1)
+
+    def test_engine(self):
+        self.assertIn("Kereső: DuckDuckGo", self.out(["--engine", "DDG", "--recon", "acme.hu"]))
+        self.assertIn("https://www.bing.com/search?q=", self.out(["--engine", "bing", "--recon", "acme.hu"]))
+        self.out(["--engine", "altavista", "--list"], rc=1)
+        self.out(["--list", "--engine"], rc=1)
+        self.out(["--target", "rossz", "--list"], rc=1)
+        r = run(["--engine", "bing"], "0\n")  # interactive with that engine
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("Kereső: Bing", r.stdout.decode("utf-8"))
+
+
+class TestWebRoutes(unittest.TestCase):
+    def get(self, path, status=200):
+        st, ctype, body, extra = dork.web_route(path)
+        self.assertEqual(st, status, (path, body[:200]))
+        return ctype, body, extra
+
+    def js(self, path, status=200):
+        ctype, body, _ = self.get(path, status)
+        self.assertTrue(ctype.startswith("application/json"))
+        return json.loads(body.decode("utf-8"))
+
+    def test_page(self):
+        ctype, body, _ = self.get("/")
+        self.assertTrue(ctype.startswith("text/html"))
+        html = body.decode("utf-8")
+        self.assertIn("<!DOCTYPE html>", html)
+        self.assertNotIn("innerHTML", html)  # all dynamic text goes through textContent
+        self.assertEqual(self.get("/healthz")[1], b"ok")
+
+    def test_meta(self):
+        m = self.js("/api/meta")
+        self.assertEqual(m["version"], dork.VERSION)
+        self.assertEqual(set(m["engines"]), set(dork.SEARCH_ENGINES))
+        self.assertEqual(len(m["operators"]), len(dork.OPERATORS))
+        self.assertEqual(sum(c["count"] for c in m["categories"]), 28)
+
+    def test_dorks(self):
+        self.assertEqual(len(self.js("/api/dorks")["rows"]), 28)
+        d = self.js("/api/dorks?target=https%3A%2F%2Fwww.acme.hu%2F&q=PASTEBIN&engine=bing")
+        self.assertEqual(d["target"], "acme.hu")
+        self.assertEqual(len(d["rows"]), 1)
+        self.assertTrue(d["rows"][0]["search_url"].startswith("https://www.bing.com/search?q="))
+        self.assertIn("acme.hu", d["rows"][0]["dork"])
+        self.assertEqual(self.js("/api/dorks?q=zzzz")["rows"], [])
+        self.assertIn("error", self.js("/api/dorks?target=rossz", 400))
+        # unknown engine falls back to the default instead of failing
+        self.assertTrue(self.js("/api/dorks?engine=xx")["rows"][0]["search_url"].startswith("https://www.google.com/"))
+
+    def test_build(self):
+        d = self.js("/api/build?site=https://example.com/x&filetype=.PDF&intitle=index+of&exclude=a,-b&or_=c")
+        self.assertEqual(d["query"], 'site:example.com filetype:pdf intitle:"index of" OR c -a -b')
+        self.assertTrue(d["search_url"].startswith("https://"))
+        self.assertEqual(self.js("/api/build"), {"query": "", "search_url": "", "issues": []})
+        bad = self.js("/api/build?phrase=x&extra=cache:a")
+        self.assertTrue(any("cache" in i["message"] for i in bad["issues"]))
+
+    def test_recon_username(self):
+        self.assertEqual(len(self.js("/api/recon?domain=acme.hu")["links"]), 12)
+        self.js("/api/recon?domain=", 400)
+        self.js("/api/recon?domain=%3Cscript%3E", 400)
+        u = self.js("/api/username?u=%40john_doe&engine=ddg")
+        self.assertEqual(u["username"], "john_doe")
+        self.assertTrue(u["links"][-1]["url"].startswith("https://duckduckgo.com/"))
+        self.js("/api/username?u=a%20b", 400)
+
+    def test_export(self):
+        for ext in ("txt", "md", "csv", "json"):
+            with self.subTest(ext=ext):
+                ctype, body, extra = self.get(f"/export.{ext}?target=acme.hu")
+                self.assertIn('filename="dorks-acme.hu.' + ext, extra["Content-Disposition"])
+                self.assertIn("acme.hu", body.decode("utf-8"))
+        self.assertEqual(len(json.loads(self.get("/export.json")[1])), 28)
+        self.get("/export.exe", 404)
+        self.get("/export.json?target=rossz", 400)
+
+    def test_unknown_and_long_input(self):
+        self.get("/nincs", 404)
+        self.get("/api/", 404)
+        e = self.js("/api/dorks?target=" + "a" * 5000, 400)["error"]
+        self.assertLess(len(e), 120)
+
+    def test_render_export_matches_file(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "x.csv")
+            dork.export_dorks(p, "acme.hu")
+            with open(p, encoding="utf-8", newline="") as f:
+                self.assertEqual(f.read(), dork.render_export(".csv", "acme.hu"))
+
+
+class TestWebServer(unittest.TestCase):
+    """Real HTTP server on a free local port."""
+
+    def start(self, password=None):
+        import threading
+        srv = dork.make_server("127.0.0.1", 0, password=password, quiet=True)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        return "http://127.0.0.1:%d" % srv.server_address[1]
+
+    def req(self, url, method="GET", headers=None):
+        import urllib.request, urllib.error
+        r = urllib.request.Request(url, method=method, headers=headers or {})
+        try:
+            with urllib.request.urlopen(r, timeout=10) as resp:
+                return resp.status, dict(resp.headers), resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), e.read()
+
+    def test_get_and_headers(self):
+        base = self.start()
+        st, h, body = self.req(base + "/")
+        self.assertEqual(st, 200)
+        self.assertEqual(h["X-Content-Type-Options"], "nosniff")
+        self.assertIn("frame-ancestors 'none'", h["Content-Security-Policy"])
+        self.assertEqual(h["Server"], "OSINTVault/" + dork.VERSION)
+        self.assertEqual(int(h["Content-Length"]), len(body))
+        st, _, body = self.req(base + "/api/dorks?target=acme.hu")
+        self.assertEqual(st, 200)
+        self.assertEqual(len(json.loads(body)["rows"]), 28)
+
+    def test_script_nonce_csp(self):
+        base = self.start()
+        st, h, body = self.req(base + "/")
+        nonce = re.search(r"script-src 'nonce-([\w-]+)'", h["Content-Security-Policy"]).group(1)
+        self.assertNotIn("unsafe-inline' ; script", h["Content-Security-Policy"])
+        self.assertNotIn("script-src 'unsafe-inline'", h["Content-Security-Policy"])
+        self.assertEqual(body.decode().count(f'<script nonce="{nonce}">'), 1)
+        self.assertEqual(body.decode().count("<script"), 1)
+        _, h2, _ = self.req(base + "/")
+        self.assertNotEqual(h["Content-Security-Policy"], h2["Content-Security-Policy"])   # fresh per response
+        for k in ("Permissions-Policy", "Cross-Origin-Opener-Policy", "X-Frame-Options"):
+            self.assertIn(k, h)
+        self.assertNotIn("Strict-Transport-Security", h)
+
+    def test_bruteforce_lockout_and_rate_limit(self):
+        import base64
+        auth = lambda pw: {"Authorization": "Basic " + base64.b64encode(b"x:" + pw).decode()}
+        with mock.patch.object(dork, "AUTH_MAX_FAILURES", 3), mock.patch.object(dork, "RATE_MAX", 1000):
+            base = self.start(password="titok")
+            self.assertEqual(self.req(base + "/", headers=auth(b"titok"))[0], 200)
+            for _ in range(3):
+                self.assertEqual(self.req(base + "/", headers=auth(b"rossz"))[0], 401)
+            st, h, body = self.req(base + "/", headers=auth(b"titok"))       # even the right password now waits
+            self.assertEqual(st, 429)
+            self.assertIn("15 perc", body.decode("utf-8"))
+            self.assertEqual(self.req(base + "/healthz")[0], 200)            # health check never blocked
+        with mock.patch.object(dork, "RATE_MAX", 5):
+            base = self.start()
+            codes = [self.req(base + "/api/meta")[0] for _ in range(7)]
+            self.assertEqual(codes, [200] * 5 + [429] * 2)
+
+    def test_proxy_headers_only_when_trusted(self):
+        import threading
+        with mock.patch.object(dork, "AUTH_MAX_FAILURES", 2):
+            for trust, expect in ((True, 200), (False, 429)):
+                srv = dork.make_server("127.0.0.1", 0, password="p", quiet=True, trust_proxy=trust)
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                self.addCleanup(lambda s=srv: (s.shutdown(), s.server_close()))
+                base = "http://127.0.0.1:%d" % srv.server_address[1]
+                bad = {"Authorization": "Basic eDp4", "X-Forwarded-For": "203.0.113.9"}
+                for _ in range(2): self.req(base + "/", headers=bad)
+                # another client behind the proxy is not locked out — but only if the proxy is trusted
+                st = self.req(base + "/", headers={"X-Forwarded-For": "198.51.100.7", "Authorization": "Basic eDpw"})[0]
+                self.assertEqual(st, expect, trust)
+                _, h, _ = self.req(base + "/healthz", headers={"X-Forwarded-Proto": "https"})
+                self.assertEqual("Strict-Transport-Security" in h, trust)        # HSTS only via a trusted HTTPS proxy
+
+    def test_methods(self):
+        base = self.start()
+        st, h, body = self.req(base + "/", "HEAD")
+        self.assertEqual((st, body), (200, b""))
+        st, h, _ = self.req(base + "/", "POST")
+        self.assertEqual(st, 405)
+        self.assertEqual(h["Allow"], "GET, HEAD")
+
+    def test_internal_error_is_contained(self):
+        base = self.start()
+        with mock.patch("dork.all_dorks", side_effect=RuntimeError("x")):
+            st, _, body = self.req(base + "/api/dorks")
+        self.assertEqual(st, 500)
+        self.assertIn("RuntimeError", json.loads(body)["error"])
+        self.assertEqual(self.req(base + "/healthz")[0], 200)  # still alive
+
+    def test_password(self):
+        import base64
+        base = self.start(password="titok-é")
+        st, h, _ = self.req(base + "/")
+        self.assertEqual(st, 401)
+        self.assertIn("Basic", h["WWW-Authenticate"])
+        auth = lambda s: {"Authorization": "Basic " + base64.b64encode(s.encode("utf-8")).decode()}
+        self.assertEqual(self.req(base + "/", headers=auth("bárki:titok-é"))[0], 200)
+        self.assertEqual(self.req(base + "/", headers=auth("x:rossz"))[0], 401)
+        self.assertEqual(self.req(base + "/", headers=auth("titok-é"))[0], 401)   # no colon
+        self.assertEqual(self.req(base + "/", headers={"Authorization": "Basic !!!"})[0], 401)
+        self.assertEqual(self.req(base + "/", headers={"Authorization": "Bearer x"})[0], 401)
+        self.assertEqual(self.req(base + "/healthz")[0], 200)          # health check stays open
+        self.assertEqual(self.req(base + "/api/dorks")[0], 401)
+
+    def test_serve_cli_errors(self):
+        self.assertEqual(run(["--serve", "--port", "99999"]).returncode, 1)
+        self.assertEqual(run(["--serve", "--port", "abc"]).returncode, 1)
+        self.assertEqual(run(["--serve", "extra"]).returncode, 1)
+        self.assertEqual(run(["--list", "--port", "80"]).returncode, 1)
+        self.assertEqual(run(["--serve", "--port"]).returncode, 1)
+
+    def test_serve_port_in_use(self):
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0)); s.listen(1)
+        self.addCleanup(s.close)
+        r = run(["--serve", "--port", str(s.getsockname()[1])])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("nem indult el", r.stdout.decode("utf-8"))
+
+    def test_serve_process(self):
+        """Start the real CLI server process, fetch a page, stop it."""
+        import socket, time, urllib.request
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
+        p = subprocess.Popen([sys.executable, SCRIPT, "--serve", "--port", str(port)],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ENV)
+        try:
+            body = None
+            for _ in range(100):
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=2) as r:
+                        body = r.read(); break
+                except OSError:
+                    time.sleep(0.1)
+            self.assertEqual(body, b"ok")
+        finally:
+            p.terminate()
+            p.communicate(timeout=10)
+
+
+class TestKnowledgeBaseAndPWA(unittest.TestCase):
+    def test_sections_cover_all_reference_data(self):
+        secs = {x["id"]: x for x in dork.reference_sections()}
+        self.assertEqual(len(secs), 18)
+        expect = {"usecases": len(dork.USECASES), "workflow": len(dork.WORKFLOW),
+                  "methodology": len(dork.METHODOLOGY), "tools": len(dork.OSINT_TOOLS),
+                  "mitre": len(dork.MITRE_RECON), "framework": len(dork.OSINT_FRAMEWORK),
+                  "recs": len(dork.PAPER_RECS), "metadata": len(dork.METADATA_TOOLS),
+                  "practical": len(dork.PRACTICAL_STEPS), "book": 1 + len(dork.BOOK_CHAPTERS),
+                  "legal": len(dork.LEGAL_APAC) + len(dork.LEGAL_INTL),
+                  "weblayers": len(dork.WEB_LAYERS) + len(dork.TOR_SEARCH_ENGINES)}
+        for k, n in expect.items():
+            self.assertEqual(len(secs[k]["items"]), n, k)
+        for sec in secs.values():
+            self.assertTrue(sec["title"] and sec["source"])
+            for i in sec["items"]:
+                self.assertEqual(set(i), {"title", "text", "url"})
+                self.assertTrue(i["title"] or i["text"])
+                if i["url"]:
+                    self.assertRegex(i["url"], r"^https?://")
+
+    def test_reference_search(self):
+        get = lambda q: json.loads(dork.web_route("/api/reference?q=" + q)[2])["sections"]
+        self.assertEqual(len(get("")), 18)
+        mitre = get("MITRE")                      # section title match -> whole section
+        self.assertEqual(len(mitre), 1)
+        self.assertEqual(len(mitre[0]["items"]), len(dork.MITRE_RECON))
+        hosts = {urllib.parse.urlsplit(i["url"] or "").hostname for s in get("shodan") for i in s["items"]}
+        self.assertIn("www.shodan.io", hosts)
+        self.assertEqual(get("zzzznincs"), [])
+
+    def test_png_icons(self):
+        import struct, zlib
+        for path, size in (("/icon-192.png", 192), ("/icon-512.png", 512),
+                           ("/apple-touch-icon.png", 180), ("/favicon.ico", 192)):
+            with self.subTest(path=path):
+                st, ctype, png, _ = dork.web_route(path)
+                self.assertEqual((st, ctype), (200, "image/png"))
+                self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+                w, h = struct.unpack(">II", png[16:24])
+                self.assertEqual((w, h), (size, size))
+                # walk the chunks and verify every CRC and the pixel data size
+                pos, idat = 8, b""
+                while pos < len(png):
+                    n, = struct.unpack(">I", png[pos:pos + 4])
+                    tag, data = png[pos + 4:pos + 8], png[pos + 8:pos + 8 + n]
+                    crc, = struct.unpack(">I", png[pos + 8 + n:pos + 12 + n])
+                    self.assertEqual(crc, zlib.crc32(tag + data) & 0xFFFFFFFF)
+                    if tag == b"IDAT": idat += data
+                    pos += 12 + n
+                self.assertEqual(tag, b"IEND")
+                self.assertEqual(len(zlib.decompress(idat)), size * (1 + 3 * size))
+
+    def test_manifest_and_sw(self):
+        st, ctype, body, _ = dork.web_route("/manifest.webmanifest")
+        m = json.loads(body)
+        self.assertEqual((st, m["display"], m["start_url"]), (200, "standalone", "/"))
+        for icon in m["icons"]:
+            self.assertEqual(dork.web_route(icon["src"])[0], 200)
+        st, ctype, body, extra = dork.web_route("/sw.js")
+        self.assertEqual(st, 200)
+        self.assertIn("javascript", ctype)
+        self.assertIn("osint-vault-" + dork.BUILD, body.decode())     # cache name follows every page change
+        csp = dork._CSP
+        self.assertIn("manifest-src 'self'", csp)
+        self.assertIn("worker-src 'self'", csp)
+        html = dork.web_route("/")[2].decode()
+        self.assertIn('rel="manifest"', html)
+        self.assertIn('data-tab="ref"', html)
+
+
+class TestEmailsAndCodec(unittest.TestCase):
+    def test_slug(self):
+        self.assertEqual(dork.ascii_slug("Kovács-Nagy Őrs Ügyes"), "kovacsnagyorsugyes")
+        self.assertEqual(dork.ascii_slug("  ...  "), "")
+
+    def test_email_candidates(self):
+        e = dork.email_candidates("Péter Kovács", "acme.hu")
+        self.assertEqual(e[:4], ["peter.kovacs@acme.hu", "peterkovacs@acme.hu",
+                                 "p.kovacs@acme.hu", "pkovacs@acme.hu"])
+        self.assertEqual(len(e), len(set(e)))
+        self.assertTrue(all(re.fullmatch(r"[a-z0-9._-]+@acme\.hu", x) for x in e))
+        self.assertEqual(dork.email_candidates("Áron", "acme.hu"), ["aron@acme.hu"])
+        self.assertEqual(dork.email_candidates("  ", "acme.hu"), [])
+        # middle names: first + last word are used
+        self.assertEqual(dork.email_candidates("Anna Mária Szabó", "x.hu")[0], "anna.szabo@x.hu")
+        # one-letter names must not produce duplicates
+        e = dork.email_candidates("A B", "x.hu")
+        self.assertEqual(len(e), len(set(e)))
+
+    def test_email_dorks(self):
+        rows = dork.email_dorks("Péter Kovács", "acme.hu")
+        self.assertEqual(rows[0][0], '"Péter Kovács" "@acme.hu"')
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(len(dork.email_dorks("", "acme.hu")), 4)
+        for d, _ in rows:
+            self.assertEqual(d.count('"') % 2, 0)
+
+    def dec(self, text):
+        return dict(dork.decode_all(text))
+
+    def test_decode(self):
+        self.assertEqual(self.dec("aGVsbG8gdmlsw6Fn"), {"Base64": "hello világ"})
+        self.assertEqual(self.dec("aGVsbG8_"), {"Base64url": "hello?"})
+        self.assertEqual(self.dec("hello%20vil%C3%A1g")["URL"], "hello világ")
+        self.assertEqual(self.dec("0x68:65:6c:6c:6f")["Hex"], "hello")
+        self.assertEqual(self.dec("01101000 01101001")["Bináris"], "hi")
+        self.assertEqual(self.dec("&lt;b&gt; &amp;")["HTML-entitás"], "<b> &")
+        self.assertEqual(self.dec("uryyb"), {"ROT13": "hello"})
+        jwt = self.dec("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig")["JWT"]
+        self.assertIn('"alg": "HS256"', jwt)
+        self.assertIn('"sub": "123"', jwt)
+        # no false positives
+        self.assertEqual(self.dec(""), {})
+        self.assertEqual(self.dec("§§§"), {})
+        self.assertNotIn("Hex", self.dec("deadbeef"))            # not readable text
+        self.assertEqual(self.dec("5d41402abc4b2a76b9719d911017c592"), {})  # a hash: no ROT13 noise
+        self.assertNotIn("JWT", self.dec("a.b.c"))
+
+    def test_encode_roundtrip(self):
+        for text in ("Hé! árvíztűrő tükörfúrógép", "a&b <c> \"d\"", "x"):
+            enc = dict(dork.encode_all(text))
+            self.assertEqual(len(enc), 7)
+            for method in ("Base64", "Base64url", "URL", "Hex", "Bináris", "HTML-entitás"):
+                with self.subTest(text=text, method=method):
+                    back = dict(dork.decode_all(enc[method]))
+                    if enc[method] == text:      # e.g. HTML escaping of plain text is a no-op
+                        continue
+                    self.assertIn(text, back.values(), (method, enc[method], back))
+        self.assertEqual(dork.encode_all(""), [])
+
+    def test_identify_hash(self):
+        import hashlib
+        h = lambda name: getattr(hashlib, name)(b"x").hexdigest()
+        self.assertEqual(dork.identify_hash(h("md5")), ["MD5 / NTLM / MD4"])
+        self.assertEqual(dork.identify_hash(h("sha1").upper()), ["SHA-1 / RIPEMD-160"])
+        self.assertEqual(dork.identify_hash(h("sha256")), ["SHA-256 / SHA3-256 / BLAKE2s"])
+        self.assertEqual(dork.identify_hash(h("sha512")), ["SHA-512 / SHA3-512 / BLAKE2b / Whirlpool"])
+        self.assertEqual(dork.identify_hash("$2b$12$" + "a" * 53), ["bcrypt"])
+        self.assertEqual(dork.identify_hash("$argon2id$v=19$m=65536,t=3,p=4$abc$def"), ["Argon2"])
+        self.assertEqual(dork.identify_hash("$6$salt$" + "a" * 86), ["SHA-512 crypt (Linux /etc/shadow)"])
+        self.assertEqual(dork.identify_hash("hello"), [])
+        self.assertEqual(dork.identify_hash("abc"), [])
+
+    def test_web_routes(self):
+        get = lambda p, st=200: (lambda r: (self.assertEqual(r[0], st, r[2][:200]), json.loads(r[2]))[1])(dork.web_route(p))
+        d = get("/api/emails?name=P%C3%A9ter+Kov%C3%A1cs&domain=www.acme.hu&engine=bing")
+        self.assertEqual(d["domain"], "acme.hu")
+        self.assertEqual(d["emails"][0], "peter.kovacs@acme.hu")
+        self.assertTrue(d["dorks"][0]["search_url"].startswith("https://www.bing.com/"))
+        get("/api/emails?name=&domain=acme.hu", 400)
+        get("/api/emails?name=x&domain=rossz", 400)
+        d = get("/api/decode?text=5d41402abc4b2a76b9719d911017c592")
+        self.assertEqual((d["hash"], d["results"]), (["MD5 / NTLM / MD4"], []))
+        d = get("/api/decode?text=aGVsbG8%3D")
+        self.assertEqual(d["results"], [{"method": "Base64", "value": "hello"}])
+        self.assertEqual(len(get("/api/encode?text=x")["results"]), 7)
+        self.assertEqual(get("/api/encode?text=")["results"], [])
+        long = get("/api/encode?text=" + "a" * 10000)["results"][0]["value"]
+        self.assertLessEqual(len(long), 4000 * 4 // 3 + 4)          # input capped at 4000 chars
+        m = get("/api/meta")
+        self.assertEqual(set(m["search_urls"]), set(dork.SEARCH_ENGINES))
+
+    def test_cli(self):
+        r = run(["--emails", "Péter", "Kovács", "acme.hu"])
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("peter.kovacs@acme.hu", r.stdout.decode("utf-8"))
+        self.assertEqual(run(["--emails", "acme.hu"]).returncode, 1)
+        self.assertEqual(run(["--emails", "Péter", "rossz"]).returncode, 1)
+        self.assertEqual(run(["--emails", "...", "acme.hu"]).returncode, 1)
+        r = run(["--decode", "aGVsbG8gdmlsw6Fn"])
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("hello világ", r.stdout.decode("utf-8"))
+        r = run(["--decode", "5d41402abc4b2a76b9719d911017c592"])
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("MD5", r.stdout.decode("utf-8"))
+        self.assertEqual(run(["--decode", "§§§"]).returncode, 1)
+        r = run(["--encode", "Hé!"])
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("SMOpIQ==", r.stdout.decode("utf-8"))
+        self.assertEqual(run(["--decode"]).returncode, 1)
+        self.assertEqual(run(["--encode"]).returncode, 1)
+
+    def test_menus(self):
+        drive = InteractiveBase.drive
+        t = InteractiveBase(); t.drive = drive.__get__(t)
+        out, cp, _ = t.drive(dork.action_emails, ["Péter Kovács", "acme.hu", "0"])
+        self.assertIn("peter.kovacs@acme.hu", cp.call_args_list[0][0][0])
+        out, _, _ = t.drive(dork.action_codec, ["1", "aGVsbG8=", ""])
+        self.assertIn("hello", out)
+        out, _, _ = t.drive(dork.action_codec, ["2", "x", ""])
+        self.assertIn("eA==", out)
+        out, _, _ = t.drive(dork.action_codec, ["9", ""])
+        self.assertIn("Érvénytelen", out)
+
+
+class TestIocAndIp(unittest.TestCase):
+    REPORT = ("C2 at hxxps://evil-cdn[.]com/payload.exe and 185.220.101[.]4, backup 2001:db8::1.\n"
+              "Phish from attacker[@]mail-bad.ru, see http://192.168.1.10:8080/admin. Files dork.py, report.pdf.\n"
+              "MD5 5d41402abc4b2a76b9719d911017c592 sha1 aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d\n"
+              "sha256 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824. cve-2023-4863.\n"
+              "Noise: time 12:30, version 1.2.3.4.5, mac 00:1a:2b:3c:4d:5e, ip 999.1.1.1, sub.example.co.uk.")
+
+    def test_extract(self):
+        r = dork.extract_iocs(self.REPORT)
+        self.assertEqual(r["url"], ["https://evil-cdn.com/payload.exe", "http://192.168.1.10:8080/admin"])
+        self.assertEqual(r["domain"], ["evil-cdn.com", "sub.example.co.uk"])
+        self.assertEqual(r["ipv4"], ["185.220.101.4", "192.168.1.10"])
+        self.assertEqual(r["ipv6"], ["2001:db8::1"])
+        self.assertEqual(r["email"], ["attacker@mail-bad.ru"])
+        self.assertEqual(r["md5"], ["5d41402abc4b2a76b9719d911017c592"])
+        self.assertEqual(r["sha1"], ["aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"])
+        self.assertEqual(len(r["sha256"]), 1)
+        self.assertEqual(r["cve"], ["CVE-2023-4863"])
+        self.assertEqual(list(r), [k for k, _ in dork.IOC_TYPES])
+
+    def test_extract_empty_and_dedup(self):
+        self.assertFalse(any(dork.extract_iocs("").values()))
+        self.assertFalse(any(dork.extract_iocs("semmi érdekes itt, dork.py és report.pdf").values()))
+        r = dork.extract_iocs("8.8.8.8 8.8.8.8 8[.]8[.]8[.]8")
+        self.assertEqual(r["ipv4"], ["8.8.8.8"])
+
+    def test_defang_refang(self):
+        src = "https://evil.com/x?a=1 mail a@b.co 8.8.8.8 report.pdf"
+        d = dork.defang(src)
+        self.assertEqual(d, "hxxps://evil[.]com/x?a=1 mail a[@]b[.]co 8[.]8[.]8[.]8 report.pdf")
+        self.assertEqual(dork.refang(d), src)
+        self.assertEqual(dork.defang(d), d)                     # idempotent
+        self.assertEqual(dork.refang("hxxp://a(.)b[dot]c[:]80"), "http://a.b.c:80")
+        self.assertEqual(dork.refang("x(at)y[.]z"), "x@y.z")
+
+    def test_ip_info(self):
+        f = lambda x: dict(dork.ip_info(x)["facts"])
+        self.assertEqual(f("8.8.8.8")["Típus"], "publikus")
+        self.assertEqual(len(dork.ip_info("8.8.8.8")["links"]), 8)
+        self.assertEqual(f("10.1.2.3")["Típus"], "privát (nem publikus)")
+        self.assertEqual(dork.ip_info("10.1.2.3")["links"], [])
+        self.assertEqual(f("127.0.0.1")["Típus"], "loopback")
+        self.assertEqual(f("fe80::1")["Típus"], "link-local")
+        self.assertEqual(f("224.0.0.1")["Típus"], "multicast")
+        n = f("192.168.0.0/22")
+        self.assertEqual((n["Kiosztható hosztok"], n["Broadcast"], n["Netmaszk"]), ("1 022", "192.168.3.255", "255.255.252.0"))
+        self.assertEqual(n["Tartomány"], "192.168.0.1 – 192.168.3.254")
+        self.assertEqual(f("10.0.0.0/31")["Kiosztható hosztok"], "2")
+        self.assertEqual(f("192.168.1.77/24")["Hálózat"], "192.168.1.0/24")   # host bits allowed
+        self.assertEqual(dork.ip_info("1.2.3.4/32")["kind"], "address")
+        self.assertEqual(dork.ip_info("8.8.8.0/24")["links"][0][0], "Shodan: net")
+        self.assertIn("Címek száma", f("2001:db8::/48"))
+        for bad in ("", "x", "300.1.1.1", "1.2.3", "10.0.0.0/33"):
+            self.assertIsNone(dork.ip_info(bad), bad)
+
+    def test_unix_time(self):
+        self.assertEqual(dork.unix_time("1700000000"), "2023-11-14 22:13:20 UTC (s)")
+        self.assertEqual(dork.unix_time("1700000000123"), "2023-11-14 22:13:20 UTC (ms)")
+        self.assertEqual(dork.unix_time("1700000000123456"), "2023-11-14 22:13:20 UTC (µs)")
+        for bad in ("123", "99999999999999999", "abc", "", "1700000000x"):
+            self.assertIsNone(dork.unix_time(bad), bad)
+        self.assertIn(("Unix-időbélyeg", "2023-11-14 22:13:20 UTC (s)"), dork.decode_all("1700000000"))
+
+    def test_web(self):
+        get = lambda p, st=200: (lambda r: (self.assertEqual(r[0], st, r[2][:200]), json.loads(r[2]))[1])(dork.web_route(p))
+        d = get("/api/iocs?text=" + urllib.parse.quote(self.REPORT))
+        self.assertEqual(d["total"], 12)   # 2 url + 2 domain + 2 ipv4 + 1 ipv6 + 1 email + 3 hash + 1 cve
+        self.assertIn("hxxps://evil-cdn[.]com", d["defanged"])
+        self.assertEqual(get("/api/iocs?text=")["total"], 0)
+        d = get("/api/ip?q=8.8.8.8")
+        self.assertEqual((d["kind"], len(d["links"])), ("address", 8))
+        self.assertEqual(get("/api/ip?q=10.0.0.0%2F8")["kind"], "network")
+        get("/api/ip?q=nope", 400)
+
+    def test_cli(self):
+        r = run(["--iocs", "-"], "hxxps://evil[.]com 1.2.3.4 CVE-2021-44228")
+        self.assertEqual(r.returncode, 0)
+        out = r.stdout.decode("utf-8")
+        self.assertIn("evil[.]com", out)
+        self.assertIn("CVE-2021-44228", out)
+        self.assertEqual(run(["--iocs", "semmi"]).returncode, 1)
+        self.assertEqual(run(["--iocs"]).returncode, 1)
+        self.assertEqual(run(["--defang", "https://a.com"]).stdout.decode().strip(), "hxxps://a[.]com")
+        self.assertEqual(run(["--refang", "hxxps://a[.]com"]).stdout.decode().strip(), "https://a.com")
+        r = run(["--ip", "192.168.0.0/22"])
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("1 022", r.stdout.decode("utf-8"))
+        self.assertEqual(run(["--ip", "300.1.1.1"]).returncode, 1)
+        self.assertEqual(run(["--ip"]).returncode, 1)
+
+    def test_menus(self):
+        t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
+        out, _, _ = t.drive(dork.action_iocs, ["see 1.2.3.4 and evil.com", "", ""])
+        self.assertIn("1[.]2[.]3[.]4", out)
+        out, cp, og = t.drive(dork.action_ip, ["rossz", "8.8.8.8", "1", "0"])
+        self.assertIn("Érvénytelen", out)
+        og.assert_called_once_with("https://www.shodan.io/host/8.8.8.8")
+        out, _, og = t.drive(dork.action_ip, ["10.0.0.1", ""])
+        self.assertIn("Nem publikus", out)
+        og.assert_not_called()
+
+
+class TestLintUrlHash(unittest.TestCase):
+    def levels(self, q):
+        return [l for l, _ in dork.lint_dork(q)]
+
+    def test_library_is_clean(self):
+        for domain in (None, "acme.hu"):
+            for _, d, _ in dork.all_dorks(domain):
+                self.assertEqual(dork.lint_dork(d), [], d)
+        for _, ex, _ in dork.OPERATORS:
+            self.assertEqual(dork.lint_dork(ex), [], ex)
+        self.assertEqual(dork.lint_dork(dork.build_query(site="x.com", intitle="index of", exclude="a")), [])
+
+    def test_lint_rules(self):
+        self.assertEqual(self.levels(""), ["error"])
+        self.assertIn("error", self.levels('"nyitott'))
+        self.assertIn("error", self.levels("(a OR b"))
+        self.assertIn("error", self.levels("site: example.com"))
+        self.assertIn("error", self.levels('intitle: "x"'))
+        self.assertIn("error", self.levels("cache:example.com"))
+        self.assertIn("error", self.levels("related:example.com"))
+        self.assertIn("warn", self.levels('filename:.env "x"'))
+        self.assertIn("warn", self.levels("hostname:x.com"))
+        self.assertIn("warn", self.levels("zzz:abc"))
+        self.assertIn("warn", self.levels("a or b"))
+        self.assertIn("info", self.levels("a AND b"))
+        self.assertIn("error", self.levels("x - y"))
+        self.assertIn("error", self.levels("OR foo"))
+        self.assertIn("error", self.levels("foo OR"))
+        self.assertIn("warn", self.levels("site:https://x.com"))
+        self.assertIn("warn", self.levels("filetype:.pdf"))
+        self.assertIn("warn", self.levels(" ".join(["w"] * 40)))
+        # not operators: URLs, words inside quotes, exclusions
+        self.assertEqual(dork.lint_dork('inurl:"http://x.com/a:b"'), [])
+        self.assertEqual(dork.lint_dork('"cache: a or b"'), [])
+        self.assertEqual(dork.lint_dork("password -site:google.com"), [])
+
+    def flags(self, u):
+        return " | ".join(m for _, m in dork.analyze_url(u)["flags"])
+
+    def test_url_analysis(self):
+        a = dork.analyze_url("https://www.paypal.com/signin")
+        self.assertEqual((a["risk"], a["flags"]), ("alacsony", []))
+        a = dork.analyze_url("hxxp://paypal-login.secure-update[.]xyz:8080/a?next=https://evil.com")
+        self.assertEqual(a["risk"], "magas")
+        f = self.flags("hxxp://paypal-login.secure-update[.]xyz:8080/a?next=https://evil.com")
+        for needle in ("8080", "HTTP", ".xyz", "paypal", "next"):
+            self.assertIn(needle, f)
+        self.assertIn("IP-cím", self.flags("http://192.168.1.1/x"))
+        self.assertIn("IP-cím", self.flags("http://[2001:db8::1]/x"))
+        self.assertIn("@", self.flags("https://user@evil.com"))
+        self.assertIn("rövidítő", self.flags("https://bit.ly/abc"))
+        self.assertIn("pаypal.com", self.flags("https://xn--pypal-4ve.com"))   # Cyrillic а
+        self.assertIn("xn--pple-43d.com", self.flags("https://аpple.com"))
+        self.assertIn("aldomain", self.flags("https://a.b.c.d.e.example.com/"))
+        self.assertNotIn("HTTP", self.flags("example.com/x"))                 # no scheme given
+        a = dork.analyze_url("https://x.com/p%C3%A1th?q=%C3%A9&b=")
+        self.assertEqual(dict(a["parts"])["Útvonal"], "/páth")
+        self.assertEqual(a["params"], [("q", "é"), ("b", "")])
+        for bad in ("", "not a url", "javascript:alert(1)", "http://x", "evil", "http://"):
+            self.assertIsNone(dork.analyze_url(bad), bad)
+
+    def test_hash(self):
+        import hashlib
+        d = dict(dork.hash_bytes(b"hello"))
+        self.assertEqual(d["MD5"], "5d41402abc4b2a76b9719d911017c592")
+        self.assertEqual(d["SHA-1"], hashlib.sha1(b"hello").hexdigest())
+        self.assertEqual(list(d), ["MD5", "SHA-1", "SHA-256", "SHA-512"])
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "f.bin")
+            data = os.urandom(3 * 1024 * 1024 + 7)          # crosses the 1 MiB chunk boundary
+            with open(p, "wb") as f: f.write(data)
+            self.assertEqual(dork.hash_file(p), dork.hash_bytes(data))
+            r = run(["--hash", p])
+            self.assertEqual(r.returncode, 0)
+            self.assertIn(hashlib.sha256(data).hexdigest(), r.stdout.decode())
+        r = run(["--hash", "-"], "hello")
+        self.assertIn("5d41402abc4b2a76b9719d911017c592", r.stdout.decode())
+        self.assertIn(d["SHA-512"], run(["--hash", "hello"]).stdout.decode())
+
+    def test_web_and_cli(self):
+        get = lambda p, st=200: (lambda r: (self.assertEqual(r[0], st, r[2][:200]), json.loads(r[2]))[1])(dork.web_route(p))
+        self.assertEqual(get("/api/lint?q=site%3A+x")["issues"][0]["level"], "error")
+        self.assertEqual(get("/api/lint?q=site%3Ax.com")["issues"], [])
+        u = get("/api/url?u=" + urllib.parse.quote("https://bit.ly/x?a=1"))
+        self.assertEqual((u["risk"], u["params"]), ("közepes", [{"name": "a", "value": "1"}]))
+        get("/api/url?u=nope", 400)
+        h = get("/api/hash?text=hello")
+        self.assertEqual((h["bytes"], h["hashes"][0]["value"]), (5, "5d41402abc4b2a76b9719d911017c592"))
+        self.assertEqual(run(["--lint", "site:x.com"]).returncode, 0)
+        self.assertEqual(run(["--lint", "cache:x.com"]).returncode, 1)
+        self.assertEqual(run(["--url", "https://bit.ly/x"]).returncode, 0)
+        self.assertEqual(run(["--url", "nope"]).returncode, 1)
+        for f in ("--lint", "--url", "--hash"):
+            self.assertEqual(run([f]).returncode, 1)
+
+    def test_menus(self):
+        t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
+        out, _, _ = t.drive(dork.action_lint, ["cache:x", ""])
+        self.assertIn("megszüntette", out)
+        out, _, _ = t.drive(dork.action_url, ["nope", "https://bit.ly/x", ""])
+        self.assertIn("Érvénytelen URL", out)
+        self.assertIn("rövidítő", out)
+        out, _, _ = t.drive(dork.action_hash, ["hello", ""])
+        self.assertIn("5d41402abc4b2a76b9719d911017c592", out)
+        out, _, _ = t.drive(dork.action_builder, ["", "", "", "", "", "", "", "cache:x", "n", ""])
+        self.assertIn("megszüntette", out)
+
+
+class TestTypoAndPhone(unittest.TestCase):
+    def test_typo_domains(self):
+        rows = dork.typo_domains("paypal.com")
+        doms = [d for _, d in rows]
+        self.assertEqual(len(doms), len(set(doms)))
+        self.assertNotIn("paypal.com", doms)
+        for expect in ("paypl.com", "paypall.com", "papyal.com", "paypa1.com", "paypal.net", "wwwpaypal.com",
+                       "pay-pal.com", "login-paypal.com", "oaypal.com"):
+            self.assertIn(expect, doms)
+        for d in doms:
+            for label in d.split("."):
+                self.assertRegex(label, r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", d)
+        self.assertEqual({k for k, _ in rows}, {k for k, _ in dork.TYPO_KINDS})
+        self.assertLessEqual(len(dork.typo_domains("averyveryverylongdomainname.com", limit=50)), 50)
+        # public suffix and subdomain kept intact
+        self.assertTrue(all(d.endswith(".co.uk") for k, d in dork.typo_domains("bbc.co.uk") if k != "tld"))
+        self.assertIn("mail.gogle.com", [d for _, d in dork.typo_domains("https://mail.google.com/x")])
+        self.assertNotIn("www.paypl.com", [d for _, d in dork.typo_domains("www.paypal.com")])
+        self.assertIn("rnicrosoft.com", [d for _, d in dork.typo_domains("microsoft.com")])
+        self.assertIn("modern.hu", [d for _, d in dork.typo_domains("rnodern.hu")])
+        for bad in ("", "x", "not a domain", "a..b"):
+            self.assertEqual(dork.typo_domains(bad), [], bad)
+        for q, _ in dork.typo_dorks("bbc.co.uk"):
+            self.assertIn("-site:bbc.co.uk", q)
+            self.assertEqual(dork.lint_dork(q), [])
+
+    def test_phone(self):
+        p = dork.phone_info("+36 30 123 4567")
+        f = dict(p["facts"])
+        self.assertEqual((p["e164"], f["Típus"], f["Belföldi formátum"]), ("+36301234567", "mobil", "06 30 123 4567"))
+        self.assertIn("Telekom", f["Megjegyzés"])
+        for same in ("06301234567", "06-30-123-4567", "0036 30 123 4567", "+36 (30) 123-4567", "06/30/1234567"):
+            self.assertEqual(dork.phone_info(same)["e164"], "+36301234567", same)
+        self.assertEqual(dict(dork.phone_info("06 1 234 5678")["facts"])["Megjegyzés"], "Budapest")
+        self.assertEqual(dict(dork.phone_info("06 46 123 456")["facts"])["Típus"], "vezetékes")
+        self.assertEqual(dict(dork.phone_info("06 80 123 456")["facts"])["Típus"], "zöld szám")
+        us = dork.phone_info("+1 (415) 555-0123")
+        self.assertEqual((us["country"], dict(us["facts"])["Nemzetközi formátum"]), ("USA / Kanada", "+1 (415) 555-0123"))
+        self.assertIn("415-555-0123", us["variants"])
+        self.assertEqual(dork.phone_info("+421 905 123 456")["country"], "Szlovákia")   # 3-digit code wins
+        self.assertEqual(dork.phone_info("+44 20 7946 0958")["country"], "Egyesült Királyság")
+        for bad in ("", "abc", "123456789", "+999 123456", "06 30 123 456", "06 30 123 45678", "06 1 234 567",
+                    "+36 0301234567", "+1 2", "+36 30 123 4567; drop"):
+            self.assertIsNone(dork.phone_info(bad), bad)
+        for q, _ in p["dorks"] + us["dorks"]:
+            self.assertEqual(dork.lint_dork(q), [], q)
+        self.assertEqual(len(p["variants"]), len(set(p["variants"])))
+        self.assertIn(("WhatsApp", "https://wa.me/36301234567"), p["links"])
+
+    def test_web_and_cli(self):
+        get = lambda p, st=200: (lambda r: (self.assertEqual(r[0], st, r[2][:200]), json.loads(r[2]))[1])(dork.web_route(p))
+        t = get("/api/typo?domain=paypal.com&engine=bing")
+        self.assertEqual(t["total"], sum(len(k["domains"]) for k in t["kinds"]))
+        self.assertTrue(t["dorks"][0]["search_url"].startswith("https://www.bing.com/"))
+        get("/api/typo?domain=x", 400)
+        ph = get("/api/phone?q=" + urllib.parse.quote("+36 30 123 4567"))
+        self.assertEqual((ph["e164"], ph["country"]), ("+36301234567", "Magyarország"))
+        self.assertEqual(len(ph["dorks"]), 4)
+        get("/api/phone?q=abc", 400)
+        get("/api/phone", 400)
+        r = run(["--typo", "paypal.com"])
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("paypa1.com", r.stdout.decode())
+        r = run(["--phone", "06", "30", "123", "4567"])
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("+36301234567", r.stdout.decode())
+        self.assertEqual(run(["--phone", "123"]).returncode, 1)
+        self.assertEqual(run(["--typo", "x"]).returncode, 1)
+        for f in ("--typo", "--phone"):
+            self.assertEqual(run([f]).returncode, 1)
+
+    def test_menus(self):
+        t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
+        out, _, _ = t.drive(dork.action_typo, ["x", "paypal.com", ""])
+        self.assertIn("Érvénytelen domain", out)
+        self.assertIn("paypa1.com", out)
+        out, _, _ = t.drive(dork.action_phone, ["123", "06301234567", "0"])
+        self.assertIn("Érvénytelen szám", out)
+        self.assertIn("Telekom", out)
+
+
+def make_exif_jpeg(le=True, gps=True, south_west=False):
+    """Minimal JPEG with an EXIF APP1 block (IFD0 -> Exif IFD + GPS IFD), built by hand."""
+    import struct
+    e = "<" if le else ">"
+
+    def ifd(entries, start):
+        """entries: (tag, type, count, payload bytes). Returns IFD bytes placed at offset 'start'."""
+        head = struct.pack(e + "H", len(entries))
+        data_off = start + 2 + 12 * len(entries) + 4
+        body, extra = b"", b""
+        for tag, typ, cnt, payload in entries:
+            if len(payload) <= 4:
+                body += struct.pack(e + "HHI", tag, typ, cnt) + payload.ljust(4, b"\0")
+            else:
+                body += struct.pack(e + "HHII", tag, typ, cnt, data_off + len(extra))
+                extra += payload + (b"\0" if len(payload) % 2 else b"")
+        return head + body + struct.pack(e + "I", 0) + extra
+
+    asc = lambda t: (2, len(t.encode()) + 1, t.encode() + b"\0")
+    rat = lambda *pairs: (5, len(pairs), b"".join(struct.pack(e + "II", a, b) for a, b in pairs))
+    short = lambda v: (3, 1, struct.pack(e + "H", v))
+    exif_entries = [(0x829A,) + rat((1, 250)), (0x829D,) + rat((56, 10)), (0x8827,) + short(400),
+                    (0x9003,) + asc("2023:04:30 18:22:05"), (0xA434,) + asc("EF50mm f/1.8 STM")]
+    gps_entries = [(1,) + asc("S" if south_west else "N"), (2,) + rat((47, 1), (29, 1), (528, 10)),
+                   (3,) + asc("W" if south_west else "E"), (4,) + rat((19, 1), (2, 1), (24, 1)),
+                   (5, 1, 1, b"\0"), (6,) + rat((1205, 10))]
+    # layout: header(8) | IFD0 | Exif IFD | GPS IFD
+    def build(exif_off, gps_off):
+        entries = [(0x010F,) + asc("Canon"), (0x0110,) + asc("EOS 80D Ő"), (0x0112,) + short(1),
+                   (0x8769, 4, 1, struct.pack(e + "I", exif_off))]
+        if gps: entries.append((0x8825, 4, 1, struct.pack(e + "I", gps_off)))
+        return ifd(entries, 8)
+    exif_off = 8 + len(build(0, 0))            # IFD0 size does not depend on the offsets
+    ex = ifd(exif_entries, exif_off)
+    gps_off = exif_off + len(ex)
+    tiff = (b"II*\0" if le else b"MM\0*") + struct.pack(e + "I", 8) + build(exif_off, gps_off) + ex
+    if gps: tiff += ifd(gps_entries, gps_off)
+    app1 = b"Exif\0\0" + tiff
+    return b"\xff\xd8" + b"\xff\xe0\x00\x10JFIF\0\x01\x01\0\0\x01\0\x01\0\0" + \
+        b"\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + b"\xff\xda\x00\x02" + b"\xff\xd9"
+
+
+class TestExifTimeNotes(unittest.TestCase):
+    def test_exif(self):
+        for le in (True, False):
+            ex = dork.parse_exif(make_exif_jpeg(le=le))
+            f = dict(ex["fields"])
+            self.assertEqual((f["Gyártó"], f["Típus"], f["Tájolás"]), ("Canon", "EOS 80D Ő", "1"))
+            self.assertEqual((f["Expozíció"], f["Rekesz"], f["ISO"]), ("1/250 s", "f/5.6", "400"))
+            self.assertEqual((f["Készült"], f["Objektív"]), ("2023:04:30 18:22:05", "EF50mm f/1.8 STM"))
+            self.assertEqual(ex["gps"], (47.498, 19.04))
+            self.assertEqual((f["GPS"], f["Magasság"]), ("47.498, 19.04", "120.5 m"))
+        ex = dork.parse_exif(make_exif_jpeg(south_west=True))
+        self.assertEqual(ex["gps"], (-47.498, -19.04))
+        ex = dork.parse_exif(make_exif_jpeg(gps=False))
+        self.assertIsNone(ex["gps"])
+        self.assertNotIn("GPS", dict(ex["fields"]))
+        tiff = make_exif_jpeg()[2 + 18 + 4 + 6:]               # bare TIFF works too
+        self.assertEqual(dork.parse_exif(tiff)["gps"], (47.498, 19.04))
+        self.assertEqual(dork.gps_links(47.498, 19.04)[0][1], "https://www.google.com/maps?q=47.498,19.04")
+
+    def test_exif_never_raises(self):
+        import random
+        rnd = random.Random(5)
+        seeds = [make_exif_jpeg(), make_exif_jpeg(le=False)]
+        for _ in range(3000):
+            b = bytearray(rnd.choice(seeds))
+            for _ in range(rnd.randint(1, 20)): b[rnd.randrange(len(b))] = rnd.randrange(256)
+            dork.parse_exif(bytes(b[:rnd.randint(0, len(b))]))
+        for bad in (b"", b"\xff\xd8", b"\xff\xd8\xff\xd9", b"II*\0", b"GIF89a", b"\x89PNG\r\n\x1a\n"):
+            self.assertIsNone(dork.parse_exif(bad))
+
+    def test_time(self):
+        import datetime
+        U = datetime.timezone.utc
+        now = datetime.datetime(2026, 1, 1, tzinfo=U)
+        row = lambda q, k: dict(dork.parse_time(q, now)["rows"])[k]
+        for q in ("1700000000", "1700000000000", "1700000000000000", "133444736000000000", "13344473600000000",
+                  "2023-11-14T22:13:20Z", "2023-11-14 23:13:20", "2023:11:14 23:13:20",
+                  "2023-11-15T03:43:20+05:30", "Tue, 14 Nov 2023 22:13:20 +0000"):
+            self.assertEqual(row(q, "UTC"), "2023-11-14 22:13:20 UTC", q)
+            self.assertEqual(row(q, "Unix (s)"), "1700000000", q)
+        self.assertEqual(row("1700000000", "Windows FILETIME"), "133444736000000000")
+        self.assertEqual(row("1700000000", "Budapest"), "2023-11-14 23:13:20 CET (UTC+1)")
+        self.assertEqual(row("1700000000", "New York"), "2023-11-14 17:13:20 EST (UTC-5)")
+        self.assertEqual(row("1700000000", "Nap"), "kedd, 46. hét, az év 318. napja")
+        self.assertEqual(row("1700000000", "Relatív"), "2 éve")
+        self.assertEqual(row("1800000000", "Relatív"), "1 év múlva")
+        self.assertEqual(row("2024-07-01 12:00", "UTC"), "2024-07-01 10:00:00 UTC")     # summer time
+        self.assertEqual(row("2024-07-01 12:00", "New York"), "2024-07-01 06:00:00 EDT (UTC-4)")
+        self.assertEqual(row("most", "Relatív"), "most")
+        self.assertEqual(row("2024-03-31", "UTC"), "2024-03-30 23:00:00 UTC")
+        for bad in ("", "abc", "2024-13-01", "2024-02-30 10:00", "99999999999999999999", "1" * 70):
+            self.assertIsNone(dork.parse_time(bad), bad)
+
+    def test_dst_rules(self):
+        import datetime
+        U = datetime.timezone.utc
+        # EU: last Sunday of March / October at 01:00 UTC; US: 2nd Sunday of March / 1st Sunday of November
+        self.assertEqual(dork._zone_offset("eu", datetime.datetime(2025, 3, 30, 0, 59, tzinfo=U))[0], 1)
+        self.assertEqual(dork._zone_offset("eu", datetime.datetime(2025, 3, 30, 1, 0, tzinfo=U))[0], 2)
+        self.assertEqual(dork._zone_offset("eu", datetime.datetime(2025, 10, 26, 0, 59, tzinfo=U))[0], 2)
+        self.assertEqual(dork._zone_offset("eu", datetime.datetime(2025, 10, 26, 1, 0, tzinfo=U))[0], 1)
+        self.assertEqual(dork._zone_offset("us", datetime.datetime(2025, 3, 9, 6, 59, tzinfo=U))[0], -5)
+        self.assertEqual(dork._zone_offset("us", datetime.datetime(2025, 3, 9, 7, 0, tzinfo=U))[0], -4)
+        self.assertEqual(dork._zone_offset("us", datetime.datetime(2025, 11, 2, 6, 0, tzinfo=U))[0], -5)
+        self.assertEqual(dork._zone_offset("us", datetime.datetime(2005, 4, 3, 7, 0, tzinfo=U))[0], -4)
+        try:
+            from zoneinfo import ZoneInfo
+            zones = (("eu", ZoneInfo("Europe/Budapest")), ("us", ZoneInfo("America/New_York")))
+        except Exception:       # no tz database (Windows without tzdata): the fixed checks above suffice
+            return
+        t = datetime.datetime(1997, 1, 1, tzinfo=U)
+        while t.year < 2040:
+            for k, z in zones:
+                self.assertEqual(dork._zone_offset(k, t)[0] * 3600, t.astimezone(z).utcoffset().total_seconds(), (k, t))
+            t += datetime.timedelta(hours=37)
+
+    def test_notes(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "n.md")
+            self.assertEqual(dork.read_notes(p), [])
+            line = dork.add_note("  első \n bejegyzés ", p)
+            self.assertRegex(line, r"^- \*\*\d{4}-\d\d-\d\d \d\d:\d\d\*\* első bejegyzés$")
+            dork.add_note("második", p)
+            self.assertEqual(len(dork.read_notes(p)), 2)
+            self.assertTrue(read(p).startswith("# OSINT nyomozási napló\n\n- "))
+            with self.assertRaises(ValueError): dork.add_note("   ", p)
+            env = dict(ENV, OSINT_VAULT_NOTES=p)
+            r = subprocess.run([sys.executable, SCRIPT, "--note", "harmadik", "sor"], env=env, stdout=subprocess.PIPE, timeout=30)
+            self.assertEqual(r.returncode, 0)
+            r = subprocess.run([sys.executable, SCRIPT, "--notes"], env=env, stdout=subprocess.PIPE, timeout=30)
+            self.assertEqual(r.stdout.decode("utf-8").count("\n"), 3)
+            self.assertIn("harmadik sor", r.stdout.decode("utf-8"))
+            with mock.patch.dict(os.environ, {"OSINT_VAULT_NOTES": p}):
+                t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
+                out, _, _ = t.drive(dork.action_notes, ["negyedik", "0"])
+                self.assertIn("harmadik sor", out)
+                self.assertIn("Mentve", out)
+            self.assertEqual(len(dork.read_notes(p)), 4)
+
+    def test_web_cli_menus(self):
+        get = lambda p, st=200: (lambda r: (self.assertEqual(r[0], st, r[2][:200]), json.loads(r[2]))[1])(dork.web_route(p))
+        t = get("/api/time?q=1700000000")
+        self.assertEqual(t["utc"], "2023-11-14T22:13:20+00:00")
+        self.assertEqual(t["rows"][1], {"name": "UTC", "value": "2023-11-14 22:13:20 UTC"})
+        get("/api/time?q=abc", 400)
+        page = dork.web_route("/")[2].decode("utf-8")
+        for needle in ('id="tab-exif"', 'id="tab-time"', 'id="tab-notes"', "function parseExif", "function noteBtn"):
+            self.assertIn(needle, page)
+        with tempfile.TemporaryDirectory() as d:
+            img = os.path.join(d, "a.jpg")
+            with open(img, "wb") as f: f.write(make_exif_jpeg())
+            r = run(["--exif", img])
+            self.assertEqual(r.returncode, 0)
+            self.assertIn("https://www.google.com/maps?q=47.498,19.04", r.stdout.decode("utf-8"))
+            empty = os.path.join(d, "b.jpg")
+            with open(empty, "wb") as f: f.write(b"\xff\xd8\xff\xd9")
+            self.assertEqual(run(["--exif", empty]).returncode, 1)
+            self.assertEqual(run(["--exif", os.path.join(d, "nincs.jpg")]).returncode, 1)
+            t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
+            out, _, _ = t.drive(dork.action_exif, [os.path.join(d, "nincs.jpg"), img, "0"])
+            self.assertIn("Nincs ilyen fájl", out)
+            self.assertIn("EOS 80D", out)
+        self.assertIn("2023-11-14 22:13:20 UTC", run(["--time", "1700000000"]).stdout.decode("utf-8"))
+        self.assertEqual(run(["--time", "abc"]).returncode, 1)
+        for f in ("--exif", "--time", "--note", "--webcheck"):
+            self.assertEqual(run([f]).returncode, 1)
+        t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
+        out, _, _ = t.drive(dork.action_time, ["abc", "1700000000", ""])
+        self.assertIn("Nem ismerem fel", out)
+        self.assertIn("CET", out)
+
+
+class TestWebNavigation(unittest.TestCase):
+    def test_every_tab_has_a_menu_item_and_back(self):
+        page = dork.web_route("/")[2].decode("utf-8")
+        sections = re.findall(r'<section id="tab-([a-z]+)"', page)
+        buttons = re.findall(r'<button data-tab="([a-z]+)"', page)
+        self.assertEqual(sorted(sections), sorted(buttons))
+        self.assertEqual(len(buttons), len(set(buttons)))
+        self.assertEqual(buttons[0], "home")
+        self.assertEqual(len(re.findall(r'<div class="nav-group"', page)), 6)
+        self.assertNotIn('<section id="tab-home" hidden', page)                      # home opens first
+        for t in sections:
+            if t != "home": self.assertIn(f'<section id="tab-{t}" hidden', page)
+        for b in re.findall(r'<button data-tab="[a-z]+"[^>]*>', page):
+            self.assertIn('data-desc="', b)                                         # every tile has a description
+        self.assertNotIn("innerHTML", page)
+
+
+class _SiteHandler(http.server.BaseHTTPRequestHandler):
+    """Test website. mode: vuln (many real flaws), catchall (200 + matching words on every path), good."""
+    def log_message(self, *a): pass
+
+    def do_GET(self):
+        mode, p = self.server.mode, self.path
+        if mode == "vuln":
+            files = {"/.git/HEAD": b"ref: refs/heads/main\n", "/.env": b"DB_HOST=localhost\nDB_PASSWORD=hunter2\n",
+                     "/.git/config": b"[core]\n\trepositoryformatversion = 0\n",
+                     "/.env.production": b"APP_KEY=base64:x\nDB_PASSWORD=prod\n",
+                     "/id_rsa": b"-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk=\n",
+                     "/backup.zip": b"PK\x03\x04\x14\x00\x00\x00",
+                     "/storage/logs/laravel.log": b"[2024-01-02 03:04:05] production.ERROR: SQLSTATE[HY000]\n",
+                     "/phpmyadmin/": b"<html><head><title>phpMyAdmin</title></head><form></form></html>",
+                     "/uploads/": b"<html><head><title>Index of /uploads</title></head></html>",
+                     "/backup.sql": b"-- MySQL dump 10.13\nCREATE TABLE users (id int);\n",
+                     "/.DS_Store": b"\x00\x00\x00\x01Bud1\x00\x00",
+                     "/phpinfo.php": b"<html><title>phpinfo()</title>PHP Version 7.4.3</html>",
+                     "/swagger.json": b'{"swagger": "2.0", "paths": {"/users": {}}}',
+                     "/graphql?query=%7B__schema%7BqueryType%7Bname%7D%7D%7D": b'{"data": {"__schema": {"queryType": {"name": "Query"}}}}',
+                     "/admin/": b'<html><form method="post"><input name="u"><input type="password" name="p"></form></html>',
+                     "/static/app.js": b'var cfg = {aws: "AKIAQWERTYUIOPASDFGH"};\n//# sourceMappingURL=app.js.map\n',
+                     "/static/app.js.map": b'{"version": 3, "sources": ["src/app.ts"], "mappings": "AAAA", '
+                                           b'"sourcesContent": ["const stripe = \'sk_' + b'live_' + b'abcdefghijklmnopqrstuvwx\'"]}',  # split: a fake key, not a real one
+                     "/favicon.ico": b"\x00\x00\x01\x00\x01\x00\x10\x10" + bytes(range(64))}
+            if p in files:
+                self.send_response(200); self.end_headers(); self.wfile.write(files[p]); return
+            if p == "/":
+                self.send_response(200)
+                for k, v in (("Content-Type", "text/html"), ("X-Powered-By", "PHP/7.4.3"),
+                             ("Set-Cookie", "session=abc; Path=/")):
+                    self.send_header(k, v)
+                origin = self.headers.get("Origin", "")
+                if re.fullmatch(r"https://[A-Za-z0-9.-]{1,100}", origin):      # reflect any (valid) origin
+                    self.send_header("Access-Control-Allow-Origin", origin)
+                    self.send_header("Access-Control-Allow-Credentials", "true")
+                self.end_headers(); self.wfile.write(b'<html><head><title>Index of /</title><meta name="generator" '
+                                                     b'content="WordPress 5.8.1"><link href="/wp-content/x.css">'
+                                                     b'<link rel="canonical" href="http://elsewhere.example/">'
+                                                     b'<script src="https://code.jquery.com/jquery-1.12.4.min.js"></script>'
+                                                     b'<script src="/static/app.js"></script>'
+                                                     b'</head><body><form action="/login"><input type="password" name="p">'
+                                                     b'</form><!-- TODO: the admin password is in config.php -->'
+                                                     b'<a href="mailto:dev@vuln.example">x</a> db: 10.1.2.3</body></html>'); return
+            self.send_response(404); self.end_headers(); return
+        if mode == "robots":
+            import gzip
+            sm = (b"<urlset><url><loc>%s/about</loc></url><url><loc> %s/admin/panel </loc></url>"
+                  b"<url><loc>%s/backup/2023.zip</loc></url></urlset>") % ((self.server.base.encode(),) * 3)
+            files = {"/robots.txt": (b"# comment\nUser-agent: *\nUser-agent: Googlebot\nDisallow: /admin/\n"
+                                     b"Disallow: /tmp*.php$\nAllow: /public\n\nUser-agent: BadBot\nDisallow: /\n"
+                                     b"Sitemap: /sitemap_index.xml\n"),
+                     "/sitemap_index.xml": b"<sitemapindex><sitemap><loc>/sm1.xml.gz</loc></sitemap></sitemapindex>",
+                     "/sm1.xml.gz": gzip.compress(sm)}
+            if p in files:
+                self.send_response(200); self.end_headers(); self.wfile.write(files[p]); return
+            self.send_response(404); self.end_headers(); return
+        if mode == "catchall":
+            self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers()
+            self.wfile.write(b"<!doctype html><title>Shop</title>" + p.encode() +
+                             b" ref: refs/heads/main DB_PASSWORD=1 define( <title>phpinfo()</title> PHP Version"); return
+        if p == "/start":
+            self.send_response(301); self.send_header("Location", "/"); self.end_headers(); return
+        self.send_response(200 if p == "/" else 404)
+        for k, v in (("Content-Type", "text/html"), ("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'"),
+                     ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
+                     ("Set-Cookie", "s=1; Secure; HttpOnly; SameSite=Lax")):
+            self.send_header(k, v)
+        self.end_headers(); self.wfile.write(b"<!doctype html><html></html>")
+
+    def version_string(self):
+        return {"good": "nginx", "vuln": "nginx/1.18.0"}.get(self.server.mode, "BaseHTTP")
+
+
+class TestLogin(unittest.TestCase):
+    """Login form, sessions, two-factor codes (TOTP), logout -- against a real server."""
+    KEY = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"          # base32 of "12345678901234567890" (RFC 6238 test key)
+
+    def start(self, password="titok-jelszo", totp=None, **kw):
+        import threading
+        srv = dork.make_server("127.0.0.1", 0, password=password, quiet=True, totp_secret=totp, **kw)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        return "http://127.0.0.1:%d" % srv.server_address[1]
+
+    def req(self, url, data=None, headers=None):
+        import urllib.request, urllib.error
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k): return None
+        op = urllib.request.build_opener(NoRedirect)
+        body = urllib.parse.urlencode(data).encode() if data is not None else None
+        r = urllib.request.Request(url, data=body, headers=headers or {})
+        try:
+            with op.open(r, timeout=10) as resp:
+                return resp.status, resp.headers, resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+
+    def code(self, offset=0):
+        import time
+        return dork.totp_code(dork._b32_secret(self.KEY), int(time.time() // 30) + offset)
+
+    def cookie(self, h):
+        c = h.get("Set-Cookie", "")
+        return c.split(";", 1)[0]
+
+    def test_rfc6238_vectors(self):
+        k = b"12345678901234567890"
+        for t, exp in ((59, "94287082"), (1111111109, "07081804"), (1234567890, "89005924"), (2000000000, "69279037")):
+            self.assertEqual(dork.totp_code(k, t // 30, 8), exp)
+        self.assertEqual(dork._b32_secret(self.KEY), k)
+        self.assertEqual(dork._b32_secret("gezd gnbv gy3t qojq gezd gnbv gy3t qojq"), k)
+        for bad in ("", "abc!", "AAAA", "1111"):
+            self.assertIsNone(dork._b32_secret(bad))
+        self.assertEqual(dork.totp_match(k, "287 082", now=59), 1)
+        self.assertEqual(dork.totp_match(k, "287082", now=89), 1)            # one step of clock drift is fine
+        self.assertIsNone(dork.totp_match(k, "287082", now=200))
+        self.assertIsNone(dork.totp_match(k, "28708x", now=59))
+        self.assertEqual(len(dork._b32_secret(dork.totp_new_secret())), 20)
+
+    def test_password_login_form(self):
+        base = self.start()
+        st, h, body = self.req(base + "/", headers={"Accept": "text/html"})
+        self.assertEqual(st, 401)
+        self.assertIn('action="/login"', body.decode())
+        self.assertNotIn("WWW-Authenticate", h)                             # form, not the browser popup
+        self.assertNotIn('name="code"', body.decode())                      # no second factor configured
+        self.assertIn("form-action 'self'", h["Content-Security-Policy"])
+        st, h, body = self.req(base + "/login", {"password": "rossz"})
+        self.assertEqual(st, 401); self.assertIn("Hibás jelszó", body.decode())
+        st, h, _ = self.req(base + "/login", {"password": "titok-jelszo"})
+        self.assertEqual((st, h["Location"]), (303, "/"))
+        ck = h["Set-Cookie"]
+        for flag in ("HttpOnly", "SameSite=Lax", "Path=/", "Max-Age=43200"):
+            self.assertIn(flag, ck)
+        self.assertNotIn("Secure", ck)                                      # plain HTTP here
+        st, _, body = self.req(base + "/", headers={"Cookie": self.cookie(h)})
+        self.assertEqual(st, 200)
+        self.assertIn('id="logout" href="/logout">', body.decode())         # logout link visible
+        self.assertEqual(self.req(base + "/api/meta", headers={"Cookie": self.cookie(h)})[0], 200)
+        st, h2, _ = self.req(base + "/logout", headers={"Cookie": self.cookie(h)})
+        self.assertEqual(st, 303); self.assertIn("Max-Age=0", h2["Set-Cookie"])
+        self.assertEqual(self.req(base + "/api/meta", headers={"Cookie": self.cookie(h)})[0], 401)   # session gone
+        self.assertEqual(self.req(base + "/api/meta", headers={"Cookie": "ov_session=kitalalt"})[0], 401)
+        import base64                                                       # scripts: Basic auth still works
+        basic = {"Authorization": "Basic " + base64.b64encode(b"x:titok-jelszo").decode()}
+        st, _, body = self.req(base + "/", headers=basic)
+        self.assertEqual(st, 200); self.assertIn('id="logout" href="/logout" hidden', body.decode())
+
+    def test_two_factor(self):
+        base = self.start(totp=self.KEY)
+        st, h, body = self.req(base + "/", headers={"Accept": "text/html"})
+        self.assertIn('name="code"', body.decode())
+        st, h, body = self.req(base + "/api/meta")
+        self.assertEqual(st, 401); self.assertNotIn("WWW-Authenticate", h)
+        import base64                                                       # password alone is never enough
+        basic = {"Authorization": "Basic " + base64.b64encode(b"x:titok-jelszo").decode()}
+        self.assertEqual(self.req(base + "/api/meta", headers=basic)[0], 401)
+        self.assertEqual(self.req(base + "/login", {"password": "titok-jelszo"})[0], 401)
+        self.assertEqual(self.req(base + "/login", {"password": "titok-jelszo", "code": "000000" if self.code() != "000000" else "111111"})[0], 401)
+        self.assertEqual(self.req(base + "/login", {"password": "rossz", "code": self.code()})[0], 401)
+        code = self.code()
+        st, h, _ = self.req(base + "/login", {"password": "titok-jelszo", "code": code[:3] + " " + code[3:]})
+        self.assertEqual(st, 303)
+        self.assertEqual(self.req(base + "/api/meta", headers={"Cookie": self.cookie(h)})[0], 200)
+        self.assertEqual(self.req(base + "/login", {"password": "titok-jelszo", "code": code})[0], 401)   # a code works once
+
+    def test_login_guards(self):
+        with mock.patch.object(dork, "AUTH_MAX_FAILURES", 3):
+            base = self.start()
+            for _ in range(3):
+                self.assertEqual(self.req(base + "/login", {"password": "x"})[0], 401)
+            st, _, body = self.req(base + "/login", {"password": "titok-jelszo"})   # locked out, even if right
+            self.assertEqual(st, 429)
+        base = self.start()
+        st = self.req(base + "/login", {"password": "titok-jelszo"}, headers={"Origin": "https://evil.example"})[0]
+        self.assertEqual(st, 403)                                           # login CSRF from another site
+        st, h, _ = self.req(base + "/login", {"password": "titok-jelszo"}, headers={"Origin": base})
+        self.assertEqual(st, 303)
+        self.assertEqual(self.req(base + "/login", {"password": "a" * 5000})[0], 413)
+        self.assertEqual(self.req(base + "/" + "a" * 61000)[0], 414)
+        self.assertNotEqual(self.req(base + "/api/iocs?text=" + "a" * 20000)[0], 414)    # long pasted text still fine
+        self.assertEqual(self.req(base + "/healthz")[0], 200)
+        open_base = self.start(password=None)                              # no password: no login at all
+        self.assertEqual(self.req(open_base + "/login", {"password": "x"})[0], 405)
+        with self.assertRaises(ValueError): dork.make_server("127.0.0.1", 0, password=None, totp_secret=self.KEY)
+        with self.assertRaises(ValueError): dork.make_server("127.0.0.1", 0, password="p", totp_secret="nem-base32!")
+
+    def test_secure_cookie_behind_https_proxy(self):
+        base = self.start(trust_proxy=True)
+        st, h, _ = self.req(base + "/login", {"password": "titok-jelszo"}, headers={"X-Forwarded-Proto": "https"})
+        self.assertIn("Secure", h["Set-Cookie"])
+        self.assertIn("Strict-Transport-Security", h)
+
+
+class TestStrongerChecks(unittest.TestCase):
+    """DNS (mocked DNS-over-HTTPS), e-mail spoofing protection, RDAP, outdated software, page scan."""
+
+    def doh(self, zone):
+        """zone: {(name, type): [data]} ; missing name -> NXDOMAIN."""
+        def get(url, timeout=25.0, limit=8000000, cache=True, headers=None, retries=2):
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            name, t = q["name"][0], q["type"][0]
+            if "dns.google" not in url: return None, "nem kéne ide jutni"
+            data = zone.get((name, t))
+            ans = [{"name": name, "type": dork.DNS_TYPES[t], "data": d} for d in (data or [])]
+            status = 0 if any(n == name for n, _ in zone) else 3
+            return json.dumps({"Status": status, "AD": zone.get("AD", False), "Answer": ans}).encode(), None
+        return mock.patch.object(dork, "_http_get", get)
+
+    def test_txt_join(self):
+        self.assertEqual(dork._txt('"v=spf1 include:a.com " "-all"'), "v=spf1 include:a.com -all")
+        self.assertEqual(dork._txt('v=spf1 -all'), "v=spf1 -all")
+        self.assertEqual(dork._txt('"say \\"hi\\""'), 'say "hi"')
+
+    def test_mail_security_verdicts(self):
+        cases = [
+            ({("x.hu", "MX"): ["10 mx.x.hu."]}, ["Nincs SPF", "Nincs DMARC"], []),
+            ({("x.hu", "MX"): ["10 mx.x.hu."], ("x.hu", "TXT"): ['"v=spf1 +all"'], ("_dmarc.x.hu", "TXT"): ['"v=DMARC1; p=none"']},
+             ["+all", "csak megfigyel"], []),
+            ({("x.hu", "MX"): ["10 mx.x.hu."], ("x.hu", "TXT"): ['"v=spf1 -all"', '"v=spf1 ~all"']}, ["Több SPF"], []),
+            ({("x.hu", "MX"): ["10 mx.x.hu."], ("x.hu", "TXT"): ['"v=spf1 include:_spf.google.com ~all"', '"google-site-verification=1"'],
+              ("_dmarc.x.hu", "TXT"): ['"v=DMARC1; p=reject; rua=mailto:d@x.hu"']}, [], ["SPF rendben", "DMARC rendben (p=reject"]),
+            ({("x.hu", "TXT"): ['"v=spf1 ?all"'], ("_dmarc.x.hu", "TXT"): ['"v=DMARC1; rua=mailto:a@x.hu"']}, ["?all", "Hibás DMARC"], []),
+            ({("x.hu", "A"): ["1.2.3.4"]}, ["nem fogad levelet"], []),
+        ]
+        for zone, bad, good in cases:
+            with self.doh(zone):
+                r = dork.mail_security("x.hu")
+            titles = " ".join(f["title"] for f in r["findings"])
+            for b in bad: self.assertIn(b, titles, zone)
+            for g in good: self.assertTrue(any(g in p for p in r["passed"]), (g, r["passed"]))
+            if not bad: self.assertEqual(r["findings"], [], zone)
+            for f in r["findings"]: self.assertTrue(f["evidence"] and f["fix"])
+        with self.doh({("x.hu", "MX"): ["10 mx.x.hu."], "AD": True}):
+            self.assertTrue(any("DNSSEC" in p for p in dork.mail_security("x.hu")["passed"]))
+        # subdomain without its own DMARC: the organisational domain's record applies
+        with self.doh({("mail.x.co.uk", "MX"): ["5 mx."], ("mail.x.co.uk", "TXT"): ['"v=spf1 -all"'],
+                       ("_dmarc.x.co.uk", "TXT"): ['"v=DMARC1; p=quarantine"']}):
+            r = dork.mail_security("mail.x.co.uk")
+        self.assertEqual(r["findings"], []); self.assertEqual(r["dmarc_at"], "_dmarc.x.co.uk")
+        with self.doh({("x.hu", "MX"): ["10 mx.x.hu."], ("selector1._domainkey.x.hu", "TXT"): ['"v=DKIM1; k=rsa; p=MIIB"']}):
+            r = dork.mail_security("x.hu", dkim=True)
+        self.assertEqual([d["selector"] for d in r["dkim"]], ["selector1"])
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (None, "offline")):
+            self.assertEqual(dork.mail_security("x.hu"), {"error": "offline"})
+
+    def test_dns_records_and_fallback(self):
+        zone = {("x.hu", "A"): ["1.2.3.4"], ("x.hu", "MX"): ["10 mx.x.hu."], ("x.hu", "CAA"): ['0 issue "letsencrypt.org"'], "AD": True}
+        with self.doh(zone):
+            r = dork.dns_records("x.hu")
+        self.assertEqual(r["records"]["A"], ["1.2.3.4"]); self.assertTrue(r["dnssec"]); self.assertTrue(r["exists"])
+        with self.doh({}):
+            self.assertFalse(dork.dns_records("nincs.hu")["exists"])
+        calls = []
+
+        def flaky(url, **k):                       # first resolver down -> second one answers
+            calls.append(url)
+            if "dns.google" in url: return None, "le"
+            return json.dumps({"Status": 0, "Answer": [{"type": 1, "data": "5.6.7.8"}]}).encode(), None
+        with mock.patch.object(dork, "_http_get", flaky):
+            self.assertEqual(dork.dns_query("x.hu", "A")["answers"], ["5.6.7.8"])
+        self.assertIn("cloudflare-dns.com", calls[-1])
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (b'{"Status": 2}', None)):
+            self.assertIn("error", dork.dns_query("x.hu", "A"))
+
+    def test_rdap(self):
+        import datetime
+        today = datetime.date.today()
+        doc = {"ldhName": "EXAMPLE.COM", "handle": "2336799_DOMAIN_COM-VRSN", "status": ["client transfer prohibited"],
+               "events": [{"eventAction": "registration", "eventDate": (today - datetime.timedelta(days=10)).isoformat() + "T00:00:00Z"},
+                          {"eventAction": "expiration", "eventDate": (today + datetime.timedelta(days=5)).isoformat() + "T00:00:00Z"}],
+               "entities": [{"roles": ["registrar"], "vcardArray": ["vcard", [["version", {}, "text", "4.0"], ["fn", {}, "text", "Reg Kft."]]],
+                             "entities": [{"roles": ["abuse"], "vcardArray": ["vcard", [["email", {}, "text", "abuse@reg.hu"]]]}]}],
+               "nameservers": [{"ldhName": "A.IANA-SERVERS.NET"}, {"ldhName": "B.IANA-SERVERS.NET"}]}
+        urls = []
+        with mock.patch.object(dork, "_http_get", lambda u, **k: (urls.append(u) or (json.dumps(doc).encode(), None))):
+            r = dork.rdap_lookup("https://Example.com/x")
+        self.assertEqual(urls[0], "https://rdap.org/domain/example.com")
+        self.assertEqual((r["registrar"], r["abuse"], r["age_days"], r["expires_in"]), ("Reg Kft.", "abuse@reg.hu", 10, 5))
+        self.assertEqual(r["nameservers"], ["a.iana-servers.net", "b.iana-servers.net"])
+        notes = " ".join(t for _, t in r["notes"])
+        self.assertIn("Nagyon új domain", notes); self.assertIn("lejár", notes)
+        ipdoc = {"handle": "NET-8-8-8-0-1", "name": "GOGL", "country": "US", "startAddress": "8.8.8.0", "endAddress": "8.8.8.255",
+                 "cidr0_cidrs": [{"v4prefix": "8.8.8.0", "length": 24}]}
+        with mock.patch.object(dork, "_http_get", lambda u, **k: (urls.append(u) or (json.dumps(ipdoc).encode(), None))):
+            r = dork.rdap_lookup("8.8.8.8")
+        self.assertEqual(urls[-1], "https://rdap.org/ip/8.8.8.8")
+        self.assertEqual((r["kind"], r["cidrs"], r["country"]), ("ip", ["8.8.8.0/24"], "US"))
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (None, "A szolgáltatás hibát adott (HTTP 404). x")):
+            r = dork.rdap_lookup("example.hu")
+        self.assertIn("RDAP", r["error"]); self.assertIn("who.is", r["links"])
+        self.assertIn("error", dork.rdap_lookup("nem domain"))
+        for junk in (b"[]", b"nem json", b'{"events": "x", "entities": [5, {"vcardArray": 3}], "nameservers": [1]}'):
+            with mock.patch.object(dork, "_http_get", lambda *a, **k: (junk, None)):
+                dork.rdap_lookup("example.com")           # never raises
+
+    def test_outdated_software(self):
+        h = FakeHeaders({"X-Powered-By": "PHP/8.1.2"})
+        body = (b'<script src="/js/jquery-3.4.1.min.js"></script><link href="https://cdn.jsdelivr.net/npm/bootstrap@4.1.3/dist/css/b.css">'
+                b'<script src="https://ajax.googleapis.com/ajax/libs/angularjs/1.8.2/angular.min.js"></script>')
+        titles = [t for _, t, _, _ in dork.outdated_software(h, body, today="2026-12-09")]
+        self.assertTrue(any("PHP 8.1" in t for t in titles))
+        self.assertTrue(any("jQuery 3.4.1" in t for t in titles))
+        self.assertTrue(any("Bootstrap 4.1.3" in t for t in titles))
+        self.assertTrue(any("AngularJS 1.8.2" in t for t in titles))
+        ok_body = b'<script src="/jquery-3.7.1.min.js"></script><script src="https://x/bootstrap@5.3.0/b.js"></script>'
+        self.assertEqual(dork.outdated_software(FakeHeaders({"X-Powered-By": "PHP/8.3.1"}), ok_body, today="2026-12-09"), [])
+        self.assertEqual(dork.outdated_software(FakeHeaders({"X-Powered-By": "PHP/8.1.2"}), b"", today="2025-06-01"), [])
+
+    def test_page_scan(self):
+        r = dork._page_scan('<link rel="canonical" href="http://a/"><link rel="alternate" href="http://b/">'
+                            '<img src="http://c/x.png"><script src="https://cdn.x/a.js"></script>'
+                            '<script src="https://static.site.hu/b.js"></script><script src="/c.js"></script>'
+                            '<script src="https://cdn.y/d.js" integrity="sha384-x"></script>', "site.hu")
+        self.assertEqual(r["mixed"], ("img", "http://c/x.png"))
+        self.assertEqual(r["no_sri"], ["https://cdn.x/a.js"])         # own subdomain and SRI-protected excluded
+        self.assertFalse(r["password"])
+        self.assertIsNone(dork._page_scan('<link rel="canonical" href="http://a/">')["mixed"])
+        self.assertEqual(dork._page_scan("<form action='http://x/p'><input TYPE=Password>")["http_form"], "http://x/p")
+        dork._page_scan("<" * 100000 + "<script src=")                # hostile page: no exception, linear
+
+    def test_webcheck_includes_mail_security(self):
+        base = TestWebCheck.site("good")
+        port = base.rsplit(":", 1)[1]
+        fake_mail = {"findings": [{"level": "közepes", "title": "Nincs DMARC-rekord: x", "evidence": "TXT", "fix": "f", "url": "https://dns.google/query?name=bolt.test"}],
+                     "passed": ["SPF rendben (-all): v=spf1 -all"], "unknown": []}
+        with mock.patch.object(dork, "_wc_check_host", lambda h: (["127.0.0.1"], None)), \
+                mock.patch.object(dork, "mail_security", lambda d: dict(fake_mail, domain=d)) as ms, \
+                mock.patch.object(dork.urllib.request, "getproxies", lambda: {}):
+            r = dork.web_check(f"http://www.bolt.test:{port}/")
+        self.assertIn("Nincs DMARC-rekord: x", [f["title"] for f in r["findings"]])
+        self.assertIn("SPF rendben (-all): v=spf1 -all", r["passed"])
+
+    def test_routes_and_cli(self):
+        with mock.patch.object(dork, "dns_records", lambda d: {"domain": d, "records": {}, "dnssec": False, "exists": True, "errors": []}):
+            st, _, b, _ = dork.web_route("/api/dns?q=Example.com")
+        self.assertEqual((st, json.loads(b)["domain"]), (200, "example.com"))
+        self.assertEqual(dork.web_route("/api/mailsec?q=")[0], 400)
+        self.assertEqual(dork.web_route("/api/mailsec?q=nem domain")[0], 400)
+        with mock.patch.object(dork, "rdap_lookup", lambda q: {"error": "nincs", "links": {"who.is": "https://who.is/whois/x.hu"}}):
+            st, _, b, _ = dork.web_route("/api/whois?q=x.hu")
+        self.assertEqual(st, 404); self.assertIn("links", json.loads(b))
+        with mock.patch.object(dork, "rdap_lookup", lambda q: {"kind": "ip", "query": q, "notes": [("warn", "x")], "events": {},
+                                                               "status": [], "nameservers": []}):
+            st, _, b, _ = dork.web_route("/api/whois?q=8.8.8.8")
+        self.assertEqual(json.loads(b)["notes"], [{"kind": "warn", "text": "x"}])
+        page = dork.web_route("/")[2].decode()
+        for tab in ("whois", "dns", "mailsec"):
+            self.assertIn(f'data-tab="{tab}"', page); self.assertIn(f'id="tab-{tab}"', page)
+
+        def run(*argv):
+            buf = io.StringIO()
+            with mock.patch.object(sys, "argv", ["dork.py", *argv]), redirect_stdout(buf):
+                rc = dork.cli_main()
+            dork.CLI_MODE = False
+            return rc, buf.getvalue()
+        with self.doh({("x.hu", "MX"): ["10 mx.x.hu."], ("x.hu", "TXT"): ['"v=spf1 +all"']}):
+            rc, out = run("--mailsec", "x.hu")
+        self.assertEqual(rc, 2); self.assertIn("+all", out)                # exit code 2: serious problem
+        with self.doh({("x.hu", "A"): ["1.2.3.4"]}):
+            rc, out = run("--dns", "x.hu")
+        self.assertEqual(rc, 0); self.assertIn("1.2.3.4", out)
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (None, "offline")):
+            self.assertEqual(run("--whois", "example.com")[0], 1)
+            self.assertEqual(run("--dns", "x.hu")[0], 1)
+        self.assertEqual(run("--dns")[0], 1)
+
+
+class FakeHeaders(dict):
+    def get_all(self, k):
+        v = self.get(k)
+        return v if isinstance(v, list) else ([v] if v else None)
+
+
+class TestNewSources(unittest.TestCase):
+    """Subdomains, archive, robots/sitemap, tech fingerprint, self-update, version polling."""
+
+    def fake_get(self, responses):
+        calls = []
+
+        def get(url, timeout=25.0, limit=8000000, cache=True):
+            calls.append(url)
+            for key, val in responses:
+                if key in url: return val
+            return None, "nincs hálózat"
+        return calls, get
+
+    def test_subdomains_from_ct_logs(self):
+        rows = [{"name_value": "www.example.com\n*.dev.example.com", "not_before": "2020-01-01T00:00:00", "not_after": "2099-01-01T00:00:00"},
+                {"name_value": "admin.example.com", "not_before": "2019-05-01", "not_after": "2020-05-01"},
+                {"name_value": "evil.com\nexample.com.evil.com\nbad name.example.com", "not_before": "", "not_after": ""},
+                {"name_value": "WWW.EXAMPLE.COM.", "not_before": "2018-01-01", "not_after": "2019-01-01"}, "junk", {"name_value": 5}]
+        calls, get = self.fake_get([("crt.sh", (json.dumps(rows).encode(), None))])
+        with mock.patch.object(dork, "_http_get", get):
+            r = dork.subdomains("example.com")
+        names = [d["name"] for d in r["subdomains"]]
+        self.assertEqual(names, ["admin.example.com", "dev.example.com", "www.example.com"])
+        www = r["subdomains"][2]
+        self.assertEqual((www["certs"], www["first"], www["last"], www["active"]), (2, "2018-01-01", "2099-01-01", True))
+        self.assertTrue(r["subdomains"][1]["wildcard"])
+        self.assertEqual(r["subdomains"][0]["interesting"], "admin")
+        self.assertFalse(r["subdomains"][0]["active"])
+        self.assertIn("q=%25.example.com", calls[0])
+        for bad in ((b"<html>502</html>", None), (b'{"a":1}', None), (None, "A szolgáltatás nem érhető el: x")):
+            with mock.patch.object(dork, "_http_get", lambda *a, **k: bad):
+                self.assertIn("error", dork.subdomains("example.com"))
+
+    def test_wayback(self):
+        first = [["timestamp", "original", "statuscode"], ["19990101000000", "http://example.com/", "200"]]
+        last = [["timestamp", "original", "statuscode"], ["20260101000000", "https://example.com/", "200"]]
+        years = first + [["20100505000000", "http://example.com/", "200"]]
+        files = [["timestamp", "original", "mimetype"], ["20150101000000", "http://example.com/old/backup.sql", "text/plain"], ["bad"]]
+        calls, get = self.fake_get([("&limit=1", (json.dumps(first).encode(), None)), ("limit=-1", (json.dumps(last).encode(), None)),
+                                    ("collapse=timestamp", (json.dumps(years).encode(), None)), ("matchType=prefix", (json.dumps(files).encode(), None))])
+        with mock.patch.object(dork, "_http_get", get):
+            r = dork.wayback("example.com")
+        self.assertEqual(r["first"], {"date": "1999-01-01", "url": "https://web.archive.org/web/19990101000000/http://example.com/"})
+        self.assertEqual(r["last"]["date"], "2026-01-01")
+        self.assertEqual([y["year"] for y in r["years"]], ["1999", "2010"])
+        self.assertEqual(r["files"][0]["name"], "http://example.com/old/backup.sql")
+        self.assertEqual(r["unknown"], [])
+        calls, get = self.fake_get([("&limit=1", (json.dumps(first).encode(), None))])
+        with mock.patch.object(dork, "_http_get", get):
+            r = dork.wayback("example.com")
+        self.assertTrue(r["first"] and r["unknown"])            # partial answer, failures named
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (None, "le")):
+            self.assertEqual(dork.wayback("example.com"), {"error": "le"})
+
+    def test_robots_and_sitemap(self):
+        base = TestWebCheck.site("robots")
+        TestWebCheck.servers[-1].base = base
+        r = dork.robots_check(base, allow_private=True)
+        rules = {x["path"]: x for x in r["rules"]}
+        self.assertEqual(rules["/admin/"]["agent"], "*, Googlebot")
+        self.assertEqual(rules["/admin/"]["interesting"], "admin")
+        self.assertEqual(rules["/tmp*.php$"]["url"], base + "/tmp")
+        self.assertEqual(rules["/public"]["type"], "allow")
+        self.assertEqual(rules["/"]["agent"], "BadBot")
+        self.assertEqual(r["total_urls"], 3)
+        self.assertEqual(r["urls"][1], base + "/admin/panel")
+        self.assertEqual([x["why"] for x in r["interesting_urls"]], ["admin", "backup"])
+        self.assertTrue(r["sitemaps"][0].get("index"))
+        self.assertIn("error", dork.robots_check(base))                       # private address: refused by default
+        self.assertIn("error", dork.robots_check("http://["))
+        none = dork.robots_check(TestWebCheck.site("good"), allow_private=True)  # 404 robots, no sitemap
+        self.assertEqual((none["rules"], none["total_urls"]), ([], 0))
+
+    def test_tech_fingerprint(self):
+        h = FakeHeaders({"Server": "nginx/1.18.0", "X-Powered-By": "PHP/7.4.3", "CF-Ray": "abc",
+                         "Set-Cookie": ["PHPSESSID=1; Path=/", "wordpress_logged_in=x"]})
+        body = (b'<html><meta name="generator" content="WordPress 6.4.2" />'
+                b'<link href="/wp-content/themes/x.css"><script src="/js/jquery-3.6.0.min.js"></script>')
+        names = [t["name"] for t in dork.detect_tech(h, body)]
+        for n in ("nginx 1.18.0", "PHP 7.4.3", "Cloudflare", "WordPress", "jQuery 3.6.0"):
+            self.assertIn(n, names)
+        self.assertEqual(names.count("WordPress"), 1)
+        self.assertEqual(names.count("PHP 7.4.3") + names.count("PHP"), 2)    # header with version, cookie without
+        self.assertEqual(dork.detect_tech(FakeHeaders(), b""), [])
+        self.assertEqual(dork.detect_tech(None, b"x" * 10), [])
+
+    def test_web_routes(self):
+        with mock.patch.object(dork, "subdomains", lambda d: {"domain": d, "total": 0, "subdomains": []}):
+            st, _, body, _ = dork.web_route("/api/subdomains?q=https://Example.com/x")
+        self.assertEqual((st, json.loads(body)["domain"]), (200, "example.com"))
+        self.assertEqual(dork.web_route("/api/subdomains?q=")[0], 400)
+        self.assertEqual(dork.web_route("/api/wayback?q=not a domain")[0], 400)
+        with mock.patch.object(dork, "wayback", lambda d: {"error": "le"}):
+            self.assertEqual(dork.web_route("/api/wayback?q=example.com")[0], 502)
+        self.assertEqual(dork.web_route("/api/robots?q=127.0.0.1")[0], 400)    # private target refused
+        taken = [dork._EXT_SLOTS.acquire(blocking=False) for _ in range(4)]
+        try:
+            self.assertEqual(dork.web_route("/api/subdomains?q=example.com")[0], 429)
+        finally:
+            for ok_ in taken:
+                if ok_: dork._EXT_SLOTS.release()
+        v = json.loads(dork.web_route("/api/version")[2])
+        self.assertEqual(v, {"version": dork.VERSION, "build": dork.BUILD})
+        page = dork.web_route("/")[2].decode()
+        self.assertIn(f'const BUILD = "{dork.BUILD}"', page)
+        for tab in ("subs", "archive", "robots"):
+            self.assertIn(f'data-tab="{tab}"', page); self.assertIn(f'id="tab-{tab}"', page)
+
+    def test_http_get_cache_and_errors(self):
+        class R:
+            def __init__(self, b): self.b = b
+            def read(self, n): return self.b[:n]
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+        opened = []
+
+        class Opener:
+            def open(self, req, timeout=None):
+                opened.append(req.full_url)
+                if "big" in req.full_url: return R(b"x" * 20)
+                if "down" in req.full_url: raise dork.urllib.error.URLError("offline")
+                return R(b"ok")
+        dork._EXT_CACHE.clear()
+        with mock.patch.object(dork.urllib.request, "build_opener", lambda *a: Opener()):
+            self.assertEqual(dork._http_get("https://x.test/a"), (b"ok", None))
+            self.assertEqual(dork._http_get("https://x.test/a"), (b"ok", None))
+            self.assertEqual(len(opened), 1)                                       # second answer from cache
+            self.assertEqual(dork._http_get("https://x.test/a", cache=False), (b"ok", None))
+            self.assertIn("Túl nagy", dork._http_get("https://x.test/big", limit=10)[1])
+            self.assertIn("offline", dork._http_get("https://x.test/down")[1])
+        dork._EXT_CACHE.clear()
+
+    @staticmethod
+    def read(path):
+        with open(path, "rb") as f: return f.read()
+
+    def test_self_update(self):
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d)
+        target = os.path.join(d, "dork.py")
+        with open(target, "w") as f: f.write("old")
+        good = b'VERSION = "99.0"\ndef main(): pass\n'
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (good, None)):
+            self.assertEqual(dork.check_update()["status"], "newer")
+            ok_, msg = dork.self_update(target)
+        self.assertTrue(ok_, msg)
+        self.assertEqual(self.read(target), good)
+        self.assertEqual(self.read(target + ".bak"), b"old")
+        for bad, why in ((b"def main(:\n", "hibás"), (b'print("hi")\n', "nem az OSINT Vault"), (b"\xff\xfe", "hibás")):
+            with mock.patch.object(dork, "_http_get", lambda *a, **k: (bad, None)):
+                ok_, msg = dork.self_update(target)
+            self.assertFalse(ok_); self.assertIn(why, msg)
+        self.assertEqual(self.read(target), good)                                 # never overwritten with junk
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (b'VERSION = "0.1"\ndef main(): pass\n', None)):
+            ok_, msg = dork.self_update(target)
+        self.assertFalse(ok_); self.assertIn("régebbi", msg)
+        with open(os.path.abspath(dork.__file__), "rb") as f: me = f.read()
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (me, None)):
+            self.assertEqual(dork.check_update()["status"], "same")
+        for variant in (me.replace(b"\r\n", b"\n"), me.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")):  # LF and CRLF copies
+            with mock.patch.object(dork, "_http_get", lambda *a, **k: (variant, None)):
+                self.assertEqual(dork.check_update()["status"], "same")
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (None, "offline")):
+            self.assertEqual(dork.self_update(target), (False, "offline"))
+
+    def test_cli_flags(self):
+        def run(*argv):
+            buf = io.StringIO()
+            with mock.patch.object(sys, "argv", ["dork.py", *argv]), redirect_stdout(buf):
+                rc = dork.cli_main()
+            dork.CLI_MODE = False
+            return rc, buf.getvalue()
+        with mock.patch.object(dork, "subdomains", lambda d: {"domain": d, "total": 1, "active": 1, "interesting": 1,
+                               "subdomains": [{"name": "vpn." + d, "first": "2020-01-01", "last": "2099-01-01", "certs": 1,
+                                               "wildcard": False, "active": True, "interesting": "vpn"}], "source": ""}):
+            rc, out = run("--subdomains", "example.com")
+        self.assertEqual(rc, 0); self.assertIn("vpn.example.com", out)
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (None, "offline")):
+            self.assertEqual(run("--wayback", "example.com")[0], 1)
+            self.assertEqual(run("--check-update")[0], 1)
+            self.assertEqual(run("--update")[0], 1)
+        self.assertEqual(run("--subdomains")[0], 1)
+        self.assertEqual(run("--wayback", "no domain")[0], 1)
+        with mock.patch.object(dork, "_http_get", lambda *a, **k: (b'VERSION = "99.0"\ndef main(): pass\n', None)):
+            self.assertEqual(run("--check-update")[0], 3)
+        base = TestWebCheck.site("robots"); TestWebCheck.servers[-1].base = base
+        rc, out = run("--robots", base)
+        self.assertEqual(rc, 0); self.assertIn("/admin/", out)
+        keys = [m[0] for m in dork.MENU if m]
+        self.assertEqual(keys[44:51], ["45", "46", "47", "48", "49", "50", "51"])
+
+
+class TestLinearRegexes(unittest.TestCase):
+    """Hostile inputs that would be quadratic for a naive regex stay fast; results do not change."""
+
+    def test_fast_on_hostile_input(self):
+        import time
+        for f, x in ((dork.defang, "0." * 100000), (dork.extract_iocs, ("a-" * 30 + "a.") * 3000),
+                     (dork.lint_dork, "A" * 200000), (dork.lint_dork, "-A" * 100000)):
+            t = time.time(); f(x)
+            self.assertLess(time.time() - t, 2.0, f.__name__)
+
+    def test_same_results(self):
+        self.assertEqual(dork.defang("visit evil.example.com or a@b.hu, file.exe"),
+                         "visit evil[.]example[.]com or a[@]b[.]hu, file.exe")
+        self.assertEqual(dork.extract_iocs("x.co.uk and _bad.com and @at.com, sub.example.org.")["domain"],
+                         ["x.co.uk", "sub.example.org"])
+        self.assertEqual(dork.lint_dork("site:example.com filetype:pdf -inurl:login"), [])
+        self.assertEqual(dork.lint_dork("http://x.com https://y.com"), [])
+
+    def test_lint_no_longer_skips_the_next_operator(self):
+        msgs = " ".join(m for _, m in dork.lint_dork("-site: cache:x"))
+        self.assertIn("site: után nem lehet szóköz", msgs)
+        self.assertIn("cache:", msgs)            # the old regex swallowed " c" and never saw cache:
+        self.assertEqual(dork.lint_dork('"ftp"ftp: x'), [])     # no "QQftp:" placeholder leak
+        self.assertEqual(dork.lint_dork('intitle:"index of" "parent directory"'), [])
+
+
+class TestWebCheck(unittest.TestCase):
+    servers = []
+
+    @classmethod
+    def site(cls, mode, tls=None):
+        import http.server, threading
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SiteHandler)
+        srv.mode = mode
+        if tls: srv.socket = tls.wrap_socket(srv.socket, server_side=True)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        cls.servers.append(srv)
+        return f"{'https' if tls else 'http'}://127.0.0.1:{srv.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        for s in cls.servers: s.shutdown(); s.server_close()
+
+    def titles(self, r):
+        return [f["title"] for f in r["findings"]]
+
+    def test_real_flaws_found_with_evidence(self):
+        r = dork.web_check(self.site("vuln") + "/", allow_private=True, timeout=5)
+        t = " | ".join(self.titles(r))
+        for needle in (".git", ".env", "backup.sql", "phpinfo", ".DS_Store", "CORS", "Könyvtárlistázás",
+                       "Content-Security-Policy", "clickjacking", "session", "X-Powered-By", "titkosítatlan"):
+            self.assertIn(needle, t)
+        self.assertEqual(r["grade"], "F")
+        git = next(f for f in r["findings"] if ".git" in f["title"])
+        self.assertEqual(git["level"], "magas")
+        self.assertIn("ref: refs/heads/main", git["evidence"])
+        self.assertTrue(git["url"].endswith("/.git/HEAD"))
+        for f in r["findings"]:
+            self.assertTrue(f["evidence"] and f["fix"] and f["url"].startswith("http"), f)
+        for needle in (".git/config", ".env.production", "Privát SSH-kulcs", "backup.zip", "Laravel", "phpMyAdmin",
+                       "Könyvtárlistázás: /uploads/", "Jelszómező titkosítatlan", "Elavult jQuery 1.12.4",
+                       "integritás-ellenőrzés (SRI)", "Elavult PHP 7.4"):
+            self.assertIn(needle, t)
+        self.assertNotIn("Vegyes tartalom", t)                     # canonical link is not a loaded resource
+        sri = next(f for f in r["findings"] if "SRI" in f["title"])
+        self.assertIn("code.jquery.com/jquery-1.12.4.min.js", sri["evidence"])
+        for needle in ("swagger.json", "GraphQL introspection", "admin-belépés (/admin/)", "AWS hozzáférési kulcs",
+                       "Stripe éles titkos kulcs", "source map", "Belső hálózati IP", "Árulkodó HTML-megjegyzés"):
+            self.assertIn(needle, t)
+        aws = next(f for f in r["findings"] if "AWS" in f["title"])
+        self.assertNotIn("AKIAQWERTYUIOPASDFGH", aws["evidence"])            # masked: the report never repeats the secret
+        self.assertTrue(aws["url"].endswith("/static/app.js"))
+        intel = r["intel"]
+        self.assertIn("dev@vuln.example", intel["emails"]); self.assertEqual(intel["private_ips"], ["10.1.2.3"])
+        self.assertEqual(intel["favicon"]["size"], 72); self.assertIsInstance(intel["favicon"]["mmh3"], int)
+        self.assertEqual(intel["secrets"], 2)
+        tech = {x["name"]: x["evidence"] for x in r["tech"]}
+        self.assertEqual(tech["nginx 1.18.0"], "Server: nginx/1.18.0")
+        self.assertEqual(tech["PHP 7.4.3"], "X-Powered-By: PHP/7.4.3")
+        self.assertIn("WordPress 5.8.1", tech["WordPress"])
+
+    def test_catch_all_site_gives_no_false_file_findings(self):
+        r = dork.web_check(self.site("catchall") + "/", allow_private=True, timeout=5)
+        urls = [f["url"] for f in r["findings"]]
+        for path, *_ in dork.WEBCHECK_PROBES:
+            self.assertFalse(any(u.endswith(path) for u in urls), path)
+        self.assertTrue(any("Nincs nyilvános érzékeny fájl" in x for x in r["passed"]))
+
+    def test_good_site(self):
+        r = dork.web_check(self.site("good") + "/start", allow_private=True, timeout=5)
+        self.assertEqual([st for st, _ in r["chain"]], [301, 200])
+        self.assertEqual(self.titles(r), ["Az oldal titkosítatlan HTTP-n fut"])   # only plain HTTP remains
+        self.assertIn("Van Content-Security-Policy", r["passed"])
+
+    @unittest.skipUnless(shutil.which("openssl"), "openssl not installed")
+    def test_invalid_certificate(self):
+        import ssl
+        d = tempfile.mkdtemp()
+        key, crt = os.path.join(d, "k.pem"), os.path.join(d, "c.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt,
+                        "-days", "2", "-subj", "/CN=localhost"], check=True, capture_output=True)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(crt, key)
+        r = dork.web_check(self.site("good", ctx) + "/", allow_private=True, timeout=5)
+        f = r["findings"][0]
+        self.assertEqual((f["level"], f["title"]), ("magas", "Érvénytelen TLS-tanúsítvány"))
+        self.assertIn("self", f["evidence"])
+        self.assertIn("Hiányzik a HSTS fejléc", self.titles(r))       # headers still checked
+
+    def test_private_targets_refused(self):
+        for u in ("http://127.0.0.1:1/", "localhost", "http://10.0.0.1/", "http://[::1]/", "http://169.254.169.254/"):
+            self.assertIn("Nem publikus cím", dork.web_check(u)["error"], u)
+        for u in ("", "not a url", "http://x", "http://x.com:99999/"):
+            self.assertIn("error", dork.web_check(u))
+
+    def test_redirect_to_private_refused(self):
+        import http.server, threading
+
+        class R(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                self.send_response(302); self.send_header("Location", "http://10.1.2.3/admin"); self.end_headers()
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), R)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.servers.append(srv)
+        # pretend 127.0.0.1 is public: the redirect target 10.1.2.3 must still be refused (checked on every hop)
+        real = dork._wc_check_host
+        with mock.patch.object(dork, "_wc_check_host", lambda h: (["127.0.0.1"], None) if h == "127.0.0.1" else real(h)):
+            r = dork.web_check(f"http://127.0.0.1:{srv.server_address[1]}/")
+        self.assertIn("Nem publikus cím (10.1.2.3)", r["error"])
+
+    def test_dns_rebinding_pinned(self):
+        """The connection goes to the address that passed the check, never to a second DNS answer."""
+        import http.server, threading, socket as so
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SiteHandler); srv.mode = "good"
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.servers.append(srv)
+        answers = []
+
+        def fake_getaddrinfo(host, *a, **k):     # 1st answer public, every later one private (rebinding)
+            answers.append(host)
+            ip = "93.184.216.34" if len(answers) == 1 else "127.0.0.1"
+            return [(so.AF_INET, so.SOCK_STREAM, 6, "", (ip, 0))]
+        with mock.patch("socket.getaddrinfo", fake_getaddrinfo), \
+                mock.patch.object(dork.urllib.request, "getproxies", lambda: {}):
+            st, h, body, e = dork._wc_fetch(f"http://rebind.example:{srv.server_address[1]}/", False, 3)
+        self.assertIsNone(st)
+        self.assertIn("Nem publikus cím (127.0.0.1)", e)
+
+    def test_malformed_urls_never_crash(self):
+        """'http://[' is not a valid URL: clean error, no exception -- also from a hostile redirect."""
+        self.assertIn("error", dork.web_check("http://["))
+        self.assertIn("error", dork.web_check("http://[::1"))
+        self.assertEqual(dork.web_route("/api/webcheck?u=" + urllib.parse.quote("http://["))[0], 400)
+        self.assertEqual(dork.extract_iocs("see http://[ now")["url"], ["http://["])
+        hops = iter([(301, {"Location": "http://[bad"}, b"", None)])
+        with mock.patch.object(dork, "_wc_fetch", lambda *a, **k: next(hops)):
+            chain, resp, url, err = dork._wc_follow("https://example.com/", False, 3)
+        self.assertIsNone(resp)
+        self.assertIn("Érvénytelen átirányítás", err)
+
+    def test_pinned_socket_tries_every_address(self):
+        """An unreachable first address (e.g. IPv6 on an IPv4-only network) must not fail the check."""
+        import socket as so
+        tried = []
+
+        def fake_connect(addr, timeout=None):
+            tried.append(addr[0])
+            if addr[0] == "2001:db8::1":
+                raise OSError(101, "Network is unreachable")
+            return "sock"
+        with mock.patch.object(dork, "_wc_check_host", lambda h: (["2001:db8::1", "93.184.216.34"], None)), \
+                mock.patch.object(so, "create_connection", fake_connect):
+            self.assertEqual(dork._pinned_socket("x.example", 443, 3), "sock")
+        self.assertEqual(tried, ["2001:db8::1", "93.184.216.34"])
+        with mock.patch.object(dork, "_wc_check_host", lambda h: (["2001:db8::1"], None)), \
+                mock.patch.object(so, "create_connection", fake_connect):
+            self.assertRaises(OSError, dork._pinned_socket, "x.example", 443, 3)
+        def refuse(addr, timeout=None):
+            raise OSError(111 if "." in addr[0] else 101, "Connection refused" if "." in addr[0] else "Network is unreachable")
+        with mock.patch.object(dork, "_wc_check_host", lambda h: (["2001:db8::1", "93.184.216.34"], None)), \
+                mock.patch.object(so, "create_connection", refuse):
+            with self.assertRaises(OSError) as cm:
+                dork._pinned_socket("x.example", 443, 3)
+        self.assertIn("93.184.216.34: Connection refused", str(cm.exception))      # the real cause is not hidden
+
+    def test_web_route_and_cli(self):
+        base = self.site("vuln")
+        self.assertEqual(dork.web_route("/api/webcheck?u=" + urllib.parse.quote(base + "/"))[0], 400)  # private: refused
+        with mock.patch.dict(os.environ, {"OSINT_VAULT_WEBCHECK_PRIVATE": "1"}):
+            st, _, body, _ = dork.web_route("/api/webcheck?u=" + urllib.parse.quote(base + "/"))
+        self.assertEqual(st, 200)
+        d = json.loads(body)
+        self.assertEqual(d["grade"], "F")
+        self.assertEqual(d["chain"][0]["status"], 200)
+        dork._WEBCHECK_LOCK.acquire()
+        try:
+            self.assertEqual(dork.web_route("/api/webcheck?u=example.com")[0], 429)
+        finally:
+            dork._WEBCHECK_LOCK.release()
+        self.assertEqual(dork.web_route("/api/webcheck")[0], 400)
+        r = run(["--webcheck", base + "/"])
+        self.assertEqual(r.returncode, 2)                     # 2 = high-severity flaw found
+        out = r.stdout.decode("utf-8")
+        self.assertIn("Bizonyíték:", out)
+        self.assertIn(base + "/.git/HEAD", out)
+        self.assertEqual(run(["--webcheck", "not a url"]).returncode, 1)
+        self.assertEqual(run(["--webcheck"]).returncode, 1)
+
+
+class TestMoreTools(unittest.TestCase):
+    """Password, e-mail headers, coordinates, crypto, IBAN, image search, User-Agent, evidence."""
+
+    def api(self, path):
+        st, _, body, _ = dork.web_route(path)
+        return st, json.loads(body)
+
+    def test_password_strength(self):
+        self.assertEqual(dork.password_strength("password")["score"], 0)
+        self.assertEqual(dork.password_strength("qwerty1990")["score"], 0)
+        self.assertEqual(dork.password_strength("Jelszo")["score"], 0)       # "jelszo" is common
+        strong = dork.password_strength("Korte-Alma-Bicikli-42!")
+        self.assertEqual(strong["score"], 4); self.assertEqual(strong["notes"], [])
+        self.assertEqual(dork.password_strength("")["label"], "üres")
+        self.assertTrue(any("Évszám" in n for n in dork.password_strength("Viktor#1987xyz")["notes"]))
+        self.assertTrue(any("Sorozat" in n for n in dork.password_strength("Zk!abcd9Qp")["notes"]))
+
+    def test_pwned_range_only_sends_prefix(self):
+        seen = {}
+
+        def fake(url, timeout=25.0, limit=0, cache=True, headers=None):
+            seen["url"], seen["headers"] = url, headers
+            return b"0018A45C4D1DEF81644B54AB7F969B88D65:3\r\n00D4F6E8FA6EECAD2A3AA415EEC418D38EC:0\r\nbad line\r\n", None
+        with mock.patch.object(dork, "_http_get", fake):
+            r = dork.pwned_range("abcde")
+        self.assertEqual(seen["url"], "https://api.pwnedpasswords.com/range/ABCDE")
+        self.assertEqual(seen["headers"], {"Add-Padding": "true"})
+        self.assertEqual(r["suffixes"], {"0018A45C4D1DEF81644B54AB7F969B88D65": 3})   # padding rows (count 0) dropped
+        self.assertIn("error", dork.pwned_range("abcd"))
+        self.assertIn("error", dork.pwned_range("ghijk"))
+        with mock.patch.object(dork, "_http_get", fake):
+            self.assertEqual(self.api("/api/pwned?prefix=ABCDE")[0], 200)
+        self.assertEqual(self.api("/api/pwned?prefix=ABCD")[0], 400)
+
+    def test_password_check_matches_suffix(self):
+        import hashlib
+        h = hashlib.sha1(b"hunter2").hexdigest().upper()
+        with mock.patch.object(dork, "pwned_range", lambda p: {"prefix": p, "suffixes": {h[5:]: 17}}):
+            self.assertEqual(dork.password_check("hunter2")["pwned"], 17)
+        with mock.patch.object(dork, "pwned_range", lambda p: {"error": "x"}):
+            r = dork.password_check("hunter2")
+            self.assertIsNone(r["pwned"]); self.assertEqual(r["pwned_error"], "x")
+
+    PHISH = ("Received: from mail.evil.example (mail.evil.example [185.12.33.7]) by mx.google.com; Mon, 2 Dec 2024 10:00:05 +0000\n"
+             "Received: from [192.168.1.10] (unknown [192.168.1.10]) by mail.evil.example; Mon, 2 Dec 2024 10:00:00 +0000\n"
+             "Authentication-Results: mx.google.com; spf=softfail smtp.mailfrom=evil.example; dkim=none; dmarc=fail header.from=x\n"
+             "From: \"OTP Bank <info@otpbank.hu>\" <noreply@evil.example>\nReply-To: help@other.example\n"
+             "Return-Path: <bounce@evil.example>\nTo: v@example.com\nSubject: Zarolva\nDate: Mon, 2 Dec 2024 10:00:00 +0000\n\nbody\n")
+
+    def test_email_headers_phishing(self):
+        r = dork.parse_email_headers(self.PHISH)
+        self.assertEqual(r["auth"], {"spf": "softfail", "dkim": "none", "dmarc": "fail"})
+        self.assertEqual(r["sender_ip"], "185.12.33.7")                     # first public hop, not the LAN one
+        self.assertEqual([h["ip"] for h in r["hops"]], ["192.168.1.10", "185.12.33.7"])
+        self.assertEqual(r["hops"][1]["delay"], 5.0)
+        w = " ".join(r["warnings"])
+        for part in ("DMARC", "SPF", "Reply-To", "info@otpbank.hu"):
+            self.assertIn(part, w)
+        st, d = self.api("/api/mailheaders?text=" + urllib.parse.quote(self.PHISH))
+        self.assertEqual(st, 200); self.assertEqual(d["sender_ip"], "185.12.33.7")
+
+    def test_email_headers_clean_and_odd(self):
+        clean = ("Received: from a.example.com ([8.8.4.4]) by mx.example.org; Mon, 2 Dec 2024 10:00:00 +0000\n"
+                 "Authentication-Results: mx; spf=pass; dkim=pass header.d=example.com; dmarc=pass\n"
+                 "DKIM-Signature: v=1; d=example.com; s=s1\nFrom: Anna <anna@example.com>\nDate: Mon, 2 Dec 2024 10:00:00 +0000\n\n")
+        r = dork.parse_email_headers(clean)
+        self.assertEqual(r["warnings"], []); self.assertEqual(r["dkim_domain"], "example.com")
+        back = ("Received: from b ([8.8.8.8]) by c; Mon, 2 Dec 2024 09:00:00 +0000\n"
+                "Received: from a ([1.1.1.1]) by b; Mon, 2 Dec 2024 10:00:00 +0000\nFrom: x@y.z\nDate: Mon, 2 Dec 2099 10:00:00 +0000\n\n")
+        w = " ".join(dork.parse_email_headers(back)["warnings"])
+        self.assertIn("korábbi", w); self.assertIn("jövőben", w)
+        self.assertIsNone(dork.parse_email_headers(""))
+        for junk in ("x" * 50000, "Received: from\n\n", "From: <>\nDate: nonsense\nReceived: ;;;\n\n", "\r\n\r\n:", "A: [999.1.1.1]\n"):
+            dork.parse_email_headers(junk)                                    # never raises
+        self.assertEqual(self.api("/api/mailheaders?text=")[0], 400)
+
+    def test_coordinates(self):
+        pts = dork.parse_coords("47°29'52.4\"N 19°02'24.7\"E")
+        self.assertAlmostEqual(pts[0][0], 47.4979, places=3); self.assertAlmostEqual(pts[0][1], 19.0402, places=3)
+        self.assertEqual(dork.parse_coords("https://www.google.com/maps/@47.4979,19.0402,15z"), [(47.4979, 19.0402)])
+        self.assertEqual(dork.parse_coords("https://www.openstreetmap.org/#map=17/47.4979/19.0402"), [(47.4979, 19.0402)])
+        self.assertEqual(dork.parse_coords("-33.8688, 151.2093"), [(-33.8688, 151.2093)])
+        self.assertEqual(dork.parse_coords("33.8688 S, 151.2093 E"), [(-33.8688, 151.2093)])
+        self.assertEqual(dork.parse_coords("12, 34"), [])                     # plain integers are not coordinates
+        self.assertEqual(dork.parse_coords("95.1, 10.2"), [])                 # latitude out of range
+        self.assertEqual(dork.plus_code(47.4979, 19.0402), "8FVXF2XR+53")
+        lat, lon = dork.plus_decode("8FVXF2XR+53")
+        self.assertAlmostEqual(lat, 47.4979, places=3); self.assertAlmostEqual(lon, 19.0402, places=3)
+        self.assertEqual(dork.parse_coords("8FVC9G8F+6X"), [dork.plus_decode("8FVC9G8F+6X")])
+        self.assertIsNone(dork.plus_decode("hello"))
+        d = dork.geo_distance((47.4979, 19.0402), (48.2082, 16.3738))     # Budapest → Vienna
+        self.assertAlmostEqual(d["km"], 214, delta=2); self.assertEqual(d["direction"], "ÉNy")
+        self.assertEqual(dork._dms(47.4979, "N", "S"), "47°29'52.4\"N")
+        self.assertEqual(dork._dms(-0.99999999, "N", "S"), "1°00'00.0\"S")
+        st, d = self.api("/api/geo?q=" + urllib.parse.quote("47.4979, 19.0402 ; 48.2082, 16.3738"))
+        self.assertEqual(st, 200); self.assertEqual(len(d["points"]), 2); self.assertEqual(len(d["points"][0]["links"]), 10)
+        self.assertIsNotNone(d["distance"])
+        self.assertEqual(self.api("/api/geo?q=semmi")[0], 400)
+
+    def test_crypto_addresses(self):
+        good = {"1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa": "Bitcoin", "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy": "Bitcoin",
+                "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq": "Bitcoin",
+                "bc1p5d7rjq7g6rdk2yhzks9smlaqtedr4dekq08ge8ztwac72sfr9rusxg3297": "Bitcoin",
+                "TJCnKsPa7y5okkXvQAidZBzqx3QyQ6sxMW": "Tron", "DH5yaieqoZN36fDVciNyRueRGvGLR3mr7L": "Dogecoin"}
+        for a, chain in good.items():
+            r = dork.crypto_address(a)
+            self.assertEqual((r["chain"], r["valid"]), (chain, True), a)
+        self.assertFalse(dork.crypto_address("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb")["valid"])     # one char changed
+        self.assertIsNone(dork.crypto_address("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdx"))      # bad bech32 checksum
+        self.assertIn("Taproot", dork.crypto_address("bc1p5d7rjq7g6rdk2yhzks9smlaqtedr4dekq08ge8ztwac72sfr9rusxg3297")["type"])
+        self.assertTrue(dork.crypto_address("0x742d35Cc6634C0532925a3b844Bc454e4438f44e")["chain"].startswith("Ethereum"))
+        for junk in ("", "hello", "0x123", "1" * 200, "bc1", "1 2 3"):
+            self.assertIsNone(dork.crypto_address(junk), junk)
+        st, d = self.api("/api/crypto?q=bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq")
+        self.assertEqual(st, 200); self.assertTrue(d["links"][0]["url"].startswith("https://mempool.space/"))
+        self.assertEqual(self.api("/api/crypto?q=hello")[0], 400)
+
+    def test_iban(self):
+        r = dork.iban_check("HU42 1177 3016 1111 1018 0000 0000")
+        self.assertTrue(r["valid"]); self.assertEqual(r["bank"], "OTP Bank"); self.assertEqual(r["account"], "11773016-11111018")
+        self.assertFalse(dork.iban_check("HU43 1177 3016 1111 1018 0000 0000")["valid"])
+        self.assertTrue(dork.iban_check("DE89 3704 0044 0532 0130 00")["valid"])
+        self.assertTrue(dork.iban_check("gb82-west-1234-5698-7654-32")["valid"])
+        short = dork.iban_check("DE89370400440532013")
+        self.assertFalse(short["valid"]); self.assertTrue(any("hossz" in n for n in short["notes"]))
+        self.assertTrue(dork._hu_giro_ok("117730161111101800000000"[:16]))
+        self.assertFalse(dork._hu_giro_ok("1177301711111018"))
+        self.assertIsNone(dork.iban_check("hello")); self.assertIsNone(dork.iban_check(""))
+        self.assertEqual(self.api("/api/iban?q=" + urllib.parse.quote("HU42 1177 3016 1111 1018 0000 0000"))[1]["bank"], "OTP Bank")
+
+    def test_image_and_archive_links(self):
+        ls = dork.reverse_image_links("hxxps://example[.]com/a.jpg")
+        self.assertEqual(len(ls), 5); self.assertIn("https%3A%2F%2Fexample.com%2Fa.jpg", ls[0][1])
+        self.assertIsNone(dork.reverse_image_links("javascript:alert(1)"))
+        al = dork.archive_links("https://example.com/x")
+        self.assertEqual(al[0][1], "https://web.archive.org/save/https://example.com/x")
+        self.assertIsNone(dork.archive_links("ftp://x")); self.assertIsNone(dork.archive_links("https://a b.com"))
+        self.assertEqual(self.api("/api/imgsearch?q=https://example.com/a.jpg")[0], 200)
+        self.assertEqual(self.api("/api/archivelinks?q=nope")[0], 400)
+
+    def test_user_agent(self):
+        r = dork.parse_user_agent("Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+        self.assertEqual((r["browser"], r["os"], r["device"], r["model"], r["bot"]), ("Chrome 120", "Android 13", "telefon", "SM-S918B", None))
+        r = dork.parse_user_agent("Mozilla/5.0 (iPhone; CPU iPhone OS 17_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Mobile/15E148 Safari/604.1")
+        self.assertEqual((r["browser"], r["os"], r["device"]), ("Safari 17", "iOS 17.1", "telefon"))
+        r = dork.parse_user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0")
+        self.assertEqual((r["browser"], r["os"], r["device"]), ("Microsoft Edge 120", "Windows 10/11", "asztali gép"))
+        self.assertIn("Headless", dork.parse_user_agent("Mozilla/5.0 HeadlessChrome/120.0.0.0")["bot"])
+        self.assertIn("sqlmap", dork.parse_user_agent("sqlmap/1.7#stable (https://sqlmap.org)")["bot"])
+        self.assertIn("curl", dork.parse_user_agent("curl/8.4.0")["bot"])
+        self.assertEqual(dork.parse_user_agent("Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Gecko/20100101 Firefox/121.0")["browser"], "Firefox 121")
+        self.assertIsNone(dork.parse_user_agent("   "))
+        self.assertEqual(self.api("/api/useragent?q=curl/8.0")[0], 200)
+
+    def test_evidence_manifest_and_verify(self):
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d)
+        f = os.path.join(d, "kep.bin")
+        with open(f, "wb") as h: h.write(b"hello evidence")
+        out, m = dork.write_evidence(f, "teszt")
+        self.assertEqual(out, f + ".evidence.json")
+        self.assertEqual(m["hashes"]["sha256"], "9af4c73b2a919f220f4b008e466b52808a1987122d95ff0f2dde00968e36e844")
+        self.assertEqual((m["file"]["size"], m["note"], m["exif"], m["gps"]), (14, "teszt", [], None))
+        self.assertTrue(dork.verify_evidence(out)["intact"])
+        with open(f, "ab") as h: h.write(b"!")
+        r = dork.verify_evidence(out)
+        self.assertFalse(r["intact"]); self.assertNotEqual(r["expected"], r["actual"])
+        self.assertIn("error", dork.verify_evidence(os.path.join(d, "nincs.json")))
+        bad = os.path.join(d, "rossz.evidence.json")
+        with open(bad, "w") as h: h.write("[1,2]")
+        self.assertIn("error", dork.verify_evidence(bad))
+        env = ENV
+        p = subprocess.run([sys.executable, SCRIPT, "--verify", out], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=60)
+        self.assertEqual(p.returncode, 2); self.assertIn("MEGVÁLTOZOTT", p.stdout)
+
+    def test_cli_new_flags(self):
+        env = ENV
+        run = lambda *a: subprocess.run([sys.executable, SCRIPT, *a], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=60)
+        self.assertEqual(run("--iban", "HU42 1177 3016 1111 1018 0000 0000").returncode, 0)
+        self.assertEqual(run("--iban", "HU43 1177 3016 1111 1018 0000 0000").returncode, 2)
+        self.assertEqual(run("--crypto", "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb").returncode, 2)
+        self.assertEqual(run("--geo", "nincs").returncode, 1)
+        self.assertIn("Távolság", run("--geo", "47.4979,19.0402 48.2082,16.3738").stdout)
+        self.assertEqual(run("--archive", "https://example.com").returncode, 0)
+        self.assertEqual(run("--imgsearch", "nope").returncode, 1)
+        self.assertIn("Firefox", run("--useragent", "Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Gecko/20100101 Firefox/121.0").stdout)
+        p = subprocess.run([sys.executable, SCRIPT, "--mailheaders", "-"], input=self.PHISH, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=60)
+        self.assertEqual(p.returncode, 2); self.assertIn("185.12.33.7", p.stdout)
+        p = subprocess.run([sys.executable, SCRIPT, "--password"], input="password\n", capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=60)
+        self.assertIn("nagyon gyenge", p.stdout); self.assertNotIn("password", p.stdout.split("JELSZÓ-ELLENŐRZŐ")[1])   # never echoed
+        for flag in ("--geo", "--crypto", "--iban", "--evidence", "--verify"):
+            self.assertEqual(run(flag).returncode, 1, flag)
+
+    def test_web_page_has_new_tabs(self):
+        page = dork.WEB_PAGE
+        for tab in ("pw", "mh", "geo", "crypto", "iban", "img", "ua", "evid"):
+            self.assertIn(f'data-tab="{tab}"', page); self.assertIn(f'id="tab-{tab}"', page)
+        self.assertNotIn("__COMMON_PW__", page)
+        self.assertIn('"jelszo"', page)
+
+
+class TestMaxTools(unittest.TestCase):
+    """Full domain report, ID -> time, hidden-text inspector."""
+
+    def api(self, path):
+        st, _, body, _ = dork.web_route(path)
+        return st, json.loads(body)
+
+    def fake_parts(self, broken=()):
+        parts = {
+            "dns_records": {"domain": "example.com", "records": {"A": ["93.184.216.34"], "MX": ["10 mail.example.com."], "TXT": ["<b>*x*</b>"]},
+                            "dnssec": True, "exists": True, "errors": []},
+            "mail_security": {"domain": "example.com", "mx": ["mail.example.com"], "null_mx": False, "spf": "v=spf1 -all", "dmarc": None,
+                              "dmarc_at": None, "dkim": [], "dkim_checked": [], "passed": [], "unknown": [],
+                              "findings": [{"level": "magas", "title": "Nincs DMARC", "evidence": "-", "fix": "Tegyél be DMARC-ot", "url": ""}]},
+            "rdap_lookup": {"kind": "domain", "query": "example.com", "registrar": "RESERVED-IANA", "registrant": None, "abuse": None,
+                            "events": {"registration": "1995-08-14"}, "nameservers": ["a.iana-servers.net"], "status": [], "age_days": 11000,
+                            "notes": [("warn", "Nagyon új domain (3 napos)")], "source": "x"},
+            "subdomains": {"domain": "example.com", "total": 2, "active": 1, "interesting": 1, "source": "x",
+                           "subdomains": [{"name": "admin.example.com", "active": True, "interesting": True}, {"name": "www.example.com", "active": False, "interesting": False}]},
+            "wayback": {"domain": "example.com", "first": {"date": "2002-01-01", "url": "https://web.archive.org/web/2002/x"}, "last": None, "years": [],
+                        "files": [{"name": "https://example.com/db.sql", "date": "2014-01-01", "type": "sql", "url": "https://web.archive.org/web/2014/x"}], "unknown": [], "links": {}},
+            "web_check": {"input": "https://example.com", "final_url": "https://example.com/", "status": 200, "chain": [], "grade": "C", "score": 60,
+                          "findings": [{"level": "magas", "title": "Nincs DMARC", "evidence": "-", "fix": "-", "url": ""},
+                                       {"level": "közepes", "title": "Hiányzik a CSP", "evidence": "Content-Security-Policy: (nincs)", "fix": "Adj meg CSP-t", "url": "https://example.com/"}],
+                          "passed": ["HSTS bekapcsolva"], "unknown": [], "server": "nginx", "tech": []}}
+        patches = [mock.patch.object(dork, name, (lambda v: (lambda *a, **k: {"error": "offline"}))(v) if name in broken else (lambda v: (lambda *a, **k: v))(v))
+                   for name, v in parts.items()]
+        for p in patches: p.start(); self.addCleanup(p.stop)
+
+    def test_domain_report(self):
+        self.fake_parts()
+        rep = dork.domain_report("example.com")
+        self.assertEqual(rep["errors"], {})
+        self.assertEqual(rep["key_findings"][0]["level"], "magas")                 # most severe first
+        titles = " ".join(f["title"] for f in rep["key_findings"])
+        for part in ("Nincs DMARC", "Hiányzik a CSP", "Nagyon új", "admin.example.com", "archivált"):
+            self.assertIn(part, titles)
+        self.assertEqual(len(titles.split("Nincs DMARC")), 2)                       # reported once, not per source
+        md = dork.report_markdown(rep)
+        self.assertTrue(md.startswith("# Domain-riport: example.com"))
+        for part in ("## Regisztráció", "RESERVED-IANA", "DNSSEC: igen", "★ admin.example.com", "www.example.com (lejárt)", "db.sql", "HSTS bekapcsolva"):
+            self.assertIn(part, md)
+        self.assertNotIn("<b>", md); self.assertIn("\\<b\\>", md)                   # target data cannot inject markup
+        st, d = self.api("/api/report?q=example.com")
+        self.assertEqual(st, 200); self.assertEqual(d["markdown"].splitlines()[0], "# Domain-riport: example.com")
+        self.assertEqual(self.api("/api/report?q=nem%20domain")[0], 400)
+
+    def test_domain_report_partial_and_total_failure(self):
+        self.fake_parts(broken=("subdomains", "wayback"))
+        rep = dork.domain_report("example.com")
+        self.assertEqual(set(rep["errors"]), {"subs", "wayback"})
+        self.assertIn("Nem sikerült: offline", dork.report_markdown(rep))
+        self.doCleanups()
+        self.fake_parts(broken=("dns_records", "mail_security", "rdap_lookup", "subdomains", "wayback", "web_check"))
+        self.assertEqual(self.api("/api/report?q=example.com")[0], 502)
+
+    def test_report_cli_writes_file(self):
+        self.fake_parts()
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d)
+        out = os.path.join(d, "r.md")
+        with mock.patch.object(dork, "CLI_MODE", True), redirect_stdout(io.StringIO()):
+            dork.action_report("example.com", out)
+        with open(out, encoding="utf-8") as f: self.assertIn("Nincs DMARC", f.read())
+
+    def test_decode_id(self):
+        r = dork.decode_id("https://x.com/elonmusk/status/1585341984679469056")
+        self.assertEqual(r["hint"], "X / Twitter"); self.assertTrue(r["rows"][0]["match"])
+        self.assertTrue(r["rows"][0]["utc"].startswith("2022-10-26T18:45:58"))
+        r = dork.decode_id("175928847299117063")                                   # Discord's documented example
+        disc = next(x for x in r["rows"] if x["platform"].startswith("Discord"))
+        self.assertEqual(disc["utc"], "2016-04-30T11:18:25.796+00:00")
+        r = dork.decode_id("https://discord.com/channels/@me/175928847299117063")
+        self.assertTrue(r["rows"][0]["match"] and r["rows"][0]["platform"].startswith("Discord"))
+        r = dork.decode_id("https://www.tiktok.com/@user/video/7106594312292453675")
+        self.assertEqual(r["rows"][0]["utc"], "2022-06-07T20:15:27.000+00:00")
+        r = dork.decode_id("https://www.instagram.com/p/CmTzXhjLqUc/")
+        self.assertEqual(r["id"], "2995964094075282716"); self.assertTrue(r["rows"][0]["utc"].startswith("2022-12-18"))
+        for junk in ("", "abc", "12345", "9" * 30, "-5", "https://x.com/a/status/abc"):
+            self.assertIsNone(dork.decode_id(junk), junk)
+        self.assertEqual(self.api("/api/idtime?q=175928847299117063")[0], 200)
+        self.assertEqual(self.api("/api/idtime?q=hello")[0], 400)
+
+    def test_inspect_text(self):
+        hidden = "".join(chr(0xE0000 + ord(c)) for c in "ignore previous")
+        r = dork.inspect_text("Pаypal: kattints​ ide xn--pypal-4ve.com kep‮gpj.exe " + hidden)
+        self.assertEqual(r["hidden_tag_text"], "ignore previous")
+        self.assertEqual([x["code"] for x in r["invisible"]], ["U+200B", "U+202E"])
+        self.assertEqual(r["mixed"][0]["looks_like"], "Paypal"); self.assertEqual(r["mixed"][0]["scripts"], ["CYRILLIC", "LATIN"])
+        self.assertEqual(r["punycode"][0]["unicode"], "pаypal.com")
+        self.assertNotIn("​", r["clean"]); self.assertNotIn("‮", r["clean"])
+        self.assertEqual(len(r["warnings"]), 3)
+        clean = dork.inspect_text("Árvíztűrő tükörfúrógép, teljesen rendben.")
+        self.assertEqual((clean["warnings"], clean["mixed"], clean["clean"]), ([], [], None))
+        self.assertEqual(dork.inspect_text("bücher.de")["punycode"][0]["ascii"], "xn--bcher-kva.de")
+        for junk in ("", "\x00" * 100, "xn--.com", "a." * 5000, "\ud800"):
+            dork.inspect_text(junk)
+        st, d = self.api("/api/textinspect?text=" + urllib.parse.quote("a​b"))
+        self.assertEqual((st, d["invisible_total"]), (200, 1))
+        self.assertEqual(self.api("/api/textinspect?text=")[0], 400)
+
+    def test_source_has_no_bidi_controls(self):
+        with open(SCRIPT, encoding="utf-8") as f: src = f.read()
+        self.assertFalse([hex(ord(c)) for c in src if 0x202A <= ord(c) <= 0x202E or 0x2066 <= ord(c) <= 0x2069])   # "Trojan Source"
+
+    def test_cli(self):
+        run = lambda *a, **k: subprocess.run([sys.executable, SCRIPT, *a], capture_output=True, text=True, encoding="utf-8",
+                                             errors="replace", env=ENV, timeout=60, **k)
+        p = run("--idtime", "175928847299117063")
+        self.assertEqual(p.returncode, 0); self.assertIn("2016-04-30", p.stdout)
+        self.assertEqual(run("--idtime", "abc").returncode, 1)
+        self.assertEqual(run("--textinspect", "tiszta szöveg").returncode, 0)
+        p = run("--textinspect", "-", input="Pаypal")
+        self.assertEqual(p.returncode, 2); self.assertIn("CYRILLIC", p.stdout)
+        self.assertEqual(run("--report", "nem domain").returncode, 1)
+        self.assertEqual(run("--report").returncode, 1)
+
+    def test_web_tabs(self):
+        for tab in ("report", "idt", "txt"):
+            self.assertIn(f'data-tab="{tab}"', dork.WEB_PAGE); self.assertIn(f'id="tab-{tab}"', dork.WEB_PAGE)
+
+
+class TestHardening(unittest.TestCase):
+    """Attacks from every side against the server, and self-healing of the outside sources."""
+
+    def start(self, password=None, **kw):
+        import threading
+        srv = dork.make_server("127.0.0.1", 0, password=password, quiet=True, **kw)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        return srv.server_address[1]
+
+    def raw(self, port, data: bytes, timeout=5):
+        import socket
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout) as c:
+            c.sendall(data)
+            out = b""
+            try:
+                while True:
+                    b = c.recv(65536)
+                    if not b: break
+                    out += b
+            except OSError:
+                pass
+            return out
+
+    def get(self, port, path="/api/version", **headers):
+        h = "".join(f"{k.replace('_', '-')}: {v}\r\n" for k, v in headers.items())
+        if "Host" not in headers: h = f"Host: 127.0.0.1:{port}\r\n" + h
+        r = self.raw(port, f"GET {path} HTTP/1.1\r\n{h}Connection: close\r\n\r\n".encode())
+        return int(r.split(b" ", 2)[1]) if r.startswith(b"HTTP/") else None, r
+
+    def test_dns_rebinding_blocked_without_password(self):
+        p = self.start()
+        self.assertEqual(self.get(p, Host="evil.example")[0], 421)
+        self.assertEqual(self.get(p, Host="evil.example:8080")[0], 421)
+        for ok_host in (f"127.0.0.1:{p}", f"localhost:{p}", "[::1]", "192.168.1.5:8080", "app.localhost"):
+            self.assertEqual(self.get(p, Host=ok_host)[0], 200, ok_host)
+        self.assertEqual(self.raw(p, b"GET / HTTP/1.0\r\n\r\n").split(b" ", 2)[1], b"421")      # no Host at all
+
+    def test_allowed_hosts_and_password_mode(self):
+        with mock.patch.dict(os.environ, {"OSINT_VAULT_ALLOWED_HOSTS": "vault.example.hu"}):
+            p = self.start()
+        self.assertEqual(self.get(p, Host="vault.example.hu")[0], 200)
+        self.assertEqual(self.get(p, Host="other.example")[0], 421)
+        p2 = self.start(password="hosszu-jelszo-123")       # with a password a rebinding page cannot log in anyway
+        self.assertEqual(self.get(p2, Host="vault.example.org")[0], 401)
+
+    def test_cross_site_requests_blocked(self):
+        p = self.start()
+        self.assertEqual(self.get(p, Sec_Fetch_Site="cross-site", Sec_Fetch_Mode="cors")[0], 403)
+        self.assertEqual(self.get(p, "/api/dorks", Sec_Fetch_Site="cross-site", Sec_Fetch_Mode="no-cors")[0], 403)
+        self.assertEqual(self.get(p, "/logout", Sec_Fetch_Site="cross-site", Sec_Fetch_Mode="navigate")[0], 403)
+        self.assertEqual(self.get(p, "/", Sec_Fetch_Site="cross-site", Sec_Fetch_Mode="navigate")[0], 200)   # a link to the app
+        self.assertEqual(self.get(p, Sec_Fetch_Site="same-origin", Sec_Fetch_Mode="cors")[0], 200)
+
+    def test_smuggling_and_malformed(self):
+        p = self.start(password="hosszu-jelszo-123")
+        r = self.raw(p, f"POST /login HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n".encode())
+        self.assertTrue(r.startswith(b"HTTP/1.1 400") or r.startswith(b"HTTP/1.0 400"), r[:40])
+        r = self.raw(p, f"POST /login HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nabcdef".encode())
+        self.assertIn(b" 400 ", r[:20])
+        r = self.raw(p, b"GET /" + b"a" * 70000 + b" HTTP/1.1\r\n\r\n")
+        self.assertIn(b" 414", r[:20]); self.assertIn(b"X-Content-Type-Options: nosniff", r)
+        self.assertNotIn(b"<html", r.lower())
+        r = self.raw(p, b"GARBAGE\r\n\r\n")
+        self.assertIn(b"400", r[:20])                                  # Python 3.11 answers such a request HTTP/0.9 style: no status line
+        r = self.raw(p, b"GET / HTTP/1.1\r\n" + b"".join(b"X-%d: 1\r\n" % i for i in range(150)) + b"\r\n")
+        self.assertIn(b" 431", r[:20])
+        self.assertEqual(self.get(p, "/healthz")[0], 200)             # still alive after all that
+
+    def test_connection_flood_capped(self):
+        import socket, time
+        patcher = mock.patch.object(dork, "CONN_PER_IP", 5); patcher.start(); self.addCleanup(patcher.stop)
+        p = self.start()
+        socks = [socket.create_connection(("127.0.0.1", p), timeout=5) for _ in range(5)]   # idle, slowloris-style
+        self.addCleanup(lambda: [x.close() for x in socks])
+        time.sleep(0.3)
+        extra = socket.create_connection(("127.0.0.1", p), timeout=5)
+        extra.sendall(f"GET /api/version HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n\r\n".encode())
+        try:
+            got = extra.recv(100)
+        except OSError:
+            got = b""
+        extra.close()
+        self.assertEqual(got, b"")                                     # 6th connection from the same IP: dropped
+        for x in socks: x.close()
+        time.sleep(0.5)
+        self.assertEqual(self.get(p)[0], 200)                          # freed slots work again
+
+    def test_heavy_lookups_limited_per_ip(self):
+        with mock.patch.object(dork, "HEAVY_MAX", 3), mock.patch.object(dork, "pwned_range", lambda p: {"prefix": p, "suffixes": {}}):
+            p = self.start()
+            codes = [self.get(p, "/api/pwned?prefix=ABCDE")[0] for _ in range(5)]
+            self.assertEqual(codes, [200, 200, 200, 429, 429])
+            self.assertEqual(self.get(p, "/api/iban?q=DE89370400440532013000")[0], 200)   # offline tools stay free
+
+    def test_errors_never_kill_the_server(self):
+        p = self.start()
+        with mock.patch.object(dork, "web_route", side_effect=RuntimeError("boom")):
+            st, body = self.get(p)
+        self.assertEqual(st, 500); self.assertNotIn(b"boom", body); self.assertNotIn(b"Traceback", body)
+        self.assertEqual(self.get(p)[0], 200)
+
+
+class TestSelfHealing(unittest.TestCase):
+    def setUp(self):
+        dork._EXT_CACHE.clear(); dork._SOURCES.clear()
+        self.addCleanup(dork._SOURCES.clear); self.addCleanup(dork._EXT_CACHE.clear)
+
+    def opener(self, script):
+        """Fake urllib opener: each call takes the next item (bytes = body, int = HTTP error, Exception = raise)."""
+        calls = []
+
+        class Resp:
+            def __init__(self, b): self.b = b
+            def read(self, n): return self.b
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+
+        class Op:
+            def open(self, req, timeout=None):
+                calls.append(req.full_url)
+                x = script.pop(0)
+                if isinstance(x, int): raise urllib.error.HTTPError(req.full_url, x, "err", {}, None)
+                if isinstance(x, Exception): raise x
+                return Resp(x)
+        return mock.patch("urllib.request.build_opener", lambda *a: Op()), calls
+
+    def test_retry_on_transient_errors(self):
+        p, calls = self.opener([503, ConnectionResetError("reset"), b"ok"])
+        with p, mock.patch("time.sleep"):
+            self.assertEqual(dork._http_get("https://src.example/a"), (b"ok", None))
+        self.assertEqual(len(calls), 3)
+
+    def test_no_retry_on_real_answers(self):
+        p, calls = self.opener([404])
+        with p, mock.patch("time.sleep"):
+            body, e = dork._http_get("https://src.example/b")
+        self.assertIsNone(body); self.assertIn("404", e); self.assertEqual(len(calls), 1)
+        self.assertEqual(dork._SOURCES["src.example"]["fails"], 0)       # a 404 is not an outage
+
+    def test_circuit_breaker_and_recovery(self):
+        import time
+        p, calls = self.opener([503] * 9 + [b"back"])
+        with p, mock.patch("time.sleep"):
+            for i in range(3): dork._http_get(f"https://down.example/{i}")
+            n = len(calls)
+            body, e = dork._http_get("https://down.example/x")
+            self.assertEqual(len(calls), n)                               # rested: no request at all
+            self.assertIn("automatikus újrapróbálás", e)
+            dork._SOURCES["down.example"]["until"] = time.time() - 1      # cooldown over
+            self.assertEqual(dork._http_get("https://down.example/y"), (b"back", None))
+        self.assertEqual(dork._SOURCES["down.example"]["fails"], 0)
+
+    def test_stale_cache_when_source_is_down(self):
+        import time
+        dork._EXT_CACHE["https://s.example/q"] = (time.time() - 3600, b"old answer")   # expired but recent
+        p, calls = self.opener([503, 503, 503])
+        with p, mock.patch("time.sleep"):
+            self.assertEqual(dork._http_get("https://s.example/q"), (b"old answer", None))
+        self.assertEqual(dork._SOURCES["s.example"]["stale"], 1)
+
+    def test_reset_sources(self):
+        dork._source_state("x.example").update(fails=5, until=9e12)
+        dork.reset_sources()
+        self.assertEqual(dork._SOURCES["x.example"]["until"], 0.0)
+
+    def test_subdomains_fall_back_to_certspotter(self):
+        def fake(url, **k):
+            if "crt.sh" in url: return None, "A szolgáltatás nem érhető el: timed out"
+            return json.dumps([{"dns_names": ["a.example.com", "*.b.example.com", "evil.org"], "not_before": "2024-01-01T00:00:00Z",
+                                "not_after": "2099-01-01T00:00:00Z"}]).encode(), None
+        with mock.patch.object(dork, "_http_get", fake):
+            r = dork.subdomains("example.com")
+        self.assertEqual([x["name"] for x in r["subdomains"]], ["a.example.com", "b.example.com"])
+        self.assertIn("certspotter", r["source"])
+        with mock.patch.object(dork, "_http_get", lambda url, **k: (None, "le")):
+            self.assertIn("Tartalék", dork.subdomains("example.com")["error"])
+
+
+class TestAttackerView(unittest.TestCase):
+    def test_secrets(self):
+        txt = ('a="AKIAQWERTYUIOPASDFGH" b="ghp_' + "a" * 36 + '" c="xoxb-123456789012-abcdefghij" '
+               'd="AIza' + "B" * 35 + '" e="sk_live_' + "c" * 24 + '" mongodb+srv://admin:s3cret@db.example.net/x')
+        kinds = {f["kind"].split(" (")[0] for f in dork.find_secrets(txt, "x.js")}
+        self.assertEqual(kinds, {"AWS hozzáférési kulcs", "GitHub token", "Slack token", "Google API-kulcs", "Stripe éles titkos kulcs",
+                                 "Jelszó a kapcsolódási címben"})
+        for f in dork.find_secrets(txt): self.assertNotIn("QWERTYUIOPASDFGH", f["value"])
+        for clean in ("pk_live_" + "x" * 24, "AKIA123", "sk_test_" + "x" * 30, "https://user@example.com/", "no secrets here"):
+            self.assertEqual(dork.find_secrets(clean), [], clean)
+        import time
+        t = time.time(); dork.find_secrets("AKIA" * 200000 + "sk_live_" * 100000 + "-----BEGIN " * 100000); self.assertLess(time.time() - t, 3)
+
+    def test_site_intel(self):
+        i = dork.site_intel('<title>Bolt</title><meta name="description" content="Legjobb bolt">'
+                            '<a href="mailto:a@bolt.hu?subject=x">m</a><a href="tel:+36 1 234 5678">t</a>'
+                            '<a href="https://instagram.com/bolt">i</a><a href="https://www.bolt.hu/x">belső</a><a href="/y">belső2</a>'
+                            '<script src="https://www.googletagmanager.com/gtm.js"></script><script src="/js/a.js"></script>'
+                            '<form action="/upload" method="post"><input type="file"></form><!-- old api key: removed -->'
+                            '<!--[if IE]>x<![endif]--> server 192.168.10.20', "https://www.bolt.hu/")
+        self.assertEqual((i["title"], i["description"]), ("Bolt", "Legjobb bolt"))
+        self.assertEqual(i["emails"], ["a@bolt.hu"]); self.assertEqual(i["phones"], ["+36 1 234 5678"])
+        self.assertEqual(i["social"], [{"site": "Instagram", "url": "https://instagram.com/bolt"}])
+        self.assertEqual(i["third_party"], [{"host": "www.googletagmanager.com", "count": 1}])
+        self.assertEqual(i["scripts"], ["https://www.bolt.hu/js/a.js"])
+        self.assertTrue(i["forms"][0]["upload"]); self.assertEqual(i["comments"], ["old api key: removed"])
+        self.assertEqual(i["private_ips"], ["192.168.10.20"]); self.assertEqual((i["links_internal"], i["links_external"]), (2, 1))
+        dork.site_intel("<" * 100000 + "<!--" * 10000, "https://x.example/")         # hostile markup: no crash
+
+    def test_mmh3_and_favicon(self):
+        for data, h in ((b"", 0), (b"hello", 613153351), (b"foo", -156908512), (b"The quick brown fox jumps over the lazy dog", 776992547)):
+            self.assertEqual(dork.mmh3_32(data), h)
+        f = dork.favicon_hash(b"\x00\x00\x01\x00icon")
+        self.assertIn(f"http.favicon.hash%3A{f['mmh3']}", f["links"][0][1])
+
+    def test_takeover(self):
+        dns = {("shop.example.com", "CNAME"): {"answers": ["x.myshopify.com."], "ad": False, "nx": False},
+               ("old.example.com", "CNAME"): {"answers": ["gone-app.azurewebsites.net."], "ad": False, "nx": False},
+               ("gone-app.azurewebsites.net", "A"): {"answers": [], "ad": False, "nx": True},
+               ("ok.example.com", "CNAME"): {"answers": ["y.myshopify.com."], "ad": False, "nx": False},
+               ("plain.example.com", "CNAME"): {"answers": [], "ad": False, "nx": False}}
+        pages = {"https://shop.example.com/": b"<h1>Sorry, this shop is currently unavailable.</h1>", "https://ok.example.com/": b"<h1>My shop</h1>"}
+        with mock.patch.object(dork, "dns_query", lambda n, t: dns.get((n, t), {"answers": [], "ad": False, "nx": False})), \
+                mock.patch.object(dork, "_wc_fetch", lambda u, *a, **k: (200, {}, pages.get(u, b""), None)):
+            self.assertEqual(dork.takeover_check("shop.example.com")["service"], "Shopify")
+            self.assertIn("NXDOMAIN", dork.takeover_check("old.example.com")["evidence"])
+            self.assertIsNone(dork.takeover_check("ok.example.com"))
+            self.assertIsNone(dork.takeover_check("plain.example.com"))
+
+
+def _png(w, h, pix, text=None):
+    import struct, zlib
+    raw = b"".join(b"\x00" + bytes(pix[y * w * 3:(y + 1) * w * 3]) for y in range(h))
+    ch = lambda t, b: struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b) & 0xffffffff)
+    out = b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+    if text: out += ch(b"tEXt", b"Comment\x00" + text)
+    return out + ch(b"IDAT", zlib.compress(raw)) + ch(b"IEND", b"")
+
+
+class TestPuzzleLab(unittest.TestCase):
+    """Cicada 3301 style puzzle lab: ciphers, runes, PGP, steganography."""
+    PT = ("the quick brown fox jumps over the lazy dog and then it went home because it was time to sleep "
+          "after a very long day of work in the field")
+
+    def best(self, text, key=""):
+        return dork.cipher_lab(text, key)["best"]
+
+    def test_encodings(self):
+        import base64
+        cases = {base64.b64encode(b"meet me at the old church").decode(): ("Base64", "meet me at the old church"),
+                 base64.b32encode(b"hello world secret").decode(): ("Base32", "hello world secret"),
+                 b"the hidden message".hex(): ("Hex", "the hidden message"),
+                 " ".join(format(c, "08b") for c in b"hello there"): ("Bináris", "hello there"),
+                 ".... . .-.. .-.. --- / .-- --- .-. .-.. -..": ("Morse", "HELLO WORLD"),
+                 "8 5 12 12 15": ("A1Z26 (A=1 … Z=26)", "HELLO"),
+                 "72 101 108 108 111 32 116 104 101 114 101": ("Decimális ASCII", "Hello there"),
+                 "w6==@ H@C=5 E92E :D 2 D64C6E": ("ROT47", "Hello world that is a secret")}
+        for ct, (method, pt) in cases.items():
+            b = self.best(ct)
+            self.assertIsNotNone(b, ct)
+            self.assertEqual((b["method"], b["text"]), (method, pt), ct)
+
+    def test_classic_ciphers(self):
+        self.assertEqual(self.best("Wkh txlfn eurzq ira mxpsv ryhu wkh odcb grj")["key"], "3")
+        self.assertEqual(self.best("Uryyb jbeyq guvf vf n frperg")["method"], "ROT13")
+        self.assertEqual(self.best("Gsv jfrxp yildm ulc qfnkh levi gsv ozab wlt")["method"], "Atbash")
+        x = bytes(b ^ 0x5A for b in b"find the next clue in the image").hex()
+        b = self.best(x)
+        self.assertEqual((b["method"], b["key"], b["text"]), ("XOR egy bájttal", "0x5a", "find the next clue in the image"))
+
+    def test_vigenere_without_key(self):
+        for key in ("cicada", "key", "primes", "divinity"):
+            b = self.best(dork.vigenere(self.PT, key, decrypt=False))
+            self.assertEqual((b["key"], b["text"]), (key.upper(), self.PT), key)
+        hu = ("a titkos üzenet a régi könyvtár harmadik polcán van a kék könyv mögött ahol senki sem keresi soha "
+              "mert mindenki azt hiszi hogy ott csak por van")
+        self.assertEqual(self.best(dork.vigenere(hu, "kulcs", decrypt=False))["text"], hu)          # Hungarian too
+        self.assertEqual(self.best(dork.vigenere(self.PT, "zebra", decrypt=False), key="zebra")["text"], self.PT)
+
+    def test_no_false_answer_on_noise(self):
+        import random
+        rnd = random.Random(3301)
+        for _ in range(60):          # random letters of a useful length: never a confident "solution"
+            noise = "".join(rnd.choice("abcdefghijklmnopqrstuvwxyz    ") for _ in range(rnd.randint(25, 120)))
+            self.assertIsNone(self.best(noise), noise)
+        self.assertGreater(dork.text_score("The quick brown fox jumps over the lazy dog"), 50)
+        self.assertLess(dork.text_score("Xqzv kpwj lmnr bdfg"), 25)
+        r = dork.cipher_lab("x" * 30000)                      # long input is cut, not slow
+        self.assertEqual(r["stats"]["length"], 20000)
+
+    def test_statistics(self):
+        st = dork.cipher_lab(self.PT)["stats"]
+        self.assertGreater(st["ioc"], 0.05)
+        self.assertEqual(st["frequency"][0]["char"], "e")
+        self.assertIn("Vigenère", dork.cipher_lab(dork.vigenere(self.PT * 2, "cicada", False))["hint"])
+
+    def test_gematria_primus(self):
+        self.assertEqual(len(dork.GEMATRIA), 29)
+        self.assertTrue(all(dork._is_prime(p) for _, _, p in dork.GEMATRIA))
+        self.assertEqual([p for _, _, p in dork.GEMATRIA], sorted(p for _, _, p in dork.GEMATRIA))
+        runes = dork.latin_to_runes("A WARNING BELIEVE NOTHING")
+        self.assertEqual(runes, "ᚪ•ᚹᚪᚱᚾᛝ•ᛒᛖᛚᛁᛖᚢᛖ•ᚾᚩᚦᛝ")
+        r = dork.runes_info(runes)
+        self.assertEqual((r["direct"], r["sum"], r["sum_prime"], r["runes"]), ("A WARNING BELIEUE NOTHING", 821, True, 17))
+        self.assertEqual(dork.latin_to_runes("THE QUICK"), "ᚦᛖ•ᚳᚹᚢᛁᚳᚳ")                         # TH one rune, Q = CW, K = C
+        shifted = "".join(dork.GEMATRIA[(dork._RUNE_IDX[c] + 7) % 29][0] if c in dork._RUNE_IDX else c for c in runes)
+        self.assertEqual(dork.runes_info(shifted)["candidates"][0]["text"], "A WARNING BELIEUE NOTHING")
+        atb = "".join(dork.GEMATRIA[28 - dork._RUNE_IDX[c]][0] if c in dork._RUNE_IDX else c for c in runes)
+        self.assertEqual(dork.runes_info(atb)["candidates"][0]["text"], "A WARNING BELIEUE NOTHING")
+        kr = [dork._RUNE_IDX[c] for c in dork.latin_to_runes("DIVINITY") if c in dork._RUNE_IDX]
+        out, k = [], 0
+        for c in runes:
+            if c in dork._RUNE_IDX: out.append(dork.GEMATRIA[(dork._RUNE_IDX[c] + kr[k % len(kr)]) % 29][0]); k += 1
+            else: out.append(c)
+        vig = dork.runes_info("".join(out), "DIVINITY")["candidates"]
+        self.assertIn("A WARNING BELIEUE NOTHING", [c["text"] for c in vig[:2]])
+        self.assertIn("error", dork.runes_info("no runes here"))
+
+    def test_pgp(self):
+        import base64
+        # a public key, a user ID and a signature, built by hand: the parser must give gpg's own fingerprint
+        body = bytes([4]) + (1700000000).to_bytes(4, "big") + bytes([22]) + b"\x09\x2b\x06\x01\x04\x01\xda\x47\x0f\x01" + b"\x01\x07" + b"\x40" + b"\x11" * 32
+        import hashlib
+        fp = hashlib.sha1(b"\x99" + len(body).to_bytes(2, "big") + body).hexdigest().upper()
+        uid = b"Cicada Test <c@example.org>"
+        hashed = bytes([5, 2]) + (1700000100).to_bytes(4, "big") + bytes([22, 33, 4]) + bytes.fromhex(fp)
+        unhashed = bytes([9, 16]) + bytes.fromhex(fp[-16:])
+        sig = bytes([4, 0x13, 22, 8]) + len(hashed).to_bytes(2, "big") + hashed + len(unhashed).to_bytes(2, "big") + unhashed + b"\xab\xcd" + b"\x00" * 10
+        pk = lambda tag, b: bytes([0xC0 | tag, len(b)]) + b
+        data = pk(6, body) + pk(13, uid) + pk(2, sig)
+        crc = base64.b64encode(dork._crc24(data).to_bytes(3, "big")).decode()
+        armor = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n" + base64.b64encode(data).decode() + "\n=" + crc + "\n-----END PGP PUBLIC KEY BLOCK-----\n"
+        r = dork.pgp_parse(armor)
+        b = r["blocks"][0]
+        self.assertTrue(b["crc_ok"])
+        key, user, s = b["packets"]
+        self.assertEqual((key["fingerprint"], key["key_id"], key["algo"]), (fp, fp[-16:], "EdDSA (Ed25519)"))
+        self.assertTrue(key["created"].startswith("2023-11-14"))
+        self.assertEqual(user["user_id"], "Cicada Test <c@example.org>")
+        self.assertEqual((s["hash"], s["issuer_key_id"], s["issuer_fingerprint"]), ("SHA-256", fp[-16:], fp))
+        self.assertIn(fp[-16:], r["key_ids"])
+        self.assertFalse(dork.pgp_parse(armor.replace("=" + crc, "=AAAA"))["blocks"][0]["crc_ok"])     # tampered
+        clear = ("-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nWelcome again.\n- --dash escaped\n"
+                 "-----BEGIN PGP SIGNATURE-----\n\n" + base64.b64encode(pk(2, sig)).decode() + "\n-----END PGP SIGNATURE-----\n")
+        r = dork.pgp_parse(clear)
+        self.assertEqual(r["blocks"][0]["signed_text"], "Welcome again.\n--dash escaped")
+        self.assertEqual(r["blocks"][0]["headers"], ["Hash: SHA256"])
+        self.assertEqual(r["blocks"][1]["packets"][0]["issuer_key_id"], fp[-16:])
+        self.assertIn("error", dork.pgp_parse("nothing"))
+        dork.pgp_parse("-----BEGIN PGP MESSAGE-----\n\n" + base64.b64encode(os.urandom(300)).decode() + "\n-----END PGP MESSAGE-----")  # garbage: no crash
+        dork.pgp_parse("-----BEGIN PGP SIGNED MESSAGE-----\n" * 2000)                        # hostile: fast, no crash
+
+    def test_pgp_compressed_literal(self):
+        import base64, zlib
+        lit = b"b" + bytes([4]) + b"m.tx" + (0).to_bytes(4, "big") + b"the secret is 3301"
+        lit_pkt = bytes([0xC0 | 11, len(lit)]) + lit
+        comp = bytes([2]) + zlib.compress(lit_pkt)
+        data = bytes([0xC0 | 8, len(comp)]) + comp
+        r = dork.pgp_parse("-----BEGIN PGP MESSAGE-----\n\n" + base64.b64encode(data).decode() + "\n-----END PGP MESSAGE-----")
+        inner = r["blocks"][0]["packets"][0]["inner"][0]
+        self.assertEqual((inner["filename"], inner["text"]), ("m.tx", "the secret is 3301"))
+
+    def test_stego(self):
+        import io, zipfile
+        msg = b"3301 hidden in the bits\x00"
+        bits = [int(b) for c in msg for b in format(c, "08b")]
+        pix = [200] * (40 * 10 * 3)
+        for i, bit in enumerate(bits): pix[i] = (pix[i] & ~1) | bit
+        r = dork.stego_scan(_png(40, 10, pix, b"look closer"))
+        self.assertEqual(r["type"], "PNG-kép")
+        self.assertIn(("PNG tEXt: Comment", "look closer"), r["texts"])
+        self.assertIn(("Rejtett szöveg a legalsó biteken (LSB, RGB)", "3301 hidden in the bits"), r["texts"])
+        z = io.BytesIO(); zf = zipfile.ZipFile(z, "w"); zf.writestr("secret.txt", "welcome pilgrim"); zf.close()
+        clean = _png(4, 4, [5] * 48)
+        r = dork.stego_scan(clean + z.getvalue())
+        self.assertEqual((r["end_offset"], r["trailing_bytes"]), (len(clean), len(z.getvalue())))
+        self.assertEqual(r["embedded"][0], {"offset": len(clean), "type": "ZIP-archívum"})
+        self.assertTrue(any("Archívum" in f for f in r["findings"]))
+        jpg = (b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xfe\x00\x0ehello cicada"
+               b"\xff\xda\x00\x08\x01\x01\x00\x00?\x00\x12\x34\xff\xd9Visit http://example.onion")
+        r = dork.stego_scan(jpg)
+        self.assertIn(("JPEG-megjegyzés (COM)", "hello cicada"), r["texts"])
+        self.assertIn(("A fájl vége után", "Visit http://example.onion"), r["texts"])
+        r = dork.stego_scan(clean)                                            # no false alarm
+        self.assertEqual((r["findings"], r["embedded"], r["texts"]), ([], [], []))
+        for junk in (b"", b"\x89PNG\r\n\x1a\n" + b"\xff" * 50, b"\xff\xd8\xff" + b"\xff" * 30, os.urandom(5000)):
+            dork.stego_scan(junk)                                             # hostile files: no crash
+
+    def test_routes(self):
+        st, _, body, _ = dork.web_route("/api/puzzle?text=" + urllib.parse.quote("Uryyb jbeyq"))
+        self.assertEqual((st, json.loads(body)["best"]["text"]), (200, "Hello world"))
+        st, _, body, _ = dork.web_route("/api/runes?text=" + urllib.parse.quote("A WARNING"))
+        d = json.loads(body)
+        self.assertEqual((st, d["input_runes"], d["direct"]), (200, "ᚪ•ᚹᚪᚱᚾᛝ", "A WARNING"))
+        self.assertEqual(dork.web_route("/api/pgp?text=x")[0], 400)
+        self.assertEqual(dork.web_route("/api/puzzle?text=")[0], 400)
+        self.assertEqual(dork.web_route("/api/puzzle?text=" + "a" * 100000)[0], 200)
+        self.assertEqual(dork.web_route("/api/runes?text=" + urllib.parse.quote("ᚠᛝ" * 20000))[0], 200)      # more runes than primes below 20000
+        self.assertEqual(dork._primes(6), [2, 3, 5, 7, 11, 13])
+
+    def test_cli(self):
+        def run(*args, stdin=None):
+            return subprocess.run([sys.executable, SCRIPT, *args], input=stdin or "", capture_output=True, text=True, encoding="utf-8", env=ENV, timeout=60)
+        r = run("--puzzle", "Uryyb", "jbeyq", "guvf", "vf", "n", "frperg")
+        self.assertEqual(r.returncode, 0); self.assertIn("Hello world this is a secret", r.stdout)
+        r = run("--puzzle", "-", stdin="... --- ...")
+        self.assertIn("SOS", r.stdout)
+        r = run("--puzzle", "Vpg", "--key", "cicada")
+        self.assertIn("Vigenère (megadott kulcs) [cicada]", r.stdout)
+        r = run("--runes", "A WARNING")
+        self.assertEqual(r.returncode, 0); self.assertIn("ᚪ•ᚹᚪᚱᚾᛝ", r.stdout)
+        self.assertEqual(run("--puzzle").returncode, 1)
+        self.assertEqual(run("--pgp", "/nincs/ilyen").returncode, 1)
+        with tempfile.NamedTemporaryFile("wb", suffix=".png", delete=False) as f:
+            f.write(_png(4, 4, [5] * 48) + b"PK\x03\x04hidden")
+        try:
+            r = run("--stego", f.name)
+            self.assertEqual(r.returncode, 2); self.assertIn("vége UTÁN", r.stdout)
+        finally:
+            os.unlink(f.name)
+        self.assertEqual(run("--stego", "/nincs/ilyen").returncode, 1)
+
+
+class TestReconTools(unittest.TestCase):
+    """Standalone takeover scan, TLS, favicon and e-mail address checks; the doctor."""
+
+    def test_email_check(self):
+        dns = {("gmail.com", "MX"): {"answers": ["5 gmail-smtp-in.l.google.com."], "nx": False},
+               ("nullmx.example", "MX"): {"answers": ["0 ."], "nx": False},
+               ("gone.example", "MX"): {"answers": [], "nx": True}}
+        with mock.patch.object(dork, "dns_query", lambda n, t: dns.get((n, t), {"answers": [], "nx": False})):
+            r = dork.email_check("John.Doe+shop@Gmail.com")
+            self.assertEqual((r["address"], r["provider"], r["deliverable"], r["free"]), ("John.Doe+shop@gmail.com", "Google Workspace / Gmail", True, True))
+            self.assertTrue(any("john.doe@gmail.com" in f.lower() for f in r["facts"]))
+            self.assertTrue(any("johndoe@gmail.com" in f for f in r["facts"]))
+            self.assertEqual(r["md5"], __import__("hashlib").md5(b"john.doe+shop@gmail.com").hexdigest())
+            self.assertTrue(dork.email_check("info@nullmx.example")["role"])
+            self.assertIn("Null MX", dork.email_check("a@nullmx.example")["warnings"][0])
+            self.assertIn("NXDOMAIN", dork.email_check("a@gone.example")["warnings"][0])
+            self.assertTrue(dork.email_check("x@mailinator.com")["disposable"])
+        for bad in ("", "nope", "a@b", ".a@x.com", "a..b@x.com", "a@@x.com", "a b@x.com", "a@" + "x" * 300 + ".com"):
+            self.assertIn("error", dork.email_check(bad), bad)
+        self.assertEqual(dork.web_route("/api/emailcheck?q=nope")[0], 400)
+
+    def test_takeover_scan(self):
+        subs = {"domain": "example.com", "total": 3, "source": "x", "subdomains": [
+            {"name": "old.example.com", "active": True, "wildcard": False}, {"name": "www.example.com", "active": True, "wildcard": False},
+            {"name": "dead.example.com", "active": False, "wildcard": False}]}
+        seen = []
+        def chk(h):
+            seen.append(h)
+            return {"host": h, "service": "Azure", "evidence": "NXDOMAIN"} if h == "old.example.com" else None
+        with mock.patch.object(dork, "subdomains", lambda d: subs), mock.patch.object(dork, "takeover_check", chk):
+            r = dork.takeover_scan("example.com")
+        self.assertEqual([v["host"] for v in r["vulnerable"]], ["old.example.com"])
+        self.assertEqual(sorted(seen), ["example.com", "old.example.com", "www.example.com"])      # expired names skipped
+        with mock.patch.object(dork, "subdomains", lambda d: {"error": "offline"}):
+            self.assertEqual(dork.takeover_scan("example.com"), {"error": "offline"})
+        with mock.patch.object(dork, "subdomains", lambda d: subs), mock.patch.object(dork, "takeover_check", lambda h: 1 / 0):
+            self.assertEqual(dork.takeover_scan("example.com")["errors"], 3)                      # one broken check does not stop the rest
+
+    def test_favicon_lookup(self):
+        site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SiteHandler); site.mode = "vuln"
+        import threading
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{site.server_address[1]}"
+            r = dork.favicon_lookup(base + "/", allow_private=True)
+            icon = b"\x00\x00\x01\x00\x01\x00\x10\x10" + bytes(range(64))
+            self.assertEqual((r["mmh3"], r["size"], r["url"]), (dork.favicon_hash(icon)["mmh3"], 72, base + "/favicon.ico"))
+            self.assertIn("shodan.io", r["links"][0][1])
+            self.assertIn("error", dork.favicon_lookup(base + "/", allow_private=False))           # SSRF guard
+            self.assertIn("error", dork.favicon_lookup("javascript:alert(1)"))
+        finally:
+            site.shutdown(); site.server_close()
+
+    def test_dns_fallback_sends_json_accept(self):
+        seen = []
+        def fake(url, **k):
+            seen.append((url, k.get("headers")))
+            if "dns.google" in url: return None, "HTTP 503"
+            return json.dumps({"Status": 0, "AD": True, "Answer": [{"type": 1, "data": "1.2.3.4"}]}).encode(), None
+        with mock.patch.object(dork, "_http_get", fake):
+            self.assertEqual(dork.dns_query("example.com", "A"), {"answers": ["1.2.3.4"], "ad": True, "nx": False})
+        self.assertIn("cloudflare-dns.com", seen[1][0])
+        self.assertEqual(seen[1][1], {"Accept": "application/dns-json"})       # Cloudflare answers 400 without it
+
+    def test_doctor(self):
+        r = dork.system_health(network=False)
+        self.assertTrue(r["ok"]); self.assertEqual(len(r["selftests"]), 8)
+        self.assertTrue(all(t["ok"] for t in r["selftests"]))
+        calls = []
+        def fake(url, **k):
+            calls.append(url)
+            return (b"{}", None) if "dns.google" not in url else (None, "HTTP 503")
+        with mock.patch.object(dork, "_http_get", fake):
+            r = dork.system_health(network=True, fix=True)
+        self.assertEqual(len(calls), 8)
+        self.assertEqual([s["ok"] for s in r["sources"]].count(False), 1)
+        self.assertTrue(r["fixed"]); self.assertTrue(r["ok"])
+        self.assertTrue(any("tartalék" in a for a in r["advice"]))
+        with mock.patch.object(dork, "_http_get", lambda url, **k: (None, "offline")):
+            r = dork.system_health(network=True)
+        self.assertFalse(r["ok"]); self.assertIn("internet", r["advice"][0])
+        with mock.patch.object(dork, "iban_check", lambda *a: 1 / 0):                            # a broken function shows up
+            self.assertFalse(dork.system_health(network=False)["ok"])
+        self.assertEqual(json.loads(dork.web_route("/api/health?net=0")[2])["ok"], True)
+
+    def test_cli_and_menu(self):
+        r = subprocess.run([sys.executable, SCRIPT, "--emailcheck", "rossz"], capture_output=True, text=True, encoding="utf-8", env=ENV, timeout=60, stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 1)
+        r = subprocess.run([sys.executable, SCRIPT, "--tls", "..."], capture_output=True, text=True, encoding="utf-8", env=ENV, timeout=60, stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 1)
+        keys = [m[0] for m in dork.MENU if m]
+        self.assertEqual(keys, [str(i) for i in range(1, len(keys) + 1)])
+        for k in ("64", "65", "66", "67", "68", "69", "70", "71", "72"): self.assertIn(k, keys)
+        page = dork.web_route("/")[2].decode()
+        for tab in ("emc", "tko", "tls", "fico", "pz", "rune", "pgp", "stg", "health"):
+            self.assertEqual(page.count(f'data-tab="{tab}"'), 1, tab)
+            self.assertEqual(page.count(f'id="tab-{tab}"'), 1, tab)
+        self.assertEqual(len(re.findall(r'id="(tab-[a-z]+)"', page)), len(set(re.findall(r'id="(tab-[a-z]+)"', page))))   # no duplicate tabs
+
+    def test_server_restarts_after_crash(self):
+        calls = {"n": 0}
+        class Boom:
+            def serve_forever(self):
+                calls["n"] += 1
+                if calls["n"] < 3: raise RuntimeError("boom")
+            def server_close(self): pass
+            server_address = ("127.0.0.1", 1)
+        with mock.patch.object(dork, "make_server", lambda *a, **k: Boom()), mock.patch("time.sleep"), redirect_stdout(io.StringIO()):
+            self.assertEqual(dork.serve("127.0.0.1", 0), 0)
+        self.assertEqual(calls["n"], 3)
+        calls["n"] = -100
+        with mock.patch.object(dork, "make_server", lambda *a, **k: Boom()), mock.patch("time.sleep"), redirect_stdout(io.StringIO()):
+            self.assertEqual(dork.serve("127.0.0.1", 0), 1)                                   # endless crashes: give up cleanly
+
+
+
+class TestMassFuzz(unittest.TestCase):
+    """A short run of tests/fuzz_all.py (CI runs 400 000 cases): random and hostile input never crashes anything."""
+
+    def test_short_mass_run(self):
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "tests", "fuzz_all.py"), "1500", "7"], capture_output=True,
+                           text=True, encoding="utf-8", env=ENV, timeout=300, stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-3000:])
+        self.assertIn("összeomlás 0, hibás tulajdonság 0", r.stdout)
+
+if __name__ == "__main__":
+    unittest.main()

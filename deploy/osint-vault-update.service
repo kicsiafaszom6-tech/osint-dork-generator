@@ -1,0 +1,8 @@
+[Unit]
+Description=OSINT Vault: newest tested version, with rollback
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/osint-vault/deploy/update.sh
