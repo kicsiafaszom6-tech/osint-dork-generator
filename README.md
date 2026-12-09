@@ -46,6 +46,8 @@ python3 dork.py --help   # az összes kapcsoló
 | `--lint <dork>` | 36 | lekérdezés ellenőrzése: páratlan idézőjel/zárójel, szóköz az operátor után, megszűnt (`cache:`, `related:`) és nem Google-operátorok (`filename:`, `hostname:`), kisbetűs `or`, 32 szavas korlát; a Builder is mutatja |
 | `--url <url>` | 37 | URL részekre bontása, paraméterek dekódolása, adathalászat-jelek (IP-cím hoszt, punycode/IDN, `@`, rövidítő, márkanév idegen domainen, átirányító paraméter …) és kockázati szint; a címet nem nyitja meg |
 | `--hash <fájl\|szöveg\|->` | 38 | MD5, SHA-1, SHA-256, SHA-512; a weben a fájl nem töltődik fel, a böngésző számolja |
+| `--typo <domain>` | 39 | elgépelt és megtévesztő domainváltozatok (kihagyott/dupla/felcserélt betű, szomszédos billentyű, hasonló karakter: `0/o`, `rn/m`, kötőjel, más TLD, `login-` előtag …) + márkavédelmi dorkok; semmit nem kérdez le |
+| `--phone <szám>` | 40 | telefonszám (+országkód vagy 06): ország, magyar számnál típus és eredeti szolgáltató, az összes szokásos írásmód, kereső dorkok, WhatsApp/Telegram link |
 
 Példák:
 
@@ -77,8 +79,8 @@ python3 dork.py --serve                 # http://localhost:8080 — csak erről 
 python3 dork.py --serve --port 9000
 ```
 
-Fülek: Dorkok (cél domain + szűrés), Builder (beépített ellenőrzővel), Kedvencek, Domain recon, Felhasználónév,
-E-mail, IP / CIDR, IOC-kinyerő, URL-elemző, Hash, Kódolás, Operátorok, Tudástár, Export. A **☆ Kedvenc** gombbal dorkokat menthetsz; ezek csak a böngésződben tárolódnak
+Fülek: Dorkok (cél domain + szűrés), Builder (beépített ellenőrzővel), Kedvencek, Domain recon, Typosquatting,
+Felhasználónév, E-mail, Telefonszám, IP / CIDR, IOC-kinyerő, URL-elemző, Hash, Kódolás, Operátorok, Tudástár, Export. A **☆ Kedvenc** gombbal dorkokat menthetsz; ezek csak a böngésződben tárolódnak
 (localStorage), és a Kedvencek fülön letölthetők.
 A **Tudástár** a terminálos menü összes referencia-anyagát tartalmazza (eszközök, MITRE, Threat Intelligence,
 tracking, forensics, jog, forráskönyv stb.), kereshetően.

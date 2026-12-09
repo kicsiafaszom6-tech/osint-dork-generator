@@ -337,7 +337,7 @@ class TestCLI(unittest.TestCase):
         for f in ("--category", "--build", "--search", "--copy", "--open", "--target",
                   "--recon", "--username", "--find", "--export", "--engine", "--serve",
                   "--emails", "--decode", "--encode", "--iocs", "--defang", "--refang", "--ip",
-                  "--lint", "--url", "--hash"):
+                  "--lint", "--url", "--hash", "--typo", "--phone"):
             self.assertIn(f, out)
 
     def test_category(self):
@@ -1198,6 +1198,87 @@ class TestLintUrlHash(unittest.TestCase):
         self.assertIn("5d41402abc4b2a76b9719d911017c592", out)
         out, _, _ = t.drive(dork.action_builder, ["", "", "", "", "", "", "", "cache:x", "n", ""])
         self.assertIn("megszüntette", out)
+
+
+class TestTypoAndPhone(unittest.TestCase):
+    def test_typo_domains(self):
+        rows = dork.typo_domains("paypal.com")
+        doms = [d for _, d in rows]
+        self.assertEqual(len(doms), len(set(doms)))
+        self.assertNotIn("paypal.com", doms)
+        for expect in ("paypl.com", "paypall.com", "papyal.com", "paypa1.com", "paypal.net", "wwwpaypal.com",
+                       "pay-pal.com", "login-paypal.com", "oaypal.com"):
+            self.assertIn(expect, doms)
+        for d in doms:
+            for label in d.split("."):
+                self.assertRegex(label, r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", d)
+        self.assertEqual({k for k, _ in rows}, {k for k, _ in dork.TYPO_KINDS})
+        self.assertLessEqual(len(dork.typo_domains("averyveryverylongdomainname.com", limit=50)), 50)
+        # public suffix and subdomain kept intact
+        self.assertTrue(all(d.endswith(".co.uk") for k, d in dork.typo_domains("bbc.co.uk") if k != "tld"))
+        self.assertIn("mail.gogle.com", [d for _, d in dork.typo_domains("https://mail.google.com/x")])
+        self.assertNotIn("www.paypl.com", [d for _, d in dork.typo_domains("www.paypal.com")])
+        self.assertIn("rnicrosoft.com", [d for _, d in dork.typo_domains("microsoft.com")])
+        self.assertIn("modern.hu", [d for _, d in dork.typo_domains("rnodern.hu")])
+        for bad in ("", "x", "not a domain", "a..b"):
+            self.assertEqual(dork.typo_domains(bad), [], bad)
+        for q, _ in dork.typo_dorks("bbc.co.uk"):
+            self.assertIn("-site:bbc.co.uk", q)
+            self.assertEqual(dork.lint_dork(q), [])
+
+    def test_phone(self):
+        p = dork.phone_info("+36 30 123 4567")
+        f = dict(p["facts"])
+        self.assertEqual((p["e164"], f["Típus"], f["Belföldi formátum"]), ("+36301234567", "mobil", "06 30 123 4567"))
+        self.assertIn("Telekom", f["Megjegyzés"])
+        for same in ("06301234567", "06-30-123-4567", "0036 30 123 4567", "+36 (30) 123-4567", "06/30/1234567"):
+            self.assertEqual(dork.phone_info(same)["e164"], "+36301234567", same)
+        self.assertEqual(dict(dork.phone_info("06 1 234 5678")["facts"])["Megjegyzés"], "Budapest")
+        self.assertEqual(dict(dork.phone_info("06 46 123 456")["facts"])["Típus"], "vezetékes")
+        self.assertEqual(dict(dork.phone_info("06 80 123 456")["facts"])["Típus"], "zöld szám")
+        us = dork.phone_info("+1 (415) 555-0123")
+        self.assertEqual((us["country"], dict(us["facts"])["Nemzetközi formátum"]), ("USA / Kanada", "+1 (415) 555-0123"))
+        self.assertIn("415-555-0123", us["variants"])
+        self.assertEqual(dork.phone_info("+421 905 123 456")["country"], "Szlovákia")   # 3-digit code wins
+        self.assertEqual(dork.phone_info("+44 20 7946 0958")["country"], "Egyesült Királyság")
+        for bad in ("", "abc", "123456789", "+999 123456", "06 30 123 456", "06 30 123 45678", "06 1 234 567",
+                    "+36 0301234567", "+1 2", "+36 30 123 4567; drop"):
+            self.assertIsNone(dork.phone_info(bad), bad)
+        for q, _ in p["dorks"] + us["dorks"]:
+            self.assertEqual(dork.lint_dork(q), [], q)
+        self.assertEqual(len(p["variants"]), len(set(p["variants"])))
+        self.assertIn(("WhatsApp", "https://wa.me/36301234567"), p["links"])
+
+    def test_web_and_cli(self):
+        get = lambda p, st=200: (lambda r: (self.assertEqual(r[0], st, r[2][:200]), json.loads(r[2]))[1])(dork.web_route(p))
+        t = get("/api/typo?domain=paypal.com&engine=bing")
+        self.assertEqual(t["total"], sum(len(k["domains"]) for k in t["kinds"]))
+        self.assertTrue(t["dorks"][0]["search_url"].startswith("https://www.bing.com/"))
+        get("/api/typo?domain=x", 400)
+        ph = get("/api/phone?q=" + urllib.parse.quote("+36 30 123 4567"))
+        self.assertEqual((ph["e164"], ph["country"]), ("+36301234567", "Magyarország"))
+        self.assertEqual(len(ph["dorks"]), 4)
+        get("/api/phone?q=abc", 400)
+        get("/api/phone", 400)
+        r = run(["--typo", "paypal.com"])
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("paypa1.com", r.stdout.decode())
+        r = run(["--phone", "06", "30", "123", "4567"])
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("+36301234567", r.stdout.decode())
+        self.assertEqual(run(["--phone", "123"]).returncode, 1)
+        self.assertEqual(run(["--typo", "x"]).returncode, 1)
+        for f in ("--typo", "--phone"):
+            self.assertEqual(run([f]).returncode, 1)
+
+    def test_menus(self):
+        t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
+        out, _, _ = t.drive(dork.action_typo, ["x", "paypal.com", ""])
+        self.assertIn("Érvénytelen domain", out)
+        self.assertIn("paypa1.com", out)
+        out, _, _ = t.drive(dork.action_phone, ["123", "06301234567", "0"])
+        self.assertIn("Érvénytelen szám", out)
+        self.assertIn("Telekom", out)
 
 
 if __name__ == "__main__":

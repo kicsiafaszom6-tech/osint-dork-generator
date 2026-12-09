@@ -758,6 +758,8 @@ def action_help():
         ("--lint <dork>", "lekérdezés ellenőrzése (szintaxis, megszűnt operátorok)"),
         ("--url <url>", "URL részekre bontása + adathalászat-jelek"),
         ("--hash <fájl|szöveg|->", "MD5 / SHA-1 / SHA-256 / SHA-512"),
+        ("--typo <domain>", "elgépelt / megtévesztő domainváltozatok (typosquatting)"),
+        ("--phone <szám>", "telefonszám: formátumok, ország, dorkok"),
         ("--serve", "webes felület (--host, --port; jelszó: OSINT_VAULT_PASSWORD)"),
         ("--version", "verzió"),
         ("-h, --help", "ez a súgó"),
@@ -1952,6 +1954,215 @@ def action_hash(target: Optional[str] = None):
 
 
 # ══════════════════════════════════════════════════════
+# EXTENSIONS — typosquatting domains, phone numbers
+# ══════════════════════════════════════════════════════
+_QWERTY = ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]
+_HOMOGLYPHS = {"o": ["0"], "0": ["o"], "l": ["1", "i"], "i": ["1", "l"], "1": ["l", "i"], "e": ["3"],
+               "a": ["4"], "s": ["5"], "b": ["6"], "g": ["q", "9"], "q": ["g"], "m": ["rn", "nn"],
+               "w": ["vv"], "d": ["cl"], "u": ["v"], "v": ["u"], "n": ["m"], "c": ["e"]}
+_ALT_TLDS = ("com", "net", "org", "hu", "eu", "io", "co", "info", "biz", "online", "xyz", "top", "app")
+TYPO_KINDS = [("omission", "Kihagyott betű"), ("repetition", "Dupla betű"), ("transposition", "Felcserélt betűk"),
+              ("replacement", "Szomszédos billentyű"), ("insertion", "Beszúrt szomszéd billentyű"),
+              ("homoglyph", "Hasonló karakter"), ("hyphen", "Kötőjel"), ("subdomain", "Hiányzó pont"),
+              ("tld", "Más TLD"), ("prefix", "Megtévesztő előtag/utótag")]
+
+
+def _neighbours(ch: str) -> str:
+    for r, row in enumerate(_QWERTY):
+        c = row.find(ch)
+        if c < 0: continue
+        out = ""
+        for dr in (-1, 0, 1):
+            rr = r + dr
+            if 0 <= rr < len(_QWERTY):
+                for dc in (-1, 0, 1):
+                    cc = c + dc
+                    if (dr or dc) and 0 <= cc < len(_QWERTY[rr]): out += _QWERTY[rr][cc]
+        return out
+    return ""
+
+
+def _valid_label(s: str) -> bool:
+    return bool(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", s)) and "--" not in s[2:4]
+
+
+def _split_domain(d: str) -> Tuple[str, str, str]:
+    """'mail.google.co.uk' -> ('mail.', 'google', 'co.uk') — public-suffix guess without a list."""
+    labels = d.split(".")
+    if len(labels) >= 3 and labels[-2] in ("co", "com", "org", "net", "gov", "ac", "edu") and len(labels[-1]) == 2:
+        name, suffix = ".".join(labels[:-2]), ".".join(labels[-2:])
+    else:
+        name, suffix = ".".join(labels[:-1]), labels[-1]
+    pre, _, base = name.rpartition(".")
+    return (pre + "." if pre else ""), base, suffix
+
+
+def typo_domains(domain: str, limit: int = 400) -> List[Tuple[str, str]]:
+    """Lookalike (typosquatting) variants of a domain: [(kind, domain)], deduplicated, original excluded."""
+    d = normalize_domain(domain)
+    if not d or "." not in d: return []
+    pre, base, suffix = _split_domain(d)
+    seen = {d}
+    out: List[Tuple[str, str]] = []
+
+    def add(kind, label, sfx=suffix):
+        if not _valid_label(label) or len(out) >= limit: return
+        cand = f"{pre}{label}.{sfx}"
+        if cand not in seen:
+            seen.add(cand); out.append((kind, cand))
+
+    n = len(base)
+    for i in range(n):
+        if n > 1: add("omission", base[:i] + base[i + 1:])
+    for i in range(n):
+        add("repetition", base[:i + 1] + base[i] + base[i + 1:])
+    for i in range(n - 1):
+        if base[i] != base[i + 1]: add("transposition", base[:i] + base[i + 1] + base[i] + base[i + 2:])
+    for i, ch in enumerate(base):
+        for k in _neighbours(ch): add("replacement", base[:i] + k + base[i + 1:])
+    for i, ch in enumerate(base):
+        for k in _neighbours(ch):
+            add("insertion", base[:i] + k + base[i:]); add("insertion", base[:i + 1] + k + base[i + 1:])
+    for i, ch in enumerate(base):
+        for g in _HOMOGLYPHS.get(ch, []): add("homoglyph", base[:i] + g + base[i + 1:])
+    if "rn" in base: add("homoglyph", base.replace("rn", "m", 1))
+    if "vv" in base: add("homoglyph", base.replace("vv", "w", 1))
+    for i in range(1, n):
+        add("hyphen", base[:i] + "-" + base[i:])
+    if "-" in base: add("hyphen", base.replace("-", ""))
+    if not pre: add("subdomain", "www" + base)
+    for t in _ALT_TLDS:
+        if t != suffix: add("tld", base, t)
+    for w in ("login", "secure", "my", "account", "support"):
+        add("prefix", f"{w}-{base}")
+    for w in ("login", "online", "support", "secure", "app"):
+        add("prefix", f"{base}-{w}")
+    return out
+
+
+def typo_dorks(domain: str) -> List[Tuple[str, str]]:
+    d = normalize_domain(domain)
+    if not d: return []
+    if "." not in d: return []
+    _, base, suffix = _split_domain(d)
+    reg = f"{base}.{suffix}"
+    return [(f'"{base}" -site:{reg}', "Ki említi a nevet a hivatalos oldalon kívül"),
+            (f'intitle:"{base}" inurl:login -site:{reg}', "Bejelentkezőoldalak a márkanévvel, idegen domainen"),
+            (f'inurl:{base} -site:{reg}', "A név más domainek URL-jében")]
+
+
+PHONE_CC = {"1": "USA / Kanada", "7": "Oroszország / Kazahsztán", "20": "Egyiptom", "27": "Dél-Afrika",
+            "30": "Görögország", "31": "Hollandia", "32": "Belgium", "33": "Franciaország", "34": "Spanyolország",
+            "36": "Magyarország", "39": "Olaszország", "40": "Románia", "41": "Svájc", "43": "Ausztria",
+            "44": "Egyesült Királyság", "45": "Dánia", "46": "Svédország", "47": "Norvégia", "48": "Lengyelország",
+            "49": "Németország", "52": "Mexikó", "55": "Brazília", "61": "Ausztrália", "62": "Indonézia",
+            "63": "Fülöp-szigetek", "65": "Szingapúr", "66": "Thaiföld", "81": "Japán", "82": "Dél-Korea",
+            "84": "Vietnám", "86": "Kína", "90": "Törökország", "91": "India", "92": "Pakisztán",
+            "351": "Portugália", "353": "Írország", "358": "Finnország", "370": "Litvánia", "371": "Lettország",
+            "372": "Észtország", "380": "Ukrajna", "381": "Szerbia", "385": "Horvátország", "386": "Szlovénia",
+            "420": "Csehország", "421": "Szlovákia", "971": "Egyesült Arab Emírségek", "972": "Izrael"}
+HU_MOBILE = {"20": "Yettel", "30": "Telekom", "31": "One (MVNO)", "50": "One / Digi", "70": "One"}
+
+
+def phone_info(raw: str) -> Optional[dict]:
+    """Parse a phone number (E.164 or Hungarian 06 format) into formats, carrier hint and search dorks."""
+    s = (raw or "").strip()
+    if not s or len(s) > 40 or not re.fullmatch(r"[+()\d\s./-]+", s): return None
+    digits = re.sub(r"\D", "", s)
+    if s.startswith("+"): intl = digits
+    elif digits.startswith("00"): intl = digits[2:]
+    elif digits.startswith("06"): intl = "36" + digits[2:]
+    else: return None
+    cc = next((intl[:k] for k in (3, 2, 1) if intl[:k] in PHONE_CC), None)
+    if not cc: return None
+    nat = intl[len(cc):]
+    if not 6 <= len(nat) <= 12 or nat.startswith("0"): return None
+    facts = [("Ország", f"{PHONE_CC[cc]} (+{cc})"), ("E.164", "+" + intl)]
+    variants = ["+" + intl, intl, "00" + intl]
+    pretty = f"+{cc} {nat}"
+    if cc == "36":
+        area = nat[:2] if nat[:1] != "1" else "1"
+        rest = nat[len(area):]
+        if len(nat) != (9 if area in HU_MOBILE else 8):
+            return None
+        if area in HU_MOBILE:
+            kind, extra = "mobil", HU_MOBILE[area] + " (eredeti hálózat; a szám hordozható)"
+        elif area == "1":
+            kind, extra = "vezetékes", "Budapest"
+        elif area == "80":
+            kind, extra = "zöld szám", "ingyenesen hívható"
+        elif area in ("90", "91"):
+            kind, extra = "emelt díjas", "emelt díjas szolgáltatás"
+        else:
+            kind, extra = "vezetékes", f"körzetszám: {area}"
+        grp = f"{rest[:3]} {rest[3:]}"
+        pretty = f"+36 {area} {grp}"
+        variants += [f"06{nat}", f"+36 {area} {grp}", f"06 {area} {grp}", f"06-{area}-{rest[:3]}-{rest[3:]}",
+                     f"06/{area}/{rest}", f"({area}) {grp}", f"{area}/{rest[:3]}-{rest[3:]}"]
+        facts += [("Típus", kind), ("Megjegyzés", extra), ("Belföldi formátum", f"06 {area} {grp}")]
+    elif cc == "1" and len(nat) == 10:
+        pretty = f"+1 ({nat[:3]}) {nat[3:6]}-{nat[6:]}"
+        variants += [f"({nat[:3]}) {nat[3:6]}-{nat[6:]}", f"{nat[:3]}-{nat[3:6]}-{nat[6:]}", f"{nat[:3]}.{nat[3:6]}.{nat[6:]}"]
+    facts.insert(2, ("Nemzetközi formátum", pretty))
+    variants = list(dict.fromkeys(variants))
+    quoted = [f'"{v}"' for v in variants[:8]]
+    dorks = [(" OR ".join(quoted), "A szám többféle írásmódban"),
+             (f'({" OR ".join(quoted[:4])}) (site:facebook.com OR site:linkedin.com OR site:instagram.com)',
+              "Közösségi profilok, ahol a szám szerepel"),
+             (f'({" OR ".join(quoted[:4])}) (filetype:pdf OR filetype:xlsx OR filetype:docx)', "Dokumentumokban")]
+    if cc == "36":
+        dorks.append((f'("06{nat}" OR "+36{nat}") (site:jofogas.hu OR site:hasznaltauto.hu OR site:ingatlan.com)',
+                      "Magyar hirdetési oldalakon"))
+    links = [("WhatsApp", f"https://wa.me/{intl}"), ("Telegram", f"https://t.me/+{intl}")]
+    return {"input": s, "e164": "+" + intl, "country": PHONE_CC[cc], "facts": facts, "variants": variants,
+            "dorks": dorks, "links": links}
+
+
+def action_typo(domain: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  TYPOSQUATTING{C.RESET} {C.GRAY}— a domain megtévesztő, elgépelt változatai (nem kérdez le semmit){C.RESET}\n")
+    while domain is None:
+        v = prompt("Domain (pl. example.com, 0 = vissza):")
+        if v in ("0", ""): return
+        if typo_domains(v): domain = v
+        else: warn("Érvénytelen domain.")
+    rows = typo_domains(domain)
+    labels = dict(TYPO_KINDS)
+    for kind, _ in TYPO_KINDS:
+        items = [c for k, c in rows if k == kind]
+        if not items: continue
+        print(f"  {C.BOLD}{labels[kind]}{C.RESET} {C.GRAY}({len(items)}){C.RESET}")
+        print("    " + f"{C.CYAN}, {C.RESET}".join(f"{C.CYAN}{c}" for c in items) + C.RESET)
+    print(f"\n  {C.GRAY}Összesen {len(rows)} változat. Regisztrációt a whois / DNS ellenőrzi, ez az eszköz nem.{C.RESET}\n")
+    for q, desc in typo_dorks(domain):
+        print(f"  {C.CYAN}{q}{C.RESET}\n    {C.GRAY}{desc}{C.RESET}")
+    print()
+    pause()
+
+
+def action_phone(raw: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  TELEFONSZÁM{C.RESET} {C.GRAY}— formátumok, ország, szolgáltató-tipp, kereső dorkok{C.RESET}\n")
+    while raw is None:
+        v = prompt("Telefonszám (+36 30 123 4567 vagy 06301234567, 0 = vissza):")
+        if v in ("0", ""): return
+        if phone_info(v): raw = v
+        else: warn("Érvénytelen szám (nemzetközi + előhívóval vagy 06-tal add meg).")
+    p = phone_info(raw)
+    for k, v in p["facts"]:
+        print(f"  {C.GRAY}{k + ':':<22}{C.RESET} {C.BOLD}{v}{C.RESET}")
+    print(f"\n  {C.BOLD}Írásmódok:{C.RESET} " + ", ".join(p["variants"]))
+    print(f"\n  {C.BOLD}Dorkok:{C.RESET}")
+    for q, desc in p["dorks"]:
+        print(f"  {C.CYAN}{q}{C.RESET}\n    {C.GRAY}{desc}{C.RESET}")
+    print()
+    links = [(f"Keresés: {d}", search_url(q)) for q, d in p["dorks"]] + p["links"]
+    print_links(links)
+    print()
+    if not CLI_MODE: pick_links(links)
+
+
+# ══════════════════════════════════════════════════════
 # WEB — built-in web interface (python dork.py --serve)
 # ══════════════════════════════════════════════════════
 WEB_PAGE = r"""<!DOCTYPE html>
@@ -2142,6 +2353,8 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/></symbol>
   <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
   <symbol id="i-hash" viewBox="0 0 24 24"><path d="M5 9h14M5 15h14M10 4 8 20M16 4l-2 16"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></symbol>
+  <symbol id="i-typo" viewBox="0 0 24 24"><path d="M4 18 9 5l5 13M6 13h6"/><path d="M15 15c1.5-2 3-2 4.5 0s3 2 4.5 0" transform="translate(-3 2)"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
 </svg>
 
@@ -2161,8 +2374,10 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <button data-tab="fav"><svg class="i"><use href="#i-star"/></svg>Kedvencek</button>
   <div class="nav-group">Felderítés</div>
   <button data-tab="recon"><svg class="i"><use href="#i-globe"/></svg>Domain recon</button>
+  <button data-tab="typo"><svg class="i"><use href="#i-typo"/></svg>Typosquatting</button>
   <button data-tab="user"><svg class="i"><use href="#i-user"/></svg>Felhasználónév</button>
   <button data-tab="email"><svg class="i"><use href="#i-mail"/></svg>E-mail</button>
+  <button data-tab="phone"><svg class="i"><use href="#i-phone"/></svg>Telefonszám</button>
   <button data-tab="ip"><svg class="i"><use href="#i-net"/></svg>IP / CIDR</button>
   <div class="nav-group">Eszközök</div>
   <button data-tab="ioc"><svg class="i"><use href="#i-shield"/></svg>IOC-kinyerő</button>
@@ -2236,6 +2451,23 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   </div>
   <p class="msg" id="em-msg"></p>
   <div id="em-out"></div>
+</section>
+
+<section id="tab-typo" hidden>
+  <div class="sec-head"><h2>Typosquatting</h2>
+    <p>Egy domain elgépelt és megtévesztő változatai (kihagyott vagy felcserélt betű, hasonló karakter, más TLD …) adathalász-oldalak felderítéséhez. Nem kérdez le semmit: a regisztrációt whois / DNS ellenőrzi.</p></div>
+  <div class="panel"><label for="typo-domain">Domain</label><input id="typo-domain" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url"></div>
+  <p class="msg" id="typo-msg"></p>
+  <div class="acts" id="typo-acts"></div>
+  <div id="typo-out"></div>
+</section>
+
+<section id="tab-phone" hidden>
+  <div class="sec-head"><h2>Telefonszám</h2>
+    <p>Ország, típus és szolgáltató-tipp (magyar számoknál), az összes szokásos írásmód és kereső dorkok. Nemzetközi (+36…) vagy 06-os formátum.</p></div>
+  <div class="panel"><label for="phone-q">Telefonszám</label><input id="phone-q" placeholder="+36 30 123 4567 · 06-1-234-5678" autocomplete="off" spellcheck="false" inputmode="tel"></div>
+  <p class="msg" id="phone-msg"></p>
+  <div id="phone-out"></div>
 </section>
 
 <section id="tab-ip" hidden>
@@ -2526,6 +2758,48 @@ async function loadCodec() {
     }
   } catch (e) { if (!stale("codec", t)) msg.textContent = e.message; }
 }
+async function loadTypo() {
+  const dom = $("typo-domain").value.trim(), out = $("typo-out"), msg = $("typo-msg"), acts = $("typo-acts"), t = ticket("typo");
+  out.replaceChildren(); acts.replaceChildren(); msg.textContent = "";
+  if (!dom) return;
+  try {
+    const d = await api(`/api/typo?domain=${enc(dom)}&engine=${enc(engine())}`);
+    if (stale("typo", t)) return;
+    out.replaceChildren(); acts.replaceChildren();
+    msg.className = "msg okmsg"; msg.textContent = `${d.total} változat: ${d.domain}`;
+    const all = d.kinds.flatMap((k) => k.domains);
+    const cpAll = copyBtn(all.join("\n")); cpAll.textContent = "Összes másolása"; acts.appendChild(cpAll);
+    for (const k of d.kinds) {
+      const c = el("div", "card");
+      c.append(el("div", "", `${k.label} (${k.domains.length})`), el("pre", "", k.domains.join("\n")));
+      const a = el("div", "acts"); a.appendChild(copyBtn(k.domains.join("\n"))); c.appendChild(a);
+      out.appendChild(c);
+    }
+    out.appendChild(el("div", "cat", "Márkavédelmi dorkok"));
+    d.dorks.forEach((x) => out.appendChild(dorkCard(x)));
+  } catch (e) { if (!stale("typo", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+}
+async function loadPhone() {
+  const q = $("phone-q").value.trim(), out = $("phone-out"), msg = $("phone-msg"), t = ticket("phone");
+  out.replaceChildren(); msg.textContent = "";
+  if (!q) return;
+  try {
+    const d = await api(`/api/phone?q=${enc(q)}&engine=${enc(engine())}`);
+    if (stale("phone", t)) return;
+    out.replaceChildren();
+    const card = el("div", "card kv");
+    for (const f of d.facts) card.append(el("div", "k", f.name), el("div", "v", f.value));
+    out.appendChild(card);
+    const v = el("div", "card");
+    v.append(el("div", "desc", "Írásmódok"), el("pre", "", d.variants.join("\n")));
+    const a = el("div", "acts"); a.appendChild(copyBtn(d.variants.join("\n"))); v.appendChild(a);
+    out.appendChild(v);
+    out.appendChild(el("div", "cat", "Kereső dorkok"));
+    d.dorks.forEach((x) => out.appendChild(dorkCard(x)));
+    out.appendChild(el("div", "cat", "Üzenetküldők"));
+    d.links.forEach((l) => out.appendChild(linkCard(l)));
+  } catch (e) { if (!stale("phone", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+}
 async function loadIp() {
   const q = $("ip-q").value.trim(), msg = $("ip-msg"), facts = $("ip-facts"), links = $("ip-links"), t = ticket("ip");
   facts.replaceChildren(); links.replaceChildren(); msg.textContent = "";
@@ -2715,13 +2989,15 @@ async function init() {
   $("em-domain").addEventListener("input", () => debounce("email", loadEmails));
   $("cd-text").addEventListener("input", () => debounce("codec", loadCodec));
   $("ip-q").addEventListener("input", () => debounce("ip", loadIp));
+  $("typo-domain").addEventListener("input", () => debounce("typo", loadTypo));
+  $("phone-q").addEventListener("input", () => debounce("phone", loadPhone));
   $("lint-q").addEventListener("input", () => debounce("lint", loadLint));
   $("url-q").addEventListener("input", () => debounce("url", loadUrl));
   $("hash-text").addEventListener("input", () => { $("hash-file").value = ""; debounce("hash", loadHashText); });
   $("hash-file").addEventListener("change", () => { $("hash-text").value = ""; hashFile(); });
   $("ioc-text").addEventListener("input", () => debounce("ioc", loadIocs));
   document.querySelectorAll("input[name=cd-mode]").forEach((r) => r.addEventListener("change", loadCodec));
-  $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
+  $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); loadTypo(); loadPhone(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
   loadDorks();
 }
 init().catch((e) => { $("dorks-msg").textContent = "Hiba: " + e.message; });
@@ -2935,6 +3211,23 @@ def web_route(path: str):
         text = (qs.get("text", [""])[0] or "")[:15000]
         return js({"bytes": len(text.encode("utf-8")),
                    "hashes": [{"algo": a, "value": h} for a, h in hash_bytes(text.encode("utf-8"))]})
+    if route == "/api/typo":
+        domain = normalize_domain(arg("domain"))
+        rows = typo_domains(domain) if domain else []
+        if not rows: return bad(f"Érvénytelen domain: {short(arg('domain'))}")
+        return js({"domain": domain, "total": len(rows),
+                   "kinds": [{"key": k, "label": l, "domains": [c for kk, c in rows if kk == k]}
+                             for k, l in TYPO_KINDS if any(kk == k for kk, _ in rows)],
+                   "dorks": [{"category": "Márkavédelem", "dork": q, "description": x, "search_url": search_url(q, eng)}
+                             for q, x in typo_dorks(domain)]})
+    if route == "/api/phone":
+        p = phone_info(arg("q"))
+        if not p: return bad("Érvénytelen telefonszám (+országkóddal vagy 06-tal add meg).")
+        return js({"e164": p["e164"], "country": p["country"], "variants": p["variants"],
+                   "facts": [{"name": k, "value": v} for k, v in p["facts"]],
+                   "links": [{"name": n, "url": u} for n, u in p["links"]],
+                   "dorks": [{"category": "Telefon", "dork": q, "description": x, "search_url": search_url(q, eng)}
+                             for q, x in p["dorks"]]})
     if route == "/api/ip":
         info = ip_info(arg("q"))
         if not info: return bad(f"Érvénytelen IP-cím vagy hálózat: {short(arg('q'))}")
@@ -3229,6 +3522,15 @@ def cli_main():
             for name, h in hash_bytes(data): print(f"{name:<8} {h}")
             return 0
         action_hash(val); return 0
+    if cmd in ("--typo", "--phone"):
+        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
+        val = " ".join(args[1:])
+        if cmd == "--typo":
+            if not typo_domains(val): err(f"Érvénytelen domain: {val}"); return 1
+            action_typo(val); return 0
+        if not phone_info(val):
+            err(f"Érvénytelen telefonszám: {val} (+országkóddal vagy 06-tal add meg)"); return 1
+        action_phone(val); return 0
     if cmd == "--ip":
         if len(args) < 2: err("A(z) --ip kapcsolóhoz cím vagy hálózat kell."); return 1
         if not ip_info(args[1]): err(f"Érvénytelen IP-cím vagy hálózat: {args[1]}"); return 1
@@ -3332,6 +3634,8 @@ MENU = [
     ("36", C.BLUE, "Dork-ellenőrző (linter)", action_lint),
     ("37", C.BLUE, "URL-elemző (adathalászat)", action_url),
     ("38", C.BLUE, "Hash-számító", action_hash),
+    ("39", C.BLUE, "Typosquatting domainek", action_typo),
+    ("40", C.BLUE, "Telefonszám-elemző", action_phone),
 ]
 
 
