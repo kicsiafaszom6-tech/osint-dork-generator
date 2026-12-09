@@ -40,6 +40,9 @@ python3 dork.py --help   # az összes kapcsoló
 | `--emails "<Keresztnév Vezetéknév>" <domain>` | 32 | 15 lehetséges céges e-mail-formátum (ékezetmentesítve) + kereső dorkok |
 | `--decode <szöveg>` | 33 | Base64, Base64url, URL, hex, bináris, HTML-entitás, JWT, ROT13 felismerése és visszafejtése; hash-típus azonosítása (MD5, SHA-1/256/512, bcrypt, Argon2, shadow …) |
 | `--encode <szöveg>` | 33 | kódolás az összes fenti formátumba |
+| `--iocs <szöveg>` / `--iocs -` | 34 | IOC-k kinyerése szövegből vagy a standard bemenetről: URL, domain, IPv4/IPv6, e-mail, MD5/SHA-1/SHA-256/SHA-512, CVE; a defangolt bemenetet is felismeri |
+| `--defang <szöveg>` / `--refang <szöveg>` | 34 | indikátorok hatástalanítása (`hxxps://evil[.]com`) és visszaállítása |
+| `--ip <cím\|CIDR>` | 35 | cím típusa (publikus, privát, loopback …), hálózat-számítás (broadcast, maszk, hosztok száma), 8 recon-link publikus címhez |
 
 Példák:
 
@@ -51,6 +54,9 @@ python3 dork.py --username john_doe
 python3 dork.py --find password
 python3 dork.py --emails "Péter Kovács" example.com
 python3 dork.py --decode aGVsbG8gdmlsw6Fn
+python3 dork.py --decode 1700000000          # Unix-időbélyeg -> dátum
+cat riport.txt | python3 dork.py --iocs -
+python3 dork.py --ip 192.168.0.0/22
 ```
 
 A hash-azonosítás a formátum és a hossz alapján tippel (pl. a 32 hexa karakter lehet MD5 vagy NTLM is);
@@ -68,8 +74,8 @@ python3 dork.py --serve                 # http://localhost:8080 — csak erről 
 python3 dork.py --serve --port 9000
 ```
 
-Fülek: Dorkok (cél domain + szűrés), Builder, Domain recon, Felhasználónév, Operátorok, E-mail, Kódolás,
-Kedvencek, Tudástár, Export. A **☆ Kedvenc** gombbal dorkokat menthetsz; ezek csak a böngésződben tárolódnak
+Fülek: Dorkok (cél domain + szűrés), Builder, Kedvencek, Domain recon, Felhasználónév, E-mail, IP / CIDR,
+IOC-kinyerő, Kódolás, Operátorok, Tudástár, Export. A **☆ Kedvenc** gombbal dorkokat menthetsz; ezek csak a böngésződben tárolódnak
 (localStorage), és a Kedvencek fülön letölthetők.
 A **Tudástár** a terminálos menü összes referencia-anyagát tartalmazza (eszközök, MITRE, Threat Intelligence,
 tracking, forensics, jog, forráskönyv stb.), kereshetően.

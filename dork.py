@@ -749,6 +749,9 @@ def action_help():
         ("--emails <név> <domain>", "lehetséges e-mail-címek + kereső dorkok"),
         ("--decode <szöveg>", "Base64/URL/hex/bináris/HTML/JWT/ROT13 + hash-típus"),
         ("--encode <szöveg>", "kódolás az összes formátumba"),
+        ("--iocs <szöveg|->", "IOC-k kinyerése (IP, domain, URL, e-mail, hash, CVE)"),
+        ("--defang / --refang", "indikátorok hatástalanítása / visszaállítása"),
+        ("--ip <cím|CIDR>", "IP típusa, hálózat-számítás, recon-linkek"),
         ("--serve", "webes felület (--host, --port; jelszó: OSINT_VAULT_PASSWORD)"),
         ("--version", "verzió"),
         ("-h, --help", "ez a súgó"),
@@ -1369,6 +1372,22 @@ def _jwt(text: str) -> Optional[str]:
     return "\n".join(out) + "\n(az aláírást nem ellenőrzi)"
 
 
+def unix_time(text: str) -> Optional[str]:
+    """'1700000000' / '1700000000123' (ms) / '1700000000.5' -> UTC date, if between 1990 and 2100."""
+    import datetime
+    t = (text or "").strip()
+    m = re.fullmatch(r"(\d{9,16})(?:\.(\d{1,9}))?", t)
+    if not m: return None
+    whole = int(m.group(1))
+    for div, unit in ((1, "s"), (1000, "ms"), (1000000, "µs")):
+        sec = whole / div
+        if 631152000 <= sec <= 4102444800:          # 1990-01-01 .. 2100-01-01
+            if m.group(2) and div == 1: sec += float("0." + m.group(2))
+            d = datetime.datetime.fromtimestamp(sec, tz=datetime.timezone.utc)
+            return d.strftime("%Y-%m-%d %H:%M:%S UTC") + f" ({unit})"
+    return None
+
+
 def decode_all(text: str) -> List[Tuple[str, str]]:
     """Try every supported decoding; return [(method, result)] for the readable ones."""
     import codecs, html
@@ -1396,6 +1415,8 @@ def decode_all(text: str) -> List[Tuple[str, str]]:
     if len(bits) >= 8 and len(bits) % 8 == 0 and re.fullmatch(r"[01]+", bits):
         d = _readable(int(bits, 2).to_bytes(len(bits) // 8, "big"))
         if d is not None: res.append(("Bináris", d))
+    ts = unix_time(t)
+    if ts: res.append(("Unix-időbélyeg", ts))
     # ROT13 always "succeeds", so it is offered only when nothing else matched
     if not res and not identify_hash(t) and re.search(r"[A-Za-z]", t):
         res.append(("ROT13", codecs.encode(t, "rot_13")))
@@ -1494,6 +1515,204 @@ def action_codec(mode: Optional[str] = None, text: Optional[str] = None):
     else:
         print_codec(encode_all(text), "Üres szöveg.")
     pause()
+
+
+# ══════════════════════════════════════════════════════
+# EXTENSIONS — IOC extraction, defang / refang, IP & CIDR
+# ══════════════════════════════════════════════════════
+# File extensions that look like TLDs in running text ("report.pdf", "dork.py").
+_NOT_TLD = {"txt", "py", "exe", "dll", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv",
+            "json", "xml", "yml", "yaml", "js", "ts", "css", "png", "jpg", "jpeg", "gif", "svg",
+            "log", "bat", "ps1", "sh", "bin", "dat", "tmp", "ini", "cfg", "conf", "md", "html",
+            "htm", "php", "asp", "aspx", "jsp", "rar", "gz", "tar", "7z", "msi", "iso", "img",
+            "lnk", "vbs", "hta", "sys", "db", "sql", "bak", "old", "eml", "msg"}
+
+_RE_URL = re.compile(r"\b(?:https?|ftp)://[^\s\"'<>`]+", re.I)
+_RE_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,63}\b")
+_RE_IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.]*\d)")
+_RE_IPV6 = re.compile(r"(?<![0-9A-Za-z:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z:])")
+_RE_DOMAIN = re.compile(r"(?<![\w@.-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}(?![\w-])")
+_RE_CVE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.I)
+_RE_HASH = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{128}|[0-9A-Fa-f]{64}|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{32})(?![0-9A-Fa-f])")
+
+IOC_TYPES = [("url", "URL-ek"), ("domain", "Domainek"), ("ipv4", "IPv4-címek"), ("ipv6", "IPv6-címek"),
+             ("email", "E-mail-címek"), ("md5", "MD5"), ("sha1", "SHA-1"), ("sha256", "SHA-256"),
+             ("sha512", "SHA-512"), ("cve", "CVE-k")]
+
+
+def refang(text: str) -> str:
+    """'hxxps://evil[.]com' -> 'https://evil.com' (undo common defanging)."""
+    t = text or ""
+    t = re.sub(r"\bh(?:xx|\*\*|XX)p(s?)\b", r"http\1", t)
+    t = re.sub(r"\bfxp\b", "ftp", t, flags=re.I)
+    t = re.sub(r"\[(?:\.|dot)\]|\((?:\.|dot)\)|\{(?:\.|dot)\}", ".", t, flags=re.I)
+    t = re.sub(r"\[(?::)\]", ":", t)
+    t = re.sub(r"\[(?:@|at)\]|\((?:@|at)\)", "@", t, flags=re.I)
+    t = t.replace("[://]", "://").replace("[/]", "/")
+    return t
+
+
+def defang(text: str) -> str:
+    """Make indicators non-clickable: http -> hxxp, '.' -> '[.]' in hosts, '@' -> '[@]'."""
+    t = refang(text)
+    t = re.sub(r"\bhttp(s?)://", r"hxxp\1://", t, flags=re.I)
+    t = re.sub(r"\bftp://", "fxp://", t, flags=re.I)
+    t = _RE_EMAIL.sub(lambda m: m.group(0).replace("@", "[@]").replace(".", "[.]"), t)
+
+    def host(m):
+        return m.group(0).replace(".", "[.]")
+    t = _RE_IPV4.sub(host, t)
+    t = re.sub(r"(?<![\w@.\[-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}(?![\w-])",
+               lambda m: m.group(0) if m.group(0).rsplit(".", 1)[1].lower() in _NOT_TLD else host(m), t)
+    return t
+
+
+def extract_iocs(text: str) -> dict:
+    """Indicators of compromise in free text (defanged input is refanged first).
+    Returns {type: [values]} in IOC_TYPES order, duplicates removed, order kept."""
+    import ipaddress
+    t = refang(text or "")
+    out = {k: [] for k, _ in IOC_TYPES}
+
+    def add(kind, value):
+        if value not in out[kind]: out[kind].append(value)
+
+    hosts_from_urls = []
+    for m in _RE_URL.finditer(t):
+        u = m.group(0).rstrip(".,;:!?)]}'\"")
+        add("url", u)
+        h = urllib.parse.urlsplit(u).hostname
+        if h: hosts_from_urls.append(h)
+    for m in _RE_EMAIL.finditer(t):
+        add("email", m.group(0))
+    for m in _RE_IPV4.finditer(t):
+        try:
+            add("ipv4", str(ipaddress.IPv4Address(m.group(0))))
+        except ValueError:
+            pass
+    for m in _RE_IPV6.finditer(t):
+        v = m.group(0)
+        if v.count(":") < 2 or len(v) < 3: continue
+        try:
+            add("ipv6", str(ipaddress.IPv6Address(v)))
+        except ValueError:
+            pass
+    for h in hosts_from_urls:
+        try:
+            ipaddress.ip_address(h)
+        except ValueError:
+            add("domain", h.lower())
+    for m in _RE_DOMAIN.finditer(t):
+        d = m.group(0).lower()
+        if d.rsplit(".", 1)[1] in _NOT_TLD: continue
+        add("domain", d)
+    for m in _RE_HASH.finditer(t):
+        v = m.group(0).lower()
+        add({32: "md5", 40: "sha1", 64: "sha256", 128: "sha512"}[len(v)], v)
+    for m in _RE_CVE.finditer(t):
+        add("cve", m.group(0).upper())
+    return out
+
+
+def ip_info(text: str) -> Optional[dict]:
+    """Facts about an IP address or a CIDR network; None if not parseable."""
+    import ipaddress
+    t = (text or "").strip()
+    try:
+        if "/" in t:
+            net = ipaddress.ip_network(t, strict=False)
+            if net.num_addresses == 1:
+                t = str(net.network_address)
+            else:
+                v4 = net.version == 4
+                hosts = net.num_addresses - (2 if v4 and net.prefixlen < 31 else 0)
+                first = net.network_address + (1 if v4 and net.prefixlen < 31 else 0)
+                last = net.broadcast_address - (1 if v4 and net.prefixlen < 31 else 0)
+                facts = [("Hálózat", str(net)), ("Verzió", f"IPv{net.version}"),
+                         ("Hálózati cím", str(net.network_address))]
+                if v4:
+                    facts += [("Broadcast", str(net.broadcast_address)), ("Netmaszk", str(net.netmask)),
+                              ("Wildcard", str(net.hostmask))]
+                facts += [("Címek száma", f"{net.num_addresses:,}".replace(",", " ")),
+                          ("Kiosztható hosztok", f"{hosts:,}".replace(",", " ")),
+                          ("Tartomány", f"{first} – {last}"),
+                          ("Típus", _ip_kind(net.network_address))]
+                links = [("Shodan: net", "https://www.shodan.io/search?query=" + urllib.parse.quote(f"net:{net}")),
+                         ("Censys", "https://search.censys.io/search?resource=hosts&q=" + urllib.parse.quote(f"ip:{net}"))]
+                return {"input": text.strip(), "kind": "network", "facts": facts,
+                        "links": links if net.is_global else []}
+        ip = ipaddress.ip_address(t)
+    except ValueError:
+        return None
+    facts = [("Cím", str(ip)), ("Verzió", f"IPv{ip.version}"), ("Típus", _ip_kind(ip)),
+             ("Reverse DNS név", ip.reverse_pointer)]
+    if ip.version == 6 and ip.ipv4_mapped:
+        facts.append(("IPv4-leképezés", str(ip.ipv4_mapped)))
+    q = urllib.parse.quote(str(ip))
+    links = [("Shodan", f"https://www.shodan.io/host/{q}"),
+             ("Censys", f"https://search.censys.io/hosts/{q}"),
+             ("AbuseIPDB", f"https://www.abuseipdb.com/check/{q}"),
+             ("VirusTotal", f"https://www.virustotal.com/gui/ip-address/{q}"),
+             ("GreyNoise", f"https://viz.greynoise.io/ip/{q}"),
+             ("AlienVault OTX", f"https://otx.alienvault.com/indicator/ip/{q}"),
+             ("ipinfo.io", f"https://ipinfo.io/{q}"),
+             ("Cisco Talos", f"https://talosintelligence.com/reputation_center/lookup?search={q}")]
+    return {"input": text.strip(), "kind": "address", "facts": facts,
+            "links": links if ip.is_global else []}
+
+
+def _ip_kind(ip) -> str:
+    for attr, name in (("is_loopback", "loopback"), ("is_link_local", "link-local"),
+                       ("is_multicast", "multicast"), ("is_unspecified", "meghatározatlan"),
+                       ("is_reserved", "fenntartott"), ("is_private", "privát (nem publikus)")):
+        if getattr(ip, attr): return name
+    return "publikus" if ip.is_global else "speciális célú"
+
+
+def action_iocs(text: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  IOC-KINYERŐ{C.RESET} {C.GRAY}— IP, domain, URL, e-mail, hash, CVE (defangolt bemenet is){C.RESET}\n")
+    if text is None:
+        print(f"  {C.GRAY}Illeszd be a szöveget; üres sor = vége.{C.RESET}")
+        lines = []
+        while True:
+            line = prompt("")
+            if line in ("", "0") or _INPUT_CLOSED: break
+            lines.append(line)
+        text = "\n".join(lines)
+        if not text: return
+    found = extract_iocs(text)
+    total = sum(len(v) for v in found.values())
+    if not total:
+        warn("Nem találtam indikátort."); pause(); return
+    for key, label in IOC_TYPES:
+        if found[key]:
+            print(f"\n  {C.BOLD}{label}{C.RESET} {C.GRAY}({len(found[key])}){C.RESET}")
+            for v in found[key]:
+                print(f"    {C.CYAN}{defang(v) if key in ('url', 'domain', 'ipv4', 'email') else v}{C.RESET}")
+    print(f"\n  {C.GRAY}{total} indikátor · a hálózati IOC-k defangolva jelennek meg.{C.RESET}")
+    pause()
+
+
+def action_ip(text: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  IP / CIDR{C.RESET} {C.GRAY}— cím típusa, hálózat-számítás, recon-linkek{C.RESET}\n")
+    while text is None:
+        v = prompt("IP-cím vagy hálózat (pl. 8.8.8.8, 10.0.0.0/24, 0 = vissza):")
+        if v in ("0", ""): return
+        if ip_info(v): text = v
+        else: warn("Érvénytelen IP-cím vagy hálózat.")
+    info = ip_info(text)
+    for k, v in info["facts"]:
+        print(f"  {C.GRAY}{k + ':':<20}{C.RESET} {C.BOLD}{v}{C.RESET}")
+    print()
+    if info["links"]:
+        print_links(info["links"])
+        print()
+        if not CLI_MODE: pick_links(info["links"])
+    else:
+        print(f"  {C.GRAY}Nem publikus cím: külső recon-linkek nem relevánsak.{C.RESET}\n")
+        pause()
 
 
 # ══════════════════════════════════════════════════════
@@ -1612,6 +1831,9 @@ code{display:block;font:13.5px/1.5 var(--mono);color:var(--accent);background:va
 pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font:13px/1.55 var(--mono);color:var(--accent);
   background:var(--code-bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
 .desc{color:var(--mute);font-size:13.5px;margin-top:4px}
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;align-items:baseline}
+.kv .k{color:var(--mute);font-size:13px;font-weight:400}
+.kv .v{font:13.5px/1.5 var(--mono);overflow-wrap:anywhere}
 .cat{display:flex;align-items:center;gap:8px;color:var(--text);font-weight:600;font-size:13px;letter-spacing:.04em;
   text-transform:uppercase;margin:22px 0 10px}
 .cat::after{content:"";flex:1;height:1px;background:var(--line)}
@@ -1672,6 +1894,8 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <symbol id="i-ops" viewBox="0 0 24 24"><path d="M5 4h4M7 4v16M5 20h4M14 8h6M14 12h6M14 16h4"/></symbol>
   <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5M9 7h6"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-net" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-2h12v2"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
 </svg>
 
@@ -1693,7 +1917,9 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <button data-tab="recon"><svg class="i"><use href="#i-globe"/></svg>Domain recon</button>
   <button data-tab="user"><svg class="i"><use href="#i-user"/></svg>Felhasználónév</button>
   <button data-tab="email"><svg class="i"><use href="#i-mail"/></svg>E-mail</button>
+  <button data-tab="ip"><svg class="i"><use href="#i-net"/></svg>IP / CIDR</button>
   <div class="nav-group">Eszközök</div>
+  <button data-tab="ioc"><svg class="i"><use href="#i-shield"/></svg>IOC-kinyerő</button>
   <button data-tab="codec"><svg class="i"><use href="#i-code"/></svg>Kódolás</button>
   <button data-tab="ops"><svg class="i"><use href="#i-ops"/></svg>Operátorok</button>
   <div class="nav-group">Tudás</div>
@@ -1758,6 +1984,27 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   </div>
   <p class="msg" id="em-msg"></p>
   <div id="em-out"></div>
+</section>
+
+<section id="tab-ip" hidden>
+  <div class="sec-head"><h2>IP / CIDR</h2>
+    <p>Cím típusa (publikus, privát, loopback…), hálózat-számítás és recon-linkek publikus címekhez.</p></div>
+  <div class="panel"><label for="ip-q">IP-cím vagy hálózat</label><input id="ip-q" placeholder="8.8.8.8 · 10.0.0.0/24 · 2001:db8::/48" autocomplete="off" spellcheck="false"></div>
+  <p class="msg" id="ip-msg"></p>
+  <div id="ip-facts"></div>
+  <div class="list" id="ip-links"></div>
+</section>
+
+<section id="tab-ioc" hidden>
+  <div class="sec-head"><h2>IOC-kinyerő</h2>
+    <p>Illessz be egy riportot, e-mailt vagy logot: kigyűjti az IP-címeket, domaineket, URL-eket, e-mail-címeket, hash-eket és CVE-ket. A defangolt bemenetet (hxxp, [.]) is felismeri.</p></div>
+  <div class="panel">
+    <label for="ioc-text">Szöveg</label>
+    <textarea id="ioc-text" rows="6" placeholder="C2: hxxps://evil[.]com, 185.220.101.4, CVE-2023-4863 …" spellcheck="false"></textarea>
+  </div>
+  <p class="msg" id="ioc-msg"></p>
+  <div class="acts" id="ioc-acts"></div>
+  <div id="ioc-out"></div>
 </section>
 
 <section id="tab-codec" hidden>
@@ -1825,7 +2072,8 @@ function copyBtn(text) {
   b.addEventListener("click", async () => {
     try { await navigator.clipboard.writeText(text); }
     catch (_) { const t = el("textarea"); t.value = text; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); }
-    b.textContent = "Másolva ✓"; setTimeout(() => (b.textContent = "Másolás"), 1500);
+    const label = b.textContent;
+    b.textContent = "Másolva ✓"; setTimeout(() => (b.textContent = label), 1500);
   });
   return b;
 }
@@ -2006,6 +2254,52 @@ async function loadCodec() {
     }
   } catch (e) { if (!stale("codec", t)) msg.textContent = e.message; }
 }
+async function loadIp() {
+  const q = $("ip-q").value.trim(), msg = $("ip-msg"), facts = $("ip-facts"), links = $("ip-links"), t = ticket("ip");
+  facts.replaceChildren(); links.replaceChildren(); msg.textContent = "";
+  if (!q) return;
+  try {
+    const d = await api(`/api/ip?q=${enc(q)}`);
+    if (stale("ip", t)) return;
+    facts.replaceChildren(); links.replaceChildren();
+    const card = el("div", "card kv");
+    for (const f of d.facts) { card.append(el("div", "k", f.name), el("div", "v", f.value)); }
+    facts.appendChild(card);
+    if (d.links.length) d.links.forEach((l) => links.appendChild(linkCard(l)));
+    else { msg.className = "msg okmsg"; msg.textContent = "Nem publikus cím: külső recon-linkek nem relevánsak."; }
+  } catch (e) { if (!stale("ip", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+}
+async function loadIocs() {
+  const text = $("ioc-text").value, out = $("ioc-out"), msg = $("ioc-msg"), acts = $("ioc-acts"), t = ticket("ioc");
+  if (!text.trim()) { out.replaceChildren(); acts.replaceChildren(); msg.textContent = ""; return; }
+  if (text.length > 15000) { msg.className = "msg"; msg.textContent = "Csak az első 15 000 karaktert dolgozom fel."; }
+  try {
+    const d = await api(`/api/iocs?text=${enc(text.slice(0, 15000))}`);
+    if (stale("ioc", t)) return;
+    out.replaceChildren(); acts.replaceChildren();
+    if (text.length <= 15000) { msg.className = d.total ? "msg okmsg" : "msg"; msg.textContent = d.total ? `${d.total} indikátor` : "Nem találtam indikátort."; }
+    if (!d.total) return;
+    const all = [];
+    for (const ty of d.types) {
+      const vals = d.iocs[ty.key];
+      if (!vals.length) continue;
+      all.push(`# ${ty.label}`, ...vals, "");
+      const c = el("div", "card");
+      c.appendChild(el("div", "", `${ty.label} · ${vals.length}`));
+      c.appendChild(el("pre", "", vals.join("\n")));
+      const a = el("div", "acts"); a.appendChild(copyBtn(vals.join("\n"))); c.appendChild(a);
+      out.appendChild(c);
+    }
+    acts.append(copyBtn(all.join("\n")));
+    acts.lastChild.textContent = "Összes másolása";
+    const df = el("button", "btn small", "Defangolt szöveg másolása"); df.type = "button";
+    df.addEventListener("click", () => navigator.clipboard.writeText(d.defanged).then(() => { df.textContent = "Másolva ✓"; setTimeout(() => (df.textContent = "Defangolt szöveg másolása"), 1500); }));
+    const dl = el("a", "btn small", "Letöltés (.txt)");
+    dl.href = "data:text/plain;charset=utf-8," + enc(all.join("\n"));
+    dl.setAttribute("download", "iocs.txt");
+    acts.append(df, dl);
+  } catch (e) { if (!stale("ioc", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+}
 function renderExport() {
   const box = $("export-acts"); box.replaceChildren();
   for (const ext of ["txt", "md", "csv", "json"]) {
@@ -2047,6 +2341,8 @@ async function init() {
   $("em-name").addEventListener("input", () => debounce("email", loadEmails));
   $("em-domain").addEventListener("input", () => debounce("email", loadEmails));
   $("cd-text").addEventListener("input", () => debounce("codec", loadCodec));
+  $("ip-q").addEventListener("input", () => debounce("ip", loadIp));
+  $("ioc-text").addEventListener("input", () => debounce("ioc", loadIocs));
   document.querySelectorAll("input[name=cd-mode]").forEach((r) => r.addEventListener("change", loadCodec));
   $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
   loadDorks();
@@ -2242,6 +2538,18 @@ def web_route(path: str):
         return js({"name": name, "domain": domain, "emails": email_candidates(name, domain),
                    "dorks": [{"category": "E-mail", "dork": d, "description": x, "search_url": search_url(d, eng)}
                              for d, x in email_dorks(name, domain)]})
+    if route == "/api/iocs":
+        text = (qs.get("text", [""])[0] or "")[:15000]
+        found = extract_iocs(text)
+        return js({"types": [{"key": k, "label": l} for k, l in IOC_TYPES], "iocs": found,
+                   "defanged": defang(text), "refanged": refang(text),
+                   "total": sum(len(v) for v in found.values())})
+    if route == "/api/ip":
+        info = ip_info(arg("q"))
+        if not info: return bad(f"Érvénytelen IP-cím vagy hálózat: {short(arg('q'))}")
+        return js({"input": info["input"], "kind": info["kind"],
+                   "facts": [{"name": k, "value": v} for k, v in info["facts"]],
+                   "links": [{"name": n, "url": u} for n, u in info["links"]]})
     if route in ("/api/decode", "/api/encode"):
         text = (qs.get("text", [""])[0] or "")[:4000]
         if route == "/api/encode":
@@ -2507,6 +2815,18 @@ def cli_main():
         name = " ".join(args[1:-1])
         if not ascii_slug(name): err(f"Érvénytelen név: {name}"); return 1
         action_emails(name, d); return 0
+    if cmd in ("--iocs", "--defang", "--refang"):
+        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz szöveg kell (vagy - a standard bemenethez)."); return 1
+        text = sys.stdin.read() if args[1:] == ["-"] else " ".join(args[1:])
+        if cmd == "--defang": print(defang(text)); return 0
+        if cmd == "--refang": print(refang(text)); return 0
+        if not any(extract_iocs(text).values()):
+            warn("Nem találtam indikátort."); return 1
+        action_iocs(text); return 0
+    if cmd == "--ip":
+        if len(args) < 2: err("A(z) --ip kapcsolóhoz cím vagy hálózat kell."); return 1
+        if not ip_info(args[1]): err(f"Érvénytelen IP-cím vagy hálózat: {args[1]}"); return 1
+        action_ip(args[1]); return 0
     if cmd in ("--decode", "--encode"):
         if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz szöveg kell."); return 1
         text = " ".join(args[1:])
@@ -2601,6 +2921,8 @@ MENU = [
     ("31", C.BLUE, "Webes felület indítása", action_serve),
     ("32", C.BLUE, "E-mail formátumok", action_emails),
     ("33", C.BLUE, "Dekódoló / kódoló / hash", action_codec),
+    ("34", C.BLUE, "IOC-kinyerő (defang)", action_iocs),
+    ("35", C.BLUE, "IP / CIDR", action_ip),
 ]
 
 

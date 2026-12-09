@@ -335,7 +335,8 @@ class TestCLI(unittest.TestCase):
             if f not in ("-h", "--tor"):
                 self.assertIn(f, out)
         for f in ("--category", "--build", "--search", "--copy", "--open", "--target",
-                  "--recon", "--username", "--find", "--export", "--engine", "--serve"):
+                  "--recon", "--username", "--find", "--export", "--engine", "--serve",
+                  "--emails", "--decode", "--encode", "--iocs", "--defang", "--refang", "--ip"):
             self.assertIn(f, out)
 
     def test_category(self):
@@ -984,6 +985,108 @@ class TestEmailsAndCodec(unittest.TestCase):
         self.assertIn("eA==", out)
         out, _, _ = t.drive(dork.action_codec, ["9", ""])
         self.assertIn("Érvénytelen", out)
+
+
+class TestIocAndIp(unittest.TestCase):
+    REPORT = ("C2 at hxxps://evil-cdn[.]com/payload.exe and 185.220.101[.]4, backup 2001:db8::1.\n"
+              "Phish from attacker[@]mail-bad.ru, see http://192.168.1.10:8080/admin. Files dork.py, report.pdf.\n"
+              "MD5 5d41402abc4b2a76b9719d911017c592 sha1 aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d\n"
+              "sha256 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824. cve-2023-4863.\n"
+              "Noise: time 12:30, version 1.2.3.4.5, mac 00:1a:2b:3c:4d:5e, ip 999.1.1.1, sub.example.co.uk.")
+
+    def test_extract(self):
+        r = dork.extract_iocs(self.REPORT)
+        self.assertEqual(r["url"], ["https://evil-cdn.com/payload.exe", "http://192.168.1.10:8080/admin"])
+        self.assertEqual(r["domain"], ["evil-cdn.com", "sub.example.co.uk"])
+        self.assertEqual(r["ipv4"], ["185.220.101.4", "192.168.1.10"])
+        self.assertEqual(r["ipv6"], ["2001:db8::1"])
+        self.assertEqual(r["email"], ["attacker@mail-bad.ru"])
+        self.assertEqual(r["md5"], ["5d41402abc4b2a76b9719d911017c592"])
+        self.assertEqual(r["sha1"], ["aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"])
+        self.assertEqual(len(r["sha256"]), 1)
+        self.assertEqual(r["cve"], ["CVE-2023-4863"])
+        self.assertEqual(list(r), [k for k, _ in dork.IOC_TYPES])
+
+    def test_extract_empty_and_dedup(self):
+        self.assertFalse(any(dork.extract_iocs("").values()))
+        self.assertFalse(any(dork.extract_iocs("semmi érdekes itt, dork.py és report.pdf").values()))
+        r = dork.extract_iocs("8.8.8.8 8.8.8.8 8[.]8[.]8[.]8")
+        self.assertEqual(r["ipv4"], ["8.8.8.8"])
+
+    def test_defang_refang(self):
+        src = "https://evil.com/x?a=1 mail a@b.co 8.8.8.8 report.pdf"
+        d = dork.defang(src)
+        self.assertEqual(d, "hxxps://evil[.]com/x?a=1 mail a[@]b[.]co 8[.]8[.]8[.]8 report.pdf")
+        self.assertEqual(dork.refang(d), src)
+        self.assertEqual(dork.defang(d), d)                     # idempotent
+        self.assertEqual(dork.refang("hxxp://a(.)b[dot]c[:]80"), "http://a.b.c:80")
+        self.assertEqual(dork.refang("x(at)y[.]z"), "x@y.z")
+
+    def test_ip_info(self):
+        f = lambda x: dict(dork.ip_info(x)["facts"])
+        self.assertEqual(f("8.8.8.8")["Típus"], "publikus")
+        self.assertEqual(len(dork.ip_info("8.8.8.8")["links"]), 8)
+        self.assertEqual(f("10.1.2.3")["Típus"], "privát (nem publikus)")
+        self.assertEqual(dork.ip_info("10.1.2.3")["links"], [])
+        self.assertEqual(f("127.0.0.1")["Típus"], "loopback")
+        self.assertEqual(f("fe80::1")["Típus"], "link-local")
+        self.assertEqual(f("224.0.0.1")["Típus"], "multicast")
+        n = f("192.168.0.0/22")
+        self.assertEqual((n["Kiosztható hosztok"], n["Broadcast"], n["Netmaszk"]), ("1 022", "192.168.3.255", "255.255.252.0"))
+        self.assertEqual(n["Tartomány"], "192.168.0.1 – 192.168.3.254")
+        self.assertEqual(f("10.0.0.0/31")["Kiosztható hosztok"], "2")
+        self.assertEqual(f("192.168.1.77/24")["Hálózat"], "192.168.1.0/24")   # host bits allowed
+        self.assertEqual(dork.ip_info("1.2.3.4/32")["kind"], "address")
+        self.assertEqual(dork.ip_info("8.8.8.0/24")["links"][0][0], "Shodan: net")
+        self.assertIn("Címek száma", f("2001:db8::/48"))
+        for bad in ("", "x", "300.1.1.1", "1.2.3", "10.0.0.0/33"):
+            self.assertIsNone(dork.ip_info(bad), bad)
+
+    def test_unix_time(self):
+        self.assertEqual(dork.unix_time("1700000000"), "2023-11-14 22:13:20 UTC (s)")
+        self.assertEqual(dork.unix_time("1700000000123"), "2023-11-14 22:13:20 UTC (ms)")
+        self.assertEqual(dork.unix_time("1700000000123456"), "2023-11-14 22:13:20 UTC (µs)")
+        for bad in ("123", "99999999999999999", "abc", "", "1700000000x"):
+            self.assertIsNone(dork.unix_time(bad), bad)
+        self.assertIn(("Unix-időbélyeg", "2023-11-14 22:13:20 UTC (s)"), dork.decode_all("1700000000"))
+
+    def test_web(self):
+        get = lambda p, st=200: (lambda r: (self.assertEqual(r[0], st, r[2][:200]), json.loads(r[2]))[1])(dork.web_route(p))
+        d = get("/api/iocs?text=" + urllib.parse.quote(self.REPORT))
+        self.assertEqual(d["total"], 12)   # 2 url + 2 domain + 2 ipv4 + 1 ipv6 + 1 email + 3 hash + 1 cve
+        self.assertIn("hxxps://evil-cdn[.]com", d["defanged"])
+        self.assertEqual(get("/api/iocs?text=")["total"], 0)
+        d = get("/api/ip?q=8.8.8.8")
+        self.assertEqual((d["kind"], len(d["links"])), ("address", 8))
+        self.assertEqual(get("/api/ip?q=10.0.0.0%2F8")["kind"], "network")
+        get("/api/ip?q=nope", 400)
+
+    def test_cli(self):
+        r = run(["--iocs", "-"], "hxxps://evil[.]com 1.2.3.4 CVE-2021-44228")
+        self.assertEqual(r.returncode, 0)
+        out = r.stdout.decode("utf-8")
+        self.assertIn("evil[.]com", out)
+        self.assertIn("CVE-2021-44228", out)
+        self.assertEqual(run(["--iocs", "semmi"]).returncode, 1)
+        self.assertEqual(run(["--iocs"]).returncode, 1)
+        self.assertEqual(run(["--defang", "https://a.com"]).stdout.decode().strip(), "hxxps://a[.]com")
+        self.assertEqual(run(["--refang", "hxxps://a[.]com"]).stdout.decode().strip(), "https://a.com")
+        r = run(["--ip", "192.168.0.0/22"])
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("1 022", r.stdout.decode("utf-8"))
+        self.assertEqual(run(["--ip", "300.1.1.1"]).returncode, 1)
+        self.assertEqual(run(["--ip"]).returncode, 1)
+
+    def test_menus(self):
+        t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
+        out, _, _ = t.drive(dork.action_iocs, ["see 1.2.3.4 and evil.com", "", ""])
+        self.assertIn("1[.]2[.]3[.]4", out)
+        out, cp, og = t.drive(dork.action_ip, ["rossz", "8.8.8.8", "1", "0"])
+        self.assertIn("Érvénytelen", out)
+        og.assert_called_once_with("https://www.shodan.io/host/8.8.8.8")
+        out, _, og = t.drive(dork.action_ip, ["10.0.0.1", ""])
+        self.assertIn("Nem publikus", out)
+        og.assert_not_called()
 
 
 if __name__ == "__main__":
