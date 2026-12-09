@@ -13,7 +13,7 @@ Sources:
     River Publishers.
   • OSINT Vault (Nicole Hurey) — dork methodology.
 """
-import sys, os, io, re, csv, json, platform, shutil, subprocess, webbrowser, urllib.parse
+import sys, os, io, re, csv, json, platform, shutil, subprocess, webbrowser, urllib.parse, urllib.request, urllib.error
 from typing import List, Optional, Tuple
 
 try:
@@ -763,6 +763,7 @@ def action_help():
         ("--exif <kép>", "EXIF: kamera, dátum, GPS + térképlinkek"),
         ("--time <érték>", "időbélyeg: Unix, FILETIME, WebKit, ISO, e-mail dátum, most"),
         ("--note <szöveg>", "bejegyzés a nyomozási naplóba (--notes: kiírja)"),
+        ("--webcheck <url>", "weboldal biztonsági ellenőrzése: csak ellenőrzött hibák, bizonyítékkal"),
         ("--serve", "webes felület (--host, --port; jelszó: OSINT_VAULT_PASSWORD)"),
         ("--version", "verzió"),
         ("-h, --help", "ez a súgó"),
@@ -2494,6 +2495,338 @@ def action_notes(text: Optional[str] = None):
 
 
 # ══════════════════════════════════════════════════════
+# EXTENSIONS — website security check (verified findings only)
+# ══════════════════════════════════════════════════════
+_NOT_HTML = lambda b: not re.match(rb"\s*(<!doctype|<html|<head|<body|<meta|<title|<div|<p\b)", b[:200], re.I)
+_SQL_DUMP = lambda b, c: _NOT_HTML(b) and bool(
+    re.search(rb"(-- MySQL dump|-- PostgreSQL database dump|CREATE TABLE|INSERT INTO)", b[:20000]))
+# (path, level, title, verifier(body, content_type) -> bool, fix). A finding needs HTTP 200, content matching the
+# file's own format, AND a control request (the same name under a random folder) that does NOT match — so
+# catch-all pages, "soft 404" responses and pages that echo the path never count.
+WEBCHECK_PROBES = [
+    ("/.git/HEAD", "magas", "A .git mappa nyilvános: a teljes forráskód letölthető",
+     lambda b, c: re.fullmatch(rb"(ref: refs/[\w./-]+|[0-9a-f]{40})\s*", b[:200]) is not None,
+     "Tiltsd le a rejtett mappák (/.git) elérését a webszerveren, vagy ne telepíts .git mappát."),
+    ("/.env", "magas", "A .env fájl nyilvános (jelszavak, API-kulcsok)",
+     lambda b, c: b"<" not in b[:2000] and len(re.findall(rb"(?m)^[A-Z][A-Z0-9_]{1,60}=", b[:20000])) >= 2,
+     "Vedd ki a webgyökérből, és cseréld le az összes benne lévő titkot."),
+    ("/.htpasswd", "magas", "A .htpasswd nyilvános (jelszó-hash-ek)",
+     lambda b, c: re.match(rb"[^:\s<]{1,64}:(\$apr1\$|\$2[aby]\$|\{SHA\}|\$[56]\$)", b[:300]) is not None,
+     "Tiltsd le a .ht* fájlok kiszolgálását."),
+    ("/backup.sql", "magas", "Adatbázis-mentés nyilvános (backup.sql)", _SQL_DUMP, "Töröld a webgyökérből."),
+    ("/dump.sql", "magas", "Adatbázis-mentés nyilvános (dump.sql)", _SQL_DUMP, "Töröld a webgyökérből."),
+    ("/db.sql", "magas", "Adatbázis-mentés nyilvános (db.sql)", _SQL_DUMP, "Töröld a webgyökérből."),
+    ("/wp-config.php.bak", "magas", "WordPress-konfiguráció mentése nyilvános (adatbázis-jelszó)",
+     lambda b, c: b[:100].lstrip().startswith(b"<?php") and b"define(" in b and b"DB_PASSWORD" in b[:20000], "Töröld a .bak fájlt, és cseréld le az adatbázis-jelszót."),
+    ("/phpinfo.php", "közepes", "phpinfo() oldal nyilvános (teljes szerverkonfiguráció)",
+     lambda b, c: b"<title>phpinfo()</title>" in b[:5000] and b"PHP Version" in b, "Töröld a fájlt."),
+    ("/server-status", "közepes", "Az Apache server-status oldal nyilvános (látogatók IP-címei, kérések)",
+     lambda b, c: b"<title>Apache Status</title>" in b[:2000] and b"Apache Server Status for" in b, "Korlátozd helyi elérésre (Require local)."),
+    ("/.DS_Store", "alacsony", "A .DS_Store fájl nyilvános (a mappa fájlneveit elárulja)",
+     lambda b, c: b[:8] == b"\x00\x00\x00\x01Bud1", "Töröld, és tiltsd le a rejtett fájlok kiszolgálását."),
+]
+_WC_ORIGIN = "https://osint-vault-check.invalid"
+_WC_LEVELS = {"magas": 30, "közepes": 12, "alacsony": 4}
+
+
+def _wc_public_ip(host: str, allow_private: bool) -> Optional[str]:
+    """None if the host may be contacted, else the reason. Every resolved address must be public."""
+    import ipaddress
+    import socket
+    if allow_private: return None
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (socket.gaierror, UnicodeError, OSError):
+        return f"A domain nem oldható fel: {host}"
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if not ip.is_global or ip.is_multicast:
+            return f"Nem publikus cím ({ip}): biztonsági okból ezt nem ellenőrzöm."
+    return None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def _wc_fetch(url: str, allow_private: bool, timeout: float, verify: bool = True, origin: bool = False,
+              limit: int = 200000):
+    """One GET without following redirects -> (status, headers, body, error). Never raises."""
+    import ssl
+    host = urllib.parse.urlsplit(url).hostname or ""
+    why = _wc_public_ip(host, allow_private)
+    if why: return None, None, b"", why
+    ctx = ssl.create_default_context() if verify else ssl._create_unverified_context()
+    local = host in ("localhost",) or re.fullmatch(r"127\.\d+\.\d+\.\d+|::1", host)
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=ctx),
+                                         urllib.request.ProxyHandler({} if local else None))
+    hdrs = {"User-Agent": f"OSINT-Vault-webcheck/{VERSION}", "Accept": "text/html,*/*;q=0.8"}
+    if origin: hdrs["Origin"] = _WC_ORIGIN
+    try:
+        r = opener.open(urllib.request.Request(url, headers=hdrs), timeout=timeout)
+        return r.status, r.headers, r.read(limit), None
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read(limit)
+        except Exception:
+            body = b""
+        return e.code, e.headers, body, None
+    except urllib.error.URLError as e:
+        return None, None, b"", str(e.reason)
+    except Exception as e:   # timeouts, resets, bad status lines …
+        return None, None, b"", f"{type(e).__name__}: {e}"
+
+
+def _wc_follow(url: str, allow_private: bool, timeout: float, verify: bool = True):
+    """Follow up to 6 redirects, checking every hop -> (chain, (status, headers, body), final_url, error)."""
+    chain = []
+    for _ in range(7):
+        st, h, body, e = _wc_fetch(url, allow_private, timeout, verify, origin=True)
+        if e: return chain, None, url, e
+        chain.append((st, url))
+        loc = h.get("Location") if st in (301, 302, 303, 307, 308) else None
+        if not loc: return chain, (st, h, body), url, None
+        nxt = urllib.parse.urljoin(url, loc)
+        if urllib.parse.urlsplit(nxt).scheme not in ("http", "https"):
+            return chain, (st, h, body), url, None
+        url = nxt
+    return chain, None, url, "Túl sok átirányítás."
+
+
+def _wc_cert(host: str, port: int, timeout: float):
+    """Direct TLS handshake -> ('ok', days_left, not_after, version) | ('invalid', message) | ('unknown', why)."""
+    import socket
+    import ssl
+    import datetime
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            with ssl.create_default_context().wrap_socket(sock, server_hostname=host) as s:
+                cert, ver = s.getpeercert(), s.version()
+    except ssl.SSLCertVerificationError as e:
+        return ("invalid", e.verify_message or str(e))
+    except (OSError, ssl.SSLError) as e:
+        return ("unknown", str(e) or type(e).__name__)
+    end = datetime.datetime.fromtimestamp(ssl.cert_time_to_seconds(cert["notAfter"]), datetime.timezone.utc)
+    days = (end - datetime.datetime.now(datetime.timezone.utc)).days
+    return ("ok", days, end.strftime("%Y-%m-%d"), ver)
+
+
+def web_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> dict:
+    """Check a website with a few ordinary GET requests. Every finding carries the server's own answer as
+    evidence; what could not be checked is listed separately instead of being guessed."""
+    import concurrent.futures
+    u = refang((raw or "").strip())
+    if not u or re.search(r"\s", u) or len(u) > 2000: return {"error": "Érvénytelen cím."}
+    explicit = re.match(r"(?i)https?://", u) is not None
+    if not explicit: u = "https://" + u
+    p = urllib.parse.urlsplit(u)
+    try:
+        port = p.port
+    except ValueError:
+        return {"error": "Érvénytelen port."}
+    host = (p.hostname or "").rstrip(".")
+    if not host or ("." not in host and host != "localhost" and ":" not in host):
+        return {"error": "Érvénytelen cím."}
+    findings, passed, unknown = [], [], []
+    add = lambda level, title, evidence, fix, url: findings.append(
+        {"level": level, "title": title, "evidence": evidence, "fix": fix, "url": url})
+
+    chain, resp, final, e = _wc_follow(u, allow_private, timeout)
+    cert_bad = None
+    if e and u.startswith("https://") and re.search(r"CERTIFICATE_VERIFY_FAILED|certificate verify failed", e):
+        cert_bad = e
+        chain, resp, final, e = _wc_follow(u, allow_private, timeout, verify=False)
+    if e and not explicit:
+        plain = "http://" + u[len("https://"):]
+        chain2, resp2, final2, e2 = _wc_follow(plain, allow_private, timeout)
+        if not e2:
+            add("magas", "Nincs működő HTTPS", f"GET {u} → {e}", "Telepíts érvényes tanúsítványt "
+                "(pl. ingyenes Let's Encrypt), és irányítsd át a HTTP-t HTTPS-re.", plain)
+            chain, resp, final, e = chain2, resp2, final2, None
+    if e or resp is None:
+        return {"error": f"Nem érhető el: {e}"}
+    status, headers, body = resp
+    fp = urllib.parse.urlsplit(final)
+    origin = f"{fp.scheme}://{fp.netloc}"
+    is_https = fp.scheme == "https"
+    ctype = (headers.get("Content-Type") or "").lower()
+    html = "html" in ctype or body[:400].lstrip().lower().startswith((b"<!doctype html", b"<html"))
+    hv = lambda name: headers.get(name)
+
+    # ── transport ──
+    if cert_bad:
+        add("magas", "Érvénytelen TLS-tanúsítvány", cert_bad, "Cserélj érvényes, a domainre kiállított tanúsítványra.", u)
+    if is_https and not cert_bad:
+        c = _wc_cert(fp.hostname, fp.port or 443, timeout)
+        if c[0] == "invalid":
+            add("magas", "Érvénytelen TLS-tanúsítvány", c[1], "Cserélj érvényes, a domainre kiállított tanúsítványra.", final)
+        elif c[0] == "ok":
+            if c[1] <= 14:
+                add("közepes", f"A tanúsítvány {c[1]} nap múlva lejár", f"notAfter: {c[2]}",
+                    "Újítsd meg (vagy kapcsold be az automatikus megújítást).", final)
+            else:
+                passed.append(f"Érvényes TLS-tanúsítvány ({c[3]}), lejár: {c[2]} ({c[1]} nap)")
+        else:
+            unknown.append(f"Tanúsítvány lejárata: közvetlen TLS-kapcsolat nem sikerült ({c[1]})")
+    if is_https and (fp.port in (None, 443)):
+        st, h, _, e2 = _wc_fetch(f"http://{fp.hostname}/", allow_private, timeout)
+        if e2:
+            unknown.append(f"HTTP → HTTPS átirányítás: a 80-as port nem válaszolt ({e2})")
+        elif st in (301, 302, 307, 308) and (h.get("Location") or "").lower().startswith("https://"):
+            passed.append(f"A HTTP átirányít HTTPS-re ({st})")
+        elif st and st < 400:
+            add("közepes", "HTTP-n titkosítatlanul is kiszolgál, nem irányít át HTTPS-re",
+                f"GET http://{fp.hostname}/ → {st}" + (f", Location: {h.get('Location')}" if h.get("Location") else ""),
+                "Állíts be 301-es átirányítást minden HTTP-kérésre HTTPS-re.", f"http://{fp.hostname}/")
+        else:
+            passed.append(f"A titkosítatlan HTTP nem szolgál ki tartalmat ({st})")
+    elif not is_https and not findings:
+        add("magas", "Az oldal titkosítatlan HTTP-n fut", f"Végső cím: {final}", "Állíts be HTTPS-t.", final)
+
+    # ── headers ──
+    if is_https:
+        hsts = hv("Strict-Transport-Security")
+        if not hsts:
+            add("közepes", "Hiányzik a HSTS fejléc", "Strict-Transport-Security: (nincs)",
+                "Strict-Transport-Security: max-age=31536000; includeSubDomains", final)
+        else:
+            m = re.search(r"max-age=(\d+)", hsts)
+            if not m or int(m.group(1)) < 15552000:
+                add("alacsony", "Túl rövid HSTS-idő", f"Strict-Transport-Security: {hsts}", "max-age legyen legalább 15552000 (180 nap).", final)
+            else:
+                passed.append("HSTS bekapcsolva")
+    csp = hv("Content-Security-Policy") or ""
+    if html:
+        if not csp:
+            add("közepes", "Hiányzik a Content-Security-Policy", "Content-Security-Policy: (nincs)",
+                "Adj meg CSP-t (legalább default-src 'self'), ez a fő védelem az XSS ellen.", final)
+        else:
+            passed.append("Van Content-Security-Policy")
+        xfo = (hv("X-Frame-Options") or "").upper()
+        if xfo in ("DENY", "SAMEORIGIN") or "frame-ancestors" in csp:
+            passed.append("Clickjacking ellen védett (X-Frame-Options / frame-ancestors)")
+        else:
+            add("közepes", "Kattintáseltérítés (clickjacking) ellen nem védett",
+                f"X-Frame-Options: {hv('X-Frame-Options') or '(nincs)'}; CSP frame-ancestors: (nincs)",
+                "X-Frame-Options: DENY vagy CSP: frame-ancestors 'self'", final)
+    if (hv("X-Content-Type-Options") or "").lower() != "nosniff":
+        add("alacsony", "Hiányzik az X-Content-Type-Options: nosniff",
+            f"X-Content-Type-Options: {hv('X-Content-Type-Options') or '(nincs)'}", "X-Content-Type-Options: nosniff", final)
+    else:
+        passed.append("X-Content-Type-Options: nosniff")
+    if not hv("Referrer-Policy"):
+        add("alacsony", "Hiányzik a Referrer-Policy", "Referrer-Policy: (nincs)", "Referrer-Policy: strict-origin-when-cross-origin", final)
+    server, powered = hv("Server") or "", hv("X-Powered-By") or ""
+    if re.search(r"\d", server):
+        add("alacsony", "A szerver elárulja a pontos verzióját", f"Server: {server}",
+            "Kapcsold ki a verziót (nginx: server_tokens off; Apache: ServerTokens Prod).", final)
+    if powered:
+        add("alacsony", "Az X-Powered-By elárulja a technológiát", f"X-Powered-By: {powered}", "Távolítsd el a fejlécet.", final)
+    acao, acac = hv("Access-Control-Allow-Origin") or "", (hv("Access-Control-Allow-Credentials") or "").lower()
+    if acao == _WC_ORIGIN and acac == "true":
+        add("magas", "CORS: bármely idegen oldal bejelentkezett felhasználó nevében olvashatja a válaszokat",
+            f"Origin: {_WC_ORIGIN} → Access-Control-Allow-Origin: {acao}, Access-Control-Allow-Credentials: true",
+            "Csak a megbízható originokat engedd (fix lista), ne tükrözd vissza a kérés Origin fejlécét.", final)
+    elif acao == _WC_ORIGIN:
+        add("alacsony", "CORS: a szerver bármely Origin-t visszatükröz",
+            f"Origin: {_WC_ORIGIN} → Access-Control-Allow-Origin: {acao}", "Használj fix engedélyezési listát.", final)
+    for ck in headers.get_all("Set-Cookie") or []:
+        name = ck.split("=", 1)[0].strip()
+        low = [a.strip().lower() for a in ck.split(";")[1:]]
+        miss = [f for f, ok_ in (("Secure", "secure" in low or not is_https), ("HttpOnly", "httponly" in low),
+                                 ("SameSite", any(a.startswith("samesite") for a in low))) if not ok_]
+        if miss:
+            add("közepes" if "Secure" in miss or "HttpOnly" in miss else "alacsony",
+                f"A(z) „{name}” süti védőjelzők nélkül: {', '.join(miss)}", f"Set-Cookie: {ck[:200]}",
+                "Állítsd be: Secure; HttpOnly; SameSite=Lax", final)
+
+    # ── page content ──
+    text = body.decode("utf-8", "replace")
+    if re.search(r"<title>\s*Index of /", text, re.I):
+        add("közepes", "Könyvtárlistázás be van kapcsolva", "<title>Index of /…</title>",
+            "Kapcsold ki (nginx: autoindex off; Apache: Options -Indexes).", final)
+    if is_https and html:
+        m = re.search(r"<(script|iframe|img|link|audio|video|source)\b[^>]*?\s(?:src|href)\s*=\s*[\"'](http://[^\"']+)", text, re.I)
+        if m:
+            add("alacsony", "Vegyes tartalom: HTTPS-oldal titkosítatlan HTTP-erőforrást tölt be",
+                f"<{m.group(1)} … {m.group(2)[:150]}>", "Az összes erőforrást https://-sel töltsd be.", final)
+
+    # ── exposed files (in parallel) ──
+    import secrets
+    control_dir = "/" + secrets.token_hex(6)
+
+    def probe(item):
+        path, level, title, verify, fix = item
+        st, h, b, e3 = _wc_fetch(origin + path, allow_private, timeout, verify=not cert_bad, limit=65536)
+        ct = (h.get("Content-Type") or "").lower() if h else ""
+        if e3 or st != 200 or not verify(b, ct): return item, st, b, e3, False
+        cst, ch, cb, ce = _wc_fetch(origin + control_dir + path, allow_private, timeout, verify=not cert_bad, limit=65536)
+        if ce: return item, st, b, "kontrollkérés sikertelen: " + ce, False
+        fake = cst == 200 and (cb == b or verify(cb, (ch.get("Content-Type") or "").lower() if ch else ""))
+        return item, st, b, None, not fake
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+        results = list(ex.map(probe, WEBCHECK_PROBES))
+    errors = 0
+    for (path, level, title, verify, fix), st, b, e3, confirmed in results:
+        if e3: errors += 1; continue
+        if confirmed:
+            snippet = re.sub(r"[^\x20-\x7e]", "·", b[:120].decode("latin-1")).strip()
+            add(level, title, f"GET {path} → 200, tartalom: {snippet} (kontroll: {control_dir}{path} → nem ilyen)",
+                fix, origin + path)
+    if errors:
+        unknown.append(f"Nyilvános fájlok: {errors}/{len(WEBCHECK_PROBES)} kérés nem kapott választ")
+    if not any(f["url"].startswith(origin + "/.") or f["url"].endswith((".sql", ".bak", ".php", "-status"))
+               for f in findings):
+        passed.append(f"Nincs nyilvános érzékeny fájl ({len(WEBCHECK_PROBES) - errors} útvonal ellenőrizve)")
+    st, h, b, e4 = _wc_fetch(origin + "/.well-known/security.txt", allow_private, timeout, verify=not cert_bad, limit=20000)
+    if not e4 and st == 200 and re.search(rb"(?im)^Contact:", b):
+        passed.append("Van security.txt (hibabejelentési kapcsolat)")
+
+    order = {"magas": 0, "közepes": 1, "alacsony": 2}
+    findings.sort(key=lambda f: order[f["level"]])
+    score = max(0, 100 - sum(_WC_LEVELS[f["level"]] for f in findings))
+    grade = "A" if score >= 90 else "B" if score >= 80 else "C" if score >= 65 else "D" if score >= 50 else "F"
+    if any(f["level"] == "magas" for f in findings) and grade in ("A", "B", "C"): grade = "D"
+    return {"input": raw, "final_url": final, "status": status, "chain": chain, "grade": grade, "score": score,
+            "findings": findings, "passed": passed, "unknown": unknown,
+            "server": server or None}
+
+
+def action_webcheck(raw: Optional[str] = None, result: Optional[dict] = None):
+    header()
+    print(f"{C.BOLD}  WEBOLDAL-ELLENŐRZŐ{C.RESET} {C.GRAY}— csak ellenőrzött tények, bizonyítékkal{C.RESET}\n")
+    print(f"  {C.GRAY}Csak saját vagy engedéllyel vizsgált oldalt ellenőrizz. Néhány szokásos GET-kérést küld, támadást nem.{C.RESET}\n")
+    if raw is None:
+        raw = prompt("Weboldal (pl. example.com, 0 = vissza):")
+        if raw in ("0", ""): return
+    if result is None: print(f"  {C.GRAY}Ellenőrzés…{C.RESET}\n")
+    r = result or web_check(raw, allow_private=True)
+    if "error" in r:
+        err(r["error"]); pause(); return
+    hops = " → ".join(f"{u} ({s})" for s, u in r["chain"])
+    print(f"  {C.GRAY}Lánc:{C.RESET} {hops}")
+    print(f"  {C.BOLD}Értékelés: {r['grade']}{C.RESET} {C.GRAY}({r['score']}/100){C.RESET}\n")
+    color = {"magas": C.RED, "közepes": C.YELLOW, "alacsony": C.CYAN}
+    for f in r["findings"]:
+        print(f"  {color[f['level']]}[{f['level'].upper()}]{C.RESET} {C.BOLD}{f['title']}{C.RESET}")
+        print(f"      {C.GRAY}Bizonyíték:{C.RESET} {f['evidence']}")
+        print(f"      {C.GRAY}Javítás:{C.RESET} {f['fix']}")
+        print(f"      {C.GRAY}Hol:{C.RESET} {f['url']}")
+    if not r["findings"]:
+        ok("Nem találtam ellenőrzött hibát.")
+    print()
+    for x in r["passed"]: ok(x)
+    for x in r["unknown"]: info("Nem ellenőrizhető: " + x)
+    print()
+    links = [(f"{f['title']}", f["url"]) for f in r["findings"]]
+    if links and not CLI_MODE:
+        print_links(links); print(); pick_links(links)
+    else:
+        pause()
+
+
+# ══════════════════════════════════════════════════════
 # WEB — built-in web interface (python dork.py --serve)
 # ══════════════════════════════════════════════════════
 WEB_PAGE = r"""<!DOCTYPE html>
@@ -2599,6 +2932,24 @@ main{padding:22px 28px 48px;min-width:0}
   background:var(--surface);color:var(--text);font:inherit;font-size:13.5px;cursor:pointer}
 .chip svg{width:15px;height:15px;color:var(--accent)}
 .chip:hover{border-color:var(--accent);color:var(--accent)}
+
+/* ── website check ── */
+.inline{display:flex;gap:8px}
+.inline input{flex:1;min-width:0}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.primary:hover{filter:brightness(1.08);color:var(--accent-ink)}
+.btn[disabled]{opacity:.6;cursor:wait}
+.grade{display:flex;align-items:center;gap:14px}
+.grade .g{width:54px;height:54px;flex:none;border-radius:14px;display:grid;place-items:center;font-size:28px;font-weight:700}
+.grade .g.A,.grade .g.B{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.grade .g.C,.grade .g.D{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.grade .g.F{background:color-mix(in srgb,var(--err) 18%,transparent);color:var(--err)}
+.finding{border-left:4px solid var(--mute)}
+.finding.magas{border-left-color:var(--err)}.finding.közepes{border-left-color:var(--warn)}.finding.alacsony{border-left-color:var(--accent)}
+.lvl{display:inline-block;padding:1px 8px;border-radius:99px;font-size:11.5px;font-weight:700;letter-spacing:.04em;margin-right:6px;vertical-align:1px}
+.lvl.magas{background:color-mix(in srgb,var(--err) 18%,transparent);color:var(--err)}
+.lvl.közepes{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.lvl.alacsony{background:var(--accent-soft);color:var(--accent)}
 
 /* ── tappable result links ── */
 .links{display:flex;flex-direction:column;margin:6px 0 0;border:1px solid var(--line);border-radius:8px;background:var(--code-bg);overflow:hidden}
@@ -2754,6 +3105,7 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 11 9-7 9 7"/><path d="M5 10v10h14V10M10 20v-6h4v6"/></symbol>
   <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
   <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-scan" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 8h18"/><circle cx="11" cy="13" r="2.5"/><path d="m13 15 2 2"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
 </svg>
 
@@ -2782,6 +3134,7 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <button data-tab="phone" data-desc="Ország, szolgáltató, írásmódok, keresések"><svg class="i"><use href="#i-phone"/></svg>Telefonszám</button>
   <button data-tab="ip" data-desc="Címtípus, hálózat-számítás, recon-linkek"><svg class="i"><use href="#i-net"/></svg>IP / CIDR</button>
   <div class="nav-group" data-desc="Amit már megtaláltál: linkek, fájlok, adatok">Elemzés</div>
+  <button data-tab="webcheck" data-desc="Valódi hibák egy weboldalon, bizonyítékkal"><svg class="i"><use href="#i-scan"/></svg>Weboldal-ellenőrző</button>
   <button data-tab="ioc" data-desc="IP-k, domainek, hash-ek, CVE-k egy szövegből"><svg class="i"><use href="#i-shield"/></svg>IOC-kinyerő</button>
   <button data-tab="url" data-desc="Gyanús link? Adathalászat-jelek, kockázat"><svg class="i"><use href="#i-link"/></svg>URL-elemző</button>
   <button data-tab="exif" data-desc="Kép metaadatai: kamera, dátum, GPS"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
@@ -2925,6 +3278,19 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   </div>
   <p class="msg" id="hash-msg"></p>
   <div id="hash-out"></div>
+</section>
+
+<section id="tab-webcheck" hidden>
+  <div class="sec-head"><h2>Weboldal-ellenőrző</h2>
+    <p>Ténylegesen lekéri az oldalt, és csak azt jelzi, amit ellenőrzött: minden hiba mellett ott a szerver válasza bizonyítékként, és egy koppintással megnyílik az érintett oldal. Amit nem tudott ellenőrizni, azt külön írja, nem találgat.</p></div>
+  <form class="panel" id="wc-form">
+    <label for="wc-q">Weboldal</label>
+    <div class="inline"><input id="wc-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
+      <button type="submit" class="btn primary" id="wc-go">Ellenőrzés</button></div>
+    <p class="note">Csak saját vagy engedéllyel vizsgált oldalt ellenőrizz. Kb. 25 szokásos GET-kérést küld (fejlécek, tanúsítvány, nyilvános fájlok), támadást nem.</p>
+  </form>
+  <p class="msg" id="wc-msg"></p>
+  <div id="wc-out"></div>
 </section>
 
 <section id="tab-exif" hidden>
@@ -3241,6 +3607,48 @@ const IOC_URL = {
   url: (v) => v, domain: (v) => "https://" + v, ipv4: (v) => "http://" + v + "/", ipv6: (v) => "http://[" + v + "]/",
   md5: VT, sha1: VT, sha256: VT, sha512: VT, cve: (v) => "https://nvd.nist.gov/vuln/detail/" + v.toUpperCase(),
 };
+
+// ── website check ──
+async function runWebcheck(ev) {
+  if (ev) ev.preventDefault();
+  const q = $("wc-q").value.trim(), out = $("wc-out"), msg = $("wc-msg"), go = $("wc-go"), t = ticket("wc");
+  out.replaceChildren();
+  if (!q) { msg.className = "msg"; msg.textContent = "Adj meg egy címet."; return; }
+  msg.className = "msg okmsg"; msg.textContent = "Ellenőrzés folyamatban… (általában 5–20 másodperc)";
+  go.disabled = true;
+  try {
+    const d = await api(`/api/webcheck?u=${enc(q)}`);
+    if (stale("wc", t)) return;
+    msg.textContent = "";
+    const head = el("div", "card grade"), g = el("div", "g " + d.grade, d.grade), info = el("div");
+    const n = d.findings.length;
+    info.append(el("div", "", n ? `${n} ellenőrzött hiba` : "Nem találtam ellenőrzött hibát"),
+                el("div", "desc", `${d.score}/100 · ` + d.chain.map((c) => `${c.url} (${c.status})`).join(" → ")));
+    head.append(g, info); out.appendChild(head);
+    if (n) out.appendChild(el("div", "cat", "Hibák"));
+    for (const f of d.findings) {
+      const c = el("div", "card finding " + f.level), title = el("div");
+      title.append(el("span", "lvl " + f.level, f.level.toUpperCase()), document.createTextNode(f.title));
+      c.append(title, el("code", "", f.evidence), el("div", "desc", "Javítás: " + f.fix));
+      const a = el("div", "acts"), h = safeHref(f.url);
+      if (h) a.appendChild(extLink(h, "Megnyitás", "btn small"));
+      a.append(copyBtn(`${f.title}\n${f.evidence}\n${f.url}`), noteBtn(`Weboldal-hiba (${f.level}): ${f.title} — ${f.url}`));
+      c.appendChild(a); out.appendChild(c);
+    }
+    if (d.passed.length) {
+      out.appendChild(el("div", "cat", "Rendben"));
+      const ul = el("ul", "issues"); d.passed.forEach((x) => ul.appendChild(el("li", "ok", x)));
+      const c = el("div", "card"); c.appendChild(ul); out.appendChild(c);
+    }
+    if (d.unknown.length) {
+      out.appendChild(el("div", "cat", "Nem ellenőrizhető"));
+      const ul = el("ul", "issues"); d.unknown.forEach((x) => ul.appendChild(el("li", "", x)));
+      const c = el("div", "card"); c.appendChild(ul); out.appendChild(c);
+    }
+    out.appendChild(el("p", "note", "Csak azt jelzi, amit a szerver válasza bizonyít. Ha valami nincs a listán, az nem garancia arra, hogy az oldal biztonságos."));
+  } catch (e) { if (!stale("wc", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+  finally { if (!stale("wc", t)) go.disabled = false; }
+}
 
 // ── case notes (localStorage) ──
 function notes() {
@@ -3783,6 +4191,7 @@ async function init() {
   $("ip-q").addEventListener("input", () => debounce("ip", loadIp));
   $("typo-domain").addEventListener("input", () => debounce("typo", loadTypo));
   $("time-q").addEventListener("input", () => debounce("time", loadTime));
+  $("wc-form").addEventListener("submit", runWebcheck);
   $("exif-file").addEventListener("change", () => readExifFile().catch((e) => { $("exif-msg").textContent = "Hiba: " + e.message; }));
   $("note-add").addEventListener("click", () => { if (addNote($("note-text").value)) { $("note-text").value = ""; renderNotes(); } });
   $("phone-q").addEventListener("input", () => debounce("phone", loadPhone));
@@ -3934,13 +4343,22 @@ _SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
-    "Content-Security-Policy": ("default-src 'none'; script-src 'unsafe-inline'; "
-                                "style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; "
-                                "manifest-src 'self'; worker-src 'self'; "
-                                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
 }
+# The page's only <script> gets a fresh nonce per response, so no injected script could ever run.
+_CSP = ("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; "
+        "img-src 'self' data:; manifest-src 'self'; worker-src 'self'; "
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+AUTH_MAX_FAILURES, AUTH_WINDOW = 10, 900        # wrong passwords per IP / seconds before a temporary lockout
+RATE_MAX, RATE_WINDOW = 600, 60                  # requests per IP / seconds
 _EXPORT_TYPES = {".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv",
                  ".json": "application/json"}
+
+
+import threading as _threading
+_WEBCHECK_LOCK = _threading.Lock()
 
 
 def _engine_param(qs) -> str:
@@ -4006,6 +4424,19 @@ def web_route(path: str):
         text = (qs.get("text", [""])[0] or "")[:15000]
         return js({"bytes": len(text.encode("utf-8")),
                    "hashes": [{"algo": a, "value": h} for a, h in hash_bytes(text.encode("utf-8"))]})
+    if route == "/api/webcheck":
+        target = arg("u")
+        if not target: return bad("Adj meg egy címet.")
+        if not _WEBCHECK_LOCK.acquire(blocking=False):
+            return bad("Már fut egy ellenőrzés, várj pár másodpercet.", 429)
+        try:
+            r = web_check(target, allow_private=os.environ.get("OSINT_VAULT_WEBCHECK_PRIVATE") == "1")
+        finally:
+            _WEBCHECK_LOCK.release()
+        if "error" in r: return bad(r["error"])
+        out = {k: r[k] for k in ("final_url", "status", "grade", "score", "findings", "passed", "unknown")}
+        out["chain"] = [{"status": st, "url": u} for st, u in r["chain"]]
+        return js(out)
     if route == "/api/time":
         t = parse_time(arg("q"))
         if not t: return bad("Nem ismerem fel: Unix-idő, FILETIME, WebKit, ISO 8601, ÉÉÉÉ-HH-NN ÓÓ:PP, e-mail dátum vagy „most”.")
@@ -4101,17 +4532,52 @@ def web_route(path: str):
 
 
 def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[str] = None,
-                quiet: bool = False):
-    """Create (not start) the HTTP server. port=0 picks a free port."""
-    import base64, hmac
+                quiet: bool = False, trust_proxy: Optional[bool] = None):
+    """Create (not start) the HTTP server. port=0 picks a free port.
+    trust_proxy: take the client IP / scheme from X-Forwarded-For / -Proto (only behind your own reverse proxy;
+    default: OSINT_VAULT_TRUST_PROXY=1)."""
+    import base64, hmac, secrets, time
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     expected = None
     if password:
         expected = password.encode("utf-8")
+    if trust_proxy is None:
+        trust_proxy = os.environ.get("OSINT_VAULT_TRUST_PROXY") == "1"
+    guard = _threading.Lock()
+    failures = {}      # ip -> [timestamps of wrong passwords]
+    hits = {}          # ip -> [window start, count]
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "OSINTVault/" + VERSION
+        timeout = 20       # drop connections that stall (slowloris)
+
+        def _client_ip(self) -> str:
+            ip = self.client_address[0]
+            if trust_proxy:
+                xff = self.headers.get("X-Forwarded-For", "")
+                if xff.strip(): ip = xff.split(",")[-1].strip()
+            return ip
+
+        def _limited(self, ip: str) -> Optional[str]:
+            now = time.time()
+            with guard:
+                if len(hits) > 10000: hits.clear()
+                w = hits.get(ip)
+                if not w or now - w[0] >= RATE_WINDOW: w = hits[ip] = [now, 0]
+                w[1] += 1
+                if w[1] > RATE_MAX: return "Túl sok kérés, várj egy percet."
+                if expected is not None:
+                    recent = [t for t in failures.get(ip, []) if now - t < AUTH_WINDOW]
+                    failures[ip] = recent
+                    if len(recent) >= AUTH_MAX_FAILURES:
+                        return "Túl sok hibás jelszó erről a címről. Próbáld újra 15 perc múlva."
+            return None
+
+        def _failed_login(self, ip: str):
+            with guard:
+                if len(failures) > 10000: failures.clear()
+                failures.setdefault(ip, []).append(time.time())
 
         def version_string(self):
             return self.server_version
@@ -4133,7 +4599,13 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
             return hmac.compare_digest(pw, expected)
 
         def _reply(self, head_only=False):
-            if not self._authorized():
+            ip = self._client_ip()
+            health = urllib.parse.urlsplit(self.path).path == "/healthz"
+            why = None if health else self._limited(ip)
+            if why:
+                status, ctype, body, extra = 429, "text/plain; charset=utf-8", why.encode("utf-8"), {"Retry-After": "60"}
+            elif not self._authorized():
+                if self.headers.get("Authorization"): self._failed_login(ip)
                 status, ctype, body, extra = 401, "text/plain; charset=utf-8", "Jelszó szükséges.".encode("utf-8"), \
                     {"WWW-Authenticate": 'Basic realm="OSINT Vault", charset="UTF-8"'}
             else:
@@ -4142,10 +4614,16 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
                 except Exception as e:  # never kill the server on a bad request
                     status, ctype, body, extra = 500, "application/json; charset=utf-8", \
                         json.dumps({"error": f"Belső hiba: {type(e).__name__}"}).encode("utf-8"), {}
+            nonce = secrets.token_urlsafe(18)
+            if ctype.startswith("text/html"):
+                body = body.replace(b"<script>", b'<script nonce="' + nonce.encode() + b'">', 1)
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", _CSP.format(nonce=nonce))
+            if trust_proxy and self.headers.get("X-Forwarded-Proto", "").lower() == "https":
+                self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
             for k, v in list(_SECURITY_HEADERS.items()) + list(extra.items()):
                 self.send_header(k, v)
             self.end_headers()
@@ -4321,6 +4799,12 @@ def cli_main():
             for name, h in hash_bytes(data): print(f"{name:<8} {h}")
             return 0
         action_hash(val); return 0
+    if cmd == "--webcheck":
+        if len(args) < 2: err("A(z) --webcheck kapcsolóhoz cím kell."); return 1
+        r = web_check(args[1], allow_private=True)
+        if "error" in r: err(r["error"]); return 1
+        action_webcheck(args[1], r)
+        return 2 if any(f["level"] == "magas" for f in r["findings"]) else 0
     if cmd == "--notes":
         rows = read_notes()
         for l in rows: print(l)
@@ -4459,6 +4943,7 @@ MENU = [
     ("41", C.BLUE, "EXIF-olvasó (kép metaadat, GPS)", action_exif),
     ("42", C.BLUE, "Időbélyeg-átváltó", action_time),
     ("43", C.BLUE, "Nyomozási napló", action_notes),
+    ("44", C.BLUE, "Weboldal-ellenőrző (biztonság)", action_webcheck),
 ]
 
 

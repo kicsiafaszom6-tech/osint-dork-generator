@@ -51,6 +51,7 @@ python3 dork.py --help   # az összes kapcsoló
 | `--exif <kép>` | 41 | JPEG/TIFF metaadat: gyártó, típus, objektív, sorozatszám, dátum, expozíció, GPS + térképlinkek; a weben a kép nem töltődik fel |
 | `--time <érték>` | 42 | Unix (s/ms/µs), Windows FILETIME, WebKit/Chrome, ISO 8601, EXIF-dátum, e-mail dátum vagy `most` → UTC, Budapest, New York (nyári időszámítással), hét napja, relatív idő |
 | `--note <szöveg>` / `--notes` | 43 | nyomozási napló időbélyeggel, Markdown fájlba (`~/osint-naplo.md`, vagy `OSINT_VAULT_NOTES`); a weben a böngészőben tárolva, minden dorknál „Naplóba” gomb |
+| `--webcheck <url>` | 44 | **weboldal-ellenőrző**: ténylegesen lekéri az oldalt, és csak ellenőrzött hibát jelez, bizonyítékkal (a szerver válasza) és a hibás oldal linkjével: HTTPS és tanúsítvány, HTTP→HTTPS átirányítás, biztonsági fejlécek, sütik, CORS, verziószivárgás, könyvtárlistázás, vegyes tartalom, nyilvános `.git`/`.env`/adatbázis-mentés/`phpinfo` (tartalom-aláírással és kontrollkéréssel, hogy ne legyen téves találat). Kilépési kód: 2, ha súlyos hibát talált. Csak saját vagy engedéllyel vizsgált oldalra! |
 
 Példák:
 
@@ -93,12 +94,50 @@ A teljes, offline is induló alkalmazás-mód HTTPS-en vagy `localhost`-on műk�
 Minden találatnál van **Keresés** (új lapon nyílik a választott keresőmotorral) és **Másolás** gomb.
 Az interaktív menüben a 31-es pont indítja.
 
-### Szerverre telepítés
+### Szerverre telepítés (ajánlott: automatikus frissítéssel, HTTPS-sel)
 
-Ha más gépekről (például a telefonodról vagy az internetről) is elérhetővé teszed, **mindig állíts be jelszót**.
-A böngésző ilyenkor bejelentkezést kér: a felhasználónév bármi lehet, a jelszó az, amit megadtál.
+Kell hozzá egy Linux szerver Dockerrel, és egy domain (aldomain is jó), ami a szerver IP-címére mutat.
 
-Dockerrel:
+```bash
+sudo git clone https://github.com/kicsiafaszom6-tech/osint-dork-generator /opt/osint-vault
+cd /opt/osint-vault/deploy
+sudo cp .env.example .env && sudo nano .env      # DOMAIN=…  és  OSINT_VAULT_PASSWORD=…  (hosszú, erős jelszó)
+sudo docker compose up -d                        # app + Caddy (HTTPS-tanúsítványt magától szerez)
+
+# automatikus frissítés 5 percenként, hibás új verziónál visszaállással:
+sudo cp osint-vault-update.service osint-vault-update.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now osint-vault-update.timer
+```
+
+Ennyi: utána nem kell hozzányúlni. Így működik:
+
+1. A `main` ágra kerülő minden változásnál a GitHub lefuttatja az összes tesztet (Linux, Windows, macOS, Python 3.8–3.13),
+   a CodeQL biztonsági kódelemzést, felépíti és kipróbálja a Docker-képet és a teljes szerver-összeállítást.
+2. **Csak ha minden zöld**, akkor teszi közzé az új képet (`ghcr.io/kicsiafaszom6-tech/osint-dork-generator:latest`).
+   Hetente akkor is újraépül, ha nincs kódváltozás, hogy az alap rendszer biztonsági javításai is bekerüljenek.
+3. A szerveren az `update.sh` 5 percenként megnézi, van-e új kép. Ha van, újraindítja vele az oldalt, és megvárja,
+   hogy egészséges legyen. **Ha az új verzió nem indul el rendesen, magától visszaáll az előzőre.**
+4. A Dependabot hetente frissíti a GitHub Actions-öket és a Docker alapképet.
+
+Napló: `journalctl -u osint-vault-update` · kézi frissítés: `sudo /opt/osint-vault/deploy/update.sh`
+
+Védelem a szerveren:
+
+| Réteg | Mit véd |
+|---|---|
+| HTTPS (Caddy, automatikus Let's Encrypt) + HSTS | lehallgatás, jelszólopás a hálózaton |
+| jelszó (HTTP Basic), időzítés-biztos összehasonlítás | idegen hozzáférés |
+| 10 hibás jelszó / 15 perc / IP → kizárás | jelszó-próbálgatás (brute force) |
+| 600 kérés / perc / IP, 20 mp-es kapcsolat-időkorlát | túlterhelés, lassú kapcsolatos támadás |
+| CSP egyszer használatos kulccsal (nonce), csak `textContent` a felületen | beinjektált szkript (XSS) |
+| csak publikus címek a weboldal-ellenőrzőben, minden átirányításnál újra ellenőrizve | belső hálózat letapogatása (SSRF) |
+| csak olvasható konténer, `nobody` felhasználó, nincs Linux-jogosultság, memória- és folyamatkorlát | ha valami mégis rosszul sül el, ne tudjon továbbterjedni |
+| az app csak a Caddy felől érhető el | közvetlen támadás a Python-szerver ellen |
+
+Százszázalékos védelem nincs: a legfontosabb a hosszú, egyedi jelszó és az, hogy a szerver operációs rendszere is
+frissüljön (Ubuntu: `sudo apt install unattended-upgrades`).
+
+Egyszerű, gyors kipróbálás (HTTPS és automatikus frissítés nélkül):
 
 ```bash
 docker build -t osint-vault .
@@ -117,10 +156,10 @@ OSINT_VAULT_PASSWORD='valami-eros-jelszo' python3 dork.py --serve --host 0.0.0.0
 | `--host` / `HOST` | `127.0.0.1` | melyik címen figyeljen (`0.0.0.0` = minden hálózat) |
 | `--port` / `PORT` | `8080` | port |
 | `OSINT_VAULT_PASSWORD` | — | jelszó (HTTP Basic); ha üres, nincs védelem |
+| `OSINT_VAULT_TRUST_PROXY` | — | `1`: a kliens IP-címét és a HTTPS-t a saját proxytól (X-Forwarded-*) veszi; csak proxy mögött |
+| `OSINT_VAULT_WEBCHECK_PRIVATE` | — | `1`: a weboldal-ellenőrző belső címeket is vizsgálhat (alapból tiltva) |
 
-A `/healthz` végpont jelszó nélkül is válaszol (`ok`), ezt használhatja a Docker vagy egy terheléselosztó.
-A szerver csak linkeket és lekérdezéseket készít: a keresést a böngésződ végzi, a szerver maga nem kér le semmit a célokról.
-Interneten érdemes HTTPS-t adó proxy (pl. Caddy vagy nginx) mögé tenni.
+A `/healthz` végpont jelszó nélkül is válaszol (`ok`), ezt használja a Docker és a frissítő.
 
 ## Vágólap
 

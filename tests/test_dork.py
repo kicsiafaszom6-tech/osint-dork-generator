@@ -2,12 +2,14 @@
 
 Run:  python -m unittest discover -s tests -v
 """
+import http.server
 import io
 import json
 import re
 import csv
 import os
 import tempfile
+import shutil
 import subprocess
 import sys
 import unittest
@@ -337,7 +339,7 @@ class TestCLI(unittest.TestCase):
         for f in ("--category", "--build", "--search", "--copy", "--open", "--target",
                   "--recon", "--username", "--find", "--export", "--engine", "--serve",
                   "--emails", "--decode", "--encode", "--iocs", "--defang", "--refang", "--ip",
-                  "--lint", "--url", "--hash", "--typo", "--phone", "--exif", "--time", "--note"):
+                  "--lint", "--url", "--hash", "--typo", "--phone", "--exif", "--time", "--note", "--webcheck"):
             self.assertIn(f, out)
 
     def test_category(self):
@@ -727,6 +729,53 @@ class TestWebServer(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertEqual(len(json.loads(body)["rows"]), 28)
 
+    def test_script_nonce_csp(self):
+        base = self.start()
+        st, h, body = self.req(base + "/")
+        nonce = re.search(r"script-src 'nonce-([\w-]+)'", h["Content-Security-Policy"]).group(1)
+        self.assertNotIn("unsafe-inline' ; script", h["Content-Security-Policy"])
+        self.assertNotIn("script-src 'unsafe-inline'", h["Content-Security-Policy"])
+        self.assertEqual(body.decode().count(f'<script nonce="{nonce}">'), 1)
+        self.assertEqual(body.decode().count("<script"), 1)
+        _, h2, _ = self.req(base + "/")
+        self.assertNotEqual(h["Content-Security-Policy"], h2["Content-Security-Policy"])   # fresh per response
+        for k in ("Permissions-Policy", "Cross-Origin-Opener-Policy", "X-Frame-Options"):
+            self.assertIn(k, h)
+        self.assertNotIn("Strict-Transport-Security", h)
+
+    def test_bruteforce_lockout_and_rate_limit(self):
+        import base64
+        auth = lambda pw: {"Authorization": "Basic " + base64.b64encode(b"x:" + pw).decode()}
+        with mock.patch.object(dork, "AUTH_MAX_FAILURES", 3), mock.patch.object(dork, "RATE_MAX", 1000):
+            base = self.start(password="titok")
+            self.assertEqual(self.req(base + "/", headers=auth(b"titok"))[0], 200)
+            for _ in range(3):
+                self.assertEqual(self.req(base + "/", headers=auth(b"rossz"))[0], 401)
+            st, h, body = self.req(base + "/", headers=auth(b"titok"))       # even the right password now waits
+            self.assertEqual(st, 429)
+            self.assertIn("15 perc", body.decode("utf-8"))
+            self.assertEqual(self.req(base + "/healthz")[0], 200)            # health check never blocked
+        with mock.patch.object(dork, "RATE_MAX", 5):
+            base = self.start()
+            codes = [self.req(base + "/api/meta")[0] for _ in range(7)]
+            self.assertEqual(codes, [200] * 5 + [429] * 2)
+
+    def test_proxy_headers_only_when_trusted(self):
+        import threading
+        with mock.patch.object(dork, "AUTH_MAX_FAILURES", 2):
+            for trust, expect in ((True, 200), (False, 429)):
+                srv = dork.make_server("127.0.0.1", 0, password="p", quiet=True, trust_proxy=trust)
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                self.addCleanup(lambda s=srv: (s.shutdown(), s.server_close()))
+                base = "http://127.0.0.1:%d" % srv.server_address[1]
+                bad = {"Authorization": "Basic eDp4", "X-Forwarded-For": "203.0.113.9"}
+                for _ in range(2): self.req(base + "/", headers=bad)
+                # another client behind the proxy is not locked out — but only if the proxy is trusted
+                st = self.req(base + "/", headers={"X-Forwarded-For": "198.51.100.7", "Authorization": "Basic eDpw"})[0]
+                self.assertEqual(st, expect, trust)
+                _, h, _ = self.req(base + "/healthz", headers={"X-Forwarded-Proto": "https"})
+                self.assertEqual("Strict-Transport-Security" in h, trust)        # HSTS only via a trusted HTTPS proxy
+
     def test_methods(self):
         base = self.start()
         st, h, body = self.req(base + "/", "HEAD")
@@ -857,7 +906,7 @@ class TestKnowledgeBaseAndPWA(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("javascript", ctype)
         self.assertIn(dork.VERSION, body.decode())
-        csp = dork._SECURITY_HEADERS["Content-Security-Policy"]
+        csp = dork._CSP
         self.assertIn("manifest-src 'self'", csp)
         self.assertIn("worker-src 'self'", csp)
         html = dork.web_route("/")[2].decode()
@@ -1447,7 +1496,7 @@ class TestExifTimeNotes(unittest.TestCase):
             self.assertIn("EOS 80D", out)
         self.assertIn("2023-11-14 22:13:20 UTC", run(["--time", "1700000000"]).stdout.decode("utf-8"))
         self.assertEqual(run(["--time", "abc"]).returncode, 1)
-        for f in ("--exif", "--time", "--note"):
+        for f in ("--exif", "--time", "--note", "--webcheck"):
             self.assertEqual(run([f]).returncode, 1)
         t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
         out, _, _ = t.drive(dork.action_time, ["abc", "1700000000", ""])
@@ -1470,6 +1519,151 @@ class TestWebNavigation(unittest.TestCase):
         for b in re.findall(r'<button data-tab="[a-z]+"[^>]*>', page):
             self.assertIn('data-desc="', b)                                         # every tile has a description
         self.assertNotIn("innerHTML", page)
+
+
+class _SiteHandler(http.server.BaseHTTPRequestHandler):
+    """Test website. mode: vuln (many real flaws), catchall (200 + matching words on every path), good."""
+    def log_message(self, *a): pass
+
+    def do_GET(self):
+        mode, p = self.server.mode, self.path
+        if mode == "vuln":
+            files = {"/.git/HEAD": b"ref: refs/heads/main\n", "/.env": b"DB_HOST=localhost\nDB_PASSWORD=hunter2\n",
+                     "/backup.sql": b"-- MySQL dump 10.13\nCREATE TABLE users (id int);\n",
+                     "/.DS_Store": b"\x00\x00\x00\x01Bud1\x00\x00",
+                     "/phpinfo.php": b"<html><title>phpinfo()</title>PHP Version 7.4.3</html>"}
+            if p in files:
+                self.send_response(200); self.end_headers(); self.wfile.write(files[p]); return
+            if p == "/":
+                self.send_response(200)
+                for k, v in (("Content-Type", "text/html"), ("Server", "nginx/1.18.0"), ("X-Powered-By", "PHP/7.4.3"),
+                             ("Set-Cookie", "session=abc; Path=/")):
+                    self.send_header(k, v)
+                if self.headers.get("Origin"):
+                    self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+                    self.send_header("Access-Control-Allow-Credentials", "true")
+                self.end_headers(); self.wfile.write(b"<html><head><title>Index of /</title></head></html>"); return
+            self.send_response(404); self.end_headers(); return
+        if mode == "catchall":
+            self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers()
+            self.wfile.write(b"<!doctype html><title>Shop</title>" + p.encode() +
+                             b" ref: refs/heads/main DB_PASSWORD=1 define( <title>phpinfo()</title> PHP Version"); return
+        if p == "/start":
+            self.send_response(301); self.send_header("Location", "/"); self.end_headers(); return
+        self.send_response(200 if p == "/" else 404)
+        for k, v in (("Content-Type", "text/html"), ("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'"),
+                     ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
+                     ("Set-Cookie", "s=1; Secure; HttpOnly; SameSite=Lax")):
+            self.send_header(k, v)
+        self.end_headers(); self.wfile.write(b"<!doctype html><html></html>")
+
+    def version_string(self):
+        return "nginx" if self.server.mode == "good" else "BaseHTTP"
+
+
+class TestWebCheck(unittest.TestCase):
+    servers = []
+
+    @classmethod
+    def site(cls, mode, tls=None):
+        import http.server, threading
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SiteHandler)
+        srv.mode = mode
+        if tls: srv.socket = tls.wrap_socket(srv.socket, server_side=True)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        cls.servers.append(srv)
+        return f"{'https' if tls else 'http'}://127.0.0.1:{srv.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        for s in cls.servers: s.shutdown(); s.server_close()
+
+    def titles(self, r):
+        return [f["title"] for f in r["findings"]]
+
+    def test_real_flaws_found_with_evidence(self):
+        r = dork.web_check(self.site("vuln") + "/", allow_private=True, timeout=5)
+        t = " | ".join(self.titles(r))
+        for needle in (".git", ".env", "backup.sql", "phpinfo", ".DS_Store", "CORS", "Könyvtárlistázás",
+                       "Content-Security-Policy", "clickjacking", "session", "X-Powered-By", "titkosítatlan"):
+            self.assertIn(needle, t)
+        self.assertEqual(r["grade"], "F")
+        git = next(f for f in r["findings"] if ".git" in f["title"])
+        self.assertEqual(git["level"], "magas")
+        self.assertIn("ref: refs/heads/main", git["evidence"])
+        self.assertTrue(git["url"].endswith("/.git/HEAD"))
+        for f in r["findings"]:
+            self.assertTrue(f["evidence"] and f["fix"] and f["url"].startswith("http"), f)
+
+    def test_catch_all_site_gives_no_false_file_findings(self):
+        r = dork.web_check(self.site("catchall") + "/", allow_private=True, timeout=5)
+        urls = [f["url"] for f in r["findings"]]
+        for path, *_ in dork.WEBCHECK_PROBES:
+            self.assertFalse(any(u.endswith(path) for u in urls), path)
+        self.assertTrue(any("Nincs nyilvános érzékeny fájl" in x for x in r["passed"]))
+
+    def test_good_site(self):
+        r = dork.web_check(self.site("good") + "/start", allow_private=True, timeout=5)
+        self.assertEqual([st for st, _ in r["chain"]], [301, 200])
+        self.assertEqual(self.titles(r), ["Az oldal titkosítatlan HTTP-n fut"])   # only plain HTTP remains
+        self.assertIn("Van Content-Security-Policy", r["passed"])
+
+    @unittest.skipUnless(shutil.which("openssl"), "openssl not installed")
+    def test_invalid_certificate(self):
+        import ssl
+        d = tempfile.mkdtemp()
+        key, crt = os.path.join(d, "k.pem"), os.path.join(d, "c.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt,
+                        "-days", "2", "-subj", "/CN=localhost"], check=True, capture_output=True)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(crt, key)
+        r = dork.web_check(self.site("good", ctx) + "/", allow_private=True, timeout=5)
+        f = r["findings"][0]
+        self.assertEqual((f["level"], f["title"]), ("magas", "Érvénytelen TLS-tanúsítvány"))
+        self.assertIn("self", f["evidence"])
+        self.assertIn("Hiányzik a HSTS fejléc", self.titles(r))       # headers still checked
+
+    def test_private_targets_refused(self):
+        for u in ("http://127.0.0.1:1/", "localhost", "http://10.0.0.1/", "http://[::1]/", "http://169.254.169.254/"):
+            self.assertIn("Nem publikus cím", dork.web_check(u)["error"], u)
+        for u in ("", "not a url", "http://x", "http://x.com:99999/"):
+            self.assertIn("error", dork.web_check(u))
+
+    def test_redirect_to_private_refused(self):
+        import http.server, threading
+
+        class R(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                self.send_response(302); self.send_header("Location", "http://10.1.2.3/admin"); self.end_headers()
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), R)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.servers.append(srv)
+        with mock.patch.object(dork, "_wc_public_ip", lambda h, ap: None if h == "127.0.0.1" else "Nem publikus cím"):
+            r = dork.web_check(f"http://127.0.0.1:{srv.server_address[1]}/")
+        self.assertIn("Nem publikus cím", r["error"])
+
+    def test_web_route_and_cli(self):
+        base = self.site("vuln")
+        self.assertEqual(dork.web_route("/api/webcheck?u=" + urllib.parse.quote(base + "/"))[0], 400)  # private: refused
+        with mock.patch.dict(os.environ, {"OSINT_VAULT_WEBCHECK_PRIVATE": "1"}):
+            st, _, body, _ = dork.web_route("/api/webcheck?u=" + urllib.parse.quote(base + "/"))
+        self.assertEqual(st, 200)
+        d = json.loads(body)
+        self.assertEqual(d["grade"], "F")
+        self.assertEqual(d["chain"][0]["status"], 200)
+        dork._WEBCHECK_LOCK.acquire()
+        try:
+            self.assertEqual(dork.web_route("/api/webcheck?u=example.com")[0], 429)
+        finally:
+            dork._WEBCHECK_LOCK.release()
+        self.assertEqual(dork.web_route("/api/webcheck")[0], 400)
+        r = run(["--webcheck", base + "/"])
+        self.assertEqual(r.returncode, 2)                     # 2 = high-severity flaw found
+        out = r.stdout.decode("utf-8")
+        self.assertIn("Bizonyíték:", out)
+        self.assertIn(base + "/.git/HEAD", out)
+        self.assertEqual(run(["--webcheck", "not a url"]).returncode, 1)
+        self.assertEqual(run(["--webcheck"]).returncode, 1)
 
 
 if __name__ == "__main__":
