@@ -14,6 +14,7 @@ Sources:
   • OSINT Vault (Nicole Hurey) — dork methodology.
 """
 import sys, os, io, re, csv, json, platform, shutil, subprocess, webbrowser, urllib.parse, urllib.request, urllib.error
+import http.client
 from typing import List, Optional, Tuple
 
 try:
@@ -1540,7 +1541,7 @@ _NOT_TLD = {"txt", "py", "exe", "dll", "pdf", "doc", "docx", "xls", "xlsx", "ppt
             "lnk", "vbs", "hta", "sys", "db", "sql", "bak", "old", "eml", "msg"}
 
 _RE_URL = re.compile(r"\b(?:https?|ftp)://[^\s\"'<>`]+", re.I)
-_RE_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,63}\b")
+_RE_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,63}\b")   # local part ≤ 64: linear time
 _RE_IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.]*\d)")
 _RE_IPV6 = re.compile(r"(?<![0-9A-Za-z:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z:])")
 _RE_DOMAIN = re.compile(r"(?<![\w@.-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}(?![\w-])")
@@ -2216,7 +2217,12 @@ def _rat(r) -> float:
 
 
 # number formatting shared, rule for rule, with parseExif() in the web page (half-up rounding, %g)
-_half_up = lambda x, k: __import__("math").floor(x * 10 ** k + 0.5) / 10 ** k
+def _half_up(x: float, k: int) -> float:
+    import math
+    return math.floor(x * 10 ** k + 0.5) / 10 ** k
+
+
+
 _fixed = lambda x, k: (f"{_half_up(x, k):.{k}f}".rstrip("0").rstrip(".") if k else str(int(_half_up(x, 0))))
 _WS = " \t\r\n\x0b\x0c"
 
@@ -2529,20 +2535,52 @@ _WC_ORIGIN = "https://osint-vault-check.invalid"
 _WC_LEVELS = {"magas": 30, "közepes": 12, "alacsony": 4}
 
 
-def _wc_public_ip(host: str, allow_private: bool) -> Optional[str]:
-    """None if the host may be contacted, else the reason. Every resolved address must be public."""
+def _mixed_content(html_text: str) -> Optional[Tuple[str, str]]:
+    """First <script|iframe|img|link|audio|video|source> loading an http:// resource. Uses the stdlib HTML
+    parser (linear time) — a regex here can be made to backtrack for minutes by a hostile page."""
+    from html.parser import HTMLParser
+    found = []
+
+    class P(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            if found or tag not in ("script", "iframe", "img", "link", "audio", "video", "source"): return
+            for k, v in attrs:
+                if k in ("src", "href") and v and v.strip().lower().startswith("http://"):
+                    found.append((tag, v.strip())); return
+    try:
+        P(convert_charrefs=True).feed(html_text)
+    except Exception:
+        return None
+    return found[0] if found else None
+
+
+def _wc_check_host(host: str) -> Tuple[Optional[str], Optional[str]]:
+    """Resolve once -> (address to connect to, None) or (None, reason). Every resolved address must be public."""
     import ipaddress
     import socket
-    if allow_private: return None
     try:
-        infos = socket.getaddrinfo(host, None)
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except (socket.gaierror, UnicodeError, OSError):
-        return f"A domain nem oldható fel: {host}"
+        return None, f"A domain nem oldható fel: {host}"
+    ips = []
     for info in infos:
         ip = ipaddress.ip_address(info[4][0].split("%")[0])
         if not ip.is_global or ip.is_multicast:
-            return f"Nem publikus cím ({ip}): biztonsági okból ezt nem ellenőrzöm."
-    return None
+            return None, f"Nem publikus cím ({ip}): biztonsági okból ezt nem ellenőrzöm."
+        ips.append(str(ip))
+    return (ips[0], None) if ips else (None, f"A domain nem oldható fel: {host}")
+
+
+def _wc_public_ip(host: str, allow_private: bool) -> Optional[str]:
+    """None if the host may be contacted, else the reason."""
+    return None if allow_private else _wc_check_host(host)[1]
+
+
+def _wc_tls(verify: bool = True):
+    import ssl
+    ctx = ssl.create_default_context() if verify else ssl._create_unverified_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -2550,17 +2588,50 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _pinned_socket(host: str, port: int, timeout):
+    """Connect to exactly the address that passed the check (no second DNS lookup -> no DNS rebinding)."""
+    import socket
+    ip, why = _wc_check_host(host)
+    if why: raise OSError(why)
+    return socket.create_connection((ip, port), timeout)
+
+
+class _PinnedHTTP(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = _pinned_socket(self.host, self.port, self.timeout)
+
+
+class _PinnedHTTPS(http.client.HTTPSConnection):
+    def connect(self):
+        self.sock = self._context.wrap_socket(_pinned_socket(self.host, self.port, self.timeout),
+                                              server_hostname=self.host)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_PinnedHTTP, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PinnedHTTPS, req, context=self._context)
+
+
 def _wc_fetch(url: str, allow_private: bool, timeout: float, verify: bool = True, origin: bool = False,
               limit: int = 200000):
     """One GET without following redirects -> (status, headers, body, error). Never raises."""
-    import ssl
-    host = urllib.parse.urlsplit(url).hostname or ""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
     why = _wc_public_ip(host, allow_private)
     if why: return None, None, b"", why
-    ctx = ssl.create_default_context() if verify else ssl._create_unverified_context()
+    ctx = _wc_tls(verify)
     local = host in ("localhost",) or re.fullmatch(r"127\.\d+\.\d+\.\d+|::1", host)
-    opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=ctx),
-                                         urllib.request.ProxyHandler({} if local else None))
+    proxied = not local and bool(urllib.request.getproxies().get(parts.scheme)) and not urllib.request.proxy_bypass(host)
+    if allow_private or proxied:    # through an HTTP proxy the address cannot be pinned; the check above still ran
+        handlers = [urllib.request.HTTPSHandler(context=ctx), urllib.request.ProxyHandler(None if proxied else {})]
+    else:
+        handlers = [_PinnedHTTPHandler(), _PinnedHTTPSHandler(context=ctx), urllib.request.ProxyHandler({})]
+    opener = urllib.request.build_opener(_NoRedirect, *handlers)
     hdrs = {"User-Agent": f"OSINT-Vault-webcheck/{VERSION}", "Accept": "text/html,*/*;q=0.8"}
     if origin: hdrs["Origin"] = _WC_ORIGIN
     try:
@@ -2594,14 +2665,16 @@ def _wc_follow(url: str, allow_private: bool, timeout: float, verify: bool = Tru
     return chain, None, url, "Túl sok átirányítás."
 
 
-def _wc_cert(host: str, port: int, timeout: float):
+def _wc_cert(host: str, port: int, timeout: float, allow_private: bool = False):
     """Direct TLS handshake -> ('ok', days_left, not_after, version) | ('invalid', message) | ('unknown', why)."""
     import socket
     import ssl
     import datetime
     try:
-        with socket.create_connection((host, port), timeout=timeout) as sock:
-            with ssl.create_default_context().wrap_socket(sock, server_hostname=host) as s:
+        raw = socket.create_connection((host, port), timeout=timeout) if allow_private else \
+            _pinned_socket(host, port, timeout)
+        with raw as sock:
+            with _wc_tls().wrap_socket(sock, server_hostname=host) as s:
                 cert, ver = s.getpeercert(), s.version()
     except ssl.SSLCertVerificationError as e:
         return ("invalid", e.verify_message or str(e))
@@ -2658,7 +2731,7 @@ def web_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> di
     if cert_bad:
         add("magas", "Érvénytelen TLS-tanúsítvány", cert_bad, "Cserélj érvényes, a domainre kiállított tanúsítványra.", u)
     if is_https and not cert_bad:
-        c = _wc_cert(fp.hostname, fp.port or 443, timeout)
+        c = _wc_cert(fp.hostname, fp.port or 443, timeout, allow_private)
         if c[0] == "invalid":
             add("magas", "Érvénytelen TLS-tanúsítvány", c[1], "Cserélj érvényes, a domainre kiállított tanúsítványra.", final)
         elif c[0] == "ok":
@@ -2747,10 +2820,10 @@ def web_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> di
         add("közepes", "Könyvtárlistázás be van kapcsolva", "<title>Index of /…</title>",
             "Kapcsold ki (nginx: autoindex off; Apache: Options -Indexes).", final)
     if is_https and html:
-        m = re.search(r"<(script|iframe|img|link|audio|video|source)\b[^>]*?\s(?:src|href)\s*=\s*[\"'](http://[^\"']+)", text, re.I)
+        m = _mixed_content(text)
         if m:
             add("alacsony", "Vegyes tartalom: HTTPS-oldal titkosítatlan HTTP-erőforrást tölt be",
-                f"<{m.group(1)} … {m.group(2)[:150]}>", "Az összes erőforrást https://-sel töltsd be.", final)
+                f"<{m[0]} … {m[1][:150]}>", "Az összes erőforrást https://-sel töltsd be.", final)
 
     # ── exposed files (in parallel) ──
     import secrets
@@ -3591,7 +3664,9 @@ function linkify(text) {   // every http(s) URL in the text becomes a link; no H
   const frag = document.createDocumentFragment();
   let last = 0;
   for (const m of text.matchAll(/https?:\/\/[^\s<>"'`]+/g)) {
-    const u = m[0].replace(/[.,;:!?)\]]+$/, ""), h = safeHref(u);
+    let u = m[0];
+    while (u && ".,;:!?)]".includes(u[u.length - 1])) u = u.slice(0, -1);   // linear, no backtracking
+    const h = safeHref(u);
     if (!h) continue;
     frag.append(document.createTextNode(text.slice(last, m.index)), extLink(h, u, "inl"));
     last = m.index + u.length;

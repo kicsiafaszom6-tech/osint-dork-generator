@@ -871,7 +871,8 @@ class TestKnowledgeBaseAndPWA(unittest.TestCase):
         mitre = get("MITRE")                      # section title match -> whole section
         self.assertEqual(len(mitre), 1)
         self.assertEqual(len(mitre[0]["items"]), len(dork.MITRE_RECON))
-        self.assertTrue(any("shodan.io" in (i["url"] or "") for s in get("shodan") for i in s["items"]))
+        hosts = {urllib.parse.urlsplit(i["url"] or "").hostname for s in get("shodan") for i in s["items"]}
+        self.assertIn("www.shodan.io", hosts)
         self.assertEqual(get("zzzznincs"), [])
 
     def test_png_icons(self):
@@ -1539,8 +1540,9 @@ class _SiteHandler(http.server.BaseHTTPRequestHandler):
                 for k, v in (("Content-Type", "text/html"), ("Server", "nginx/1.18.0"), ("X-Powered-By", "PHP/7.4.3"),
                              ("Set-Cookie", "session=abc; Path=/")):
                     self.send_header(k, v)
-                if self.headers.get("Origin"):
-                    self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+                origin = self.headers.get("Origin", "")
+                if re.fullmatch(r"https://[A-Za-z0-9.-]{1,100}", origin):      # reflect any (valid) origin
+                    self.send_header("Access-Control-Allow-Origin", origin)
                     self.send_header("Access-Control-Allow-Credentials", "true")
                 self.end_headers(); self.wfile.write(b"<html><head><title>Index of /</title></head></html>"); return
             self.send_response(404); self.end_headers(); return
@@ -1615,7 +1617,8 @@ class TestWebCheck(unittest.TestCase):
         key, crt = os.path.join(d, "k.pem"), os.path.join(d, "c.pem")
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt,
                         "-days", "2", "-subj", "/CN=localhost"], check=True, capture_output=True)
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(crt, key)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(crt, key)
         r = dork.web_check(self.site("good", ctx) + "/", allow_private=True, timeout=5)
         f = r["findings"][0]
         self.assertEqual((f["level"], f["title"]), ("magas", "Érvénytelen TLS-tanúsítvány"))
@@ -1638,9 +1641,29 @@ class TestWebCheck(unittest.TestCase):
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), R)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.servers.append(srv)
-        with mock.patch.object(dork, "_wc_public_ip", lambda h, ap: None if h == "127.0.0.1" else "Nem publikus cím"):
+        # pretend 127.0.0.1 is public: the redirect target 10.1.2.3 must still be refused (checked on every hop)
+        real = dork._wc_check_host
+        with mock.patch.object(dork, "_wc_check_host", lambda h: ("127.0.0.1", None) if h == "127.0.0.1" else real(h)):
             r = dork.web_check(f"http://127.0.0.1:{srv.server_address[1]}/")
-        self.assertIn("Nem publikus cím", r["error"])
+        self.assertIn("Nem publikus cím (10.1.2.3)", r["error"])
+
+    def test_dns_rebinding_pinned(self):
+        """The connection goes to the address that passed the check, never to a second DNS answer."""
+        import http.server, threading, socket as so
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SiteHandler); srv.mode = "good"
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.servers.append(srv)
+        answers = []
+
+        def fake_getaddrinfo(host, *a, **k):     # 1st answer public, every later one private (rebinding)
+            answers.append(host)
+            ip = "93.184.216.34" if len(answers) == 1 else "127.0.0.1"
+            return [(so.AF_INET, so.SOCK_STREAM, 6, "", (ip, 0))]
+        with mock.patch("socket.getaddrinfo", fake_getaddrinfo), \
+                mock.patch.object(dork.urllib.request, "getproxies", lambda: {}):
+            st, h, body, e = dork._wc_fetch(f"http://rebind.example:{srv.server_address[1]}/", False, 3)
+        self.assertIsNone(st)
+        self.assertIn("Nem publikus cím (127.0.0.1)", e)
 
     def test_web_route_and_cli(self):
         base = self.site("vuln")
