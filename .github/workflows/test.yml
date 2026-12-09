@@ -118,6 +118,9 @@ jobs:
           python -c "import dork; dork._DOH = dork._DOH[1:]; r = dork.dns_query('python.org', 'A'); print(r); assert r.get('answers'), r"
           echo "::endgroup::"
           echo "::group::doctor (all outside sources + self-test)"; python dork.py --doctor || [ $? -eq 2 ]; echo "::endgroup::"
+          echo "::group::screenshot (free service, real page)"
+          python dork.py --screenshot python.org shot.jpg && python -c "import sys; b=open('shot.jpg','rb').read(); print(len(b), b[:4]); sys.exit(0 if len(b) > 3000 else 1)" || echo "::warning::screenshot service did not answer"
+          echo "::endgroup::"
 
   mass-test:
     # 400 000 random and hostile inputs against every web route and function, plus 100 000 property checks.

@@ -117,7 +117,19 @@ a hash egyirányú, nem visszafejthető.
 A kapcsolós mód nem törli a képernyőt és nem vár Enterre, így a kimenet fájlba vagy csővezetékbe irányítható
 (pl. `python3 dork.py --list > dorkok.txt`). A színeket a `NO_COLOR=1` környezeti változó kapcsolja ki.
 
-## Webes felület (v3.3)
+## Webes felület (v3.4)
+
+**Megjelenés (v3.4):** alapból **sötét mód**, hogy ne vakítson. A fejléc hold/nap gombja (vagy a **T** billentyű) egy kattintással vált sötét és világos között. A ⚙ gomb (Munka → Megjelenés) további beállításai:
+
+- **7 téma:** sötét, fekete (OLED), tompított szürke, éjszakai (meleg, kevés kék fény), papír (szépia), világos, vagy a gép beállítása szerint;
+- **betűméret** 80–200% (gombbal vagy a `+` / `-` / `0` billentyűkkel);
+- **6 kiemelőszín**;
+- **erősebb kontraszt**, tágasabb sorköz, aláhúzott linkek, jól olvasható vagy diszlexiabarát betűtípus;
+- az **animációk** (beúszó kezdőlap, csempék, oldalváltás, töltésjelző sáv) kikapcsolhatók.
+
+A beállítás a böngészőben marad meg, a szerverre nem kerül.
+
+**Weboldal-ellenőrző:** megmutatja a **sebezhetőség százalékát** (100 − pontszám, kitöltődő sávval), és **képernyőképet** készít a vizsgált oldalról. A képet egy ingyenes külső szolgáltatás készíti (WordPress.com mShots, tartalék: thum.io); csak publikus címről, és a cím hozzájuk kerül. Parancssorból: `python3 dork.py --screenshot example.com [fájl.jpg]`.
 
 **Mindig friss:** a nyitva hagyott oldal 5 percenként (és amikor visszaváltasz a lapra) megnézi, van-e új verzió a szerveren. Ha van, alul megjelenik az „Új verzió érhető el – Frissítés” sáv; ha a lap a háttérben volt, magától újratölt. A kedvencek és a napló megmaradnak.
 

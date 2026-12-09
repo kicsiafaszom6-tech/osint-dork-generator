@@ -15,7 +15,7 @@ Sources:
 """
 import sys, os, io, re, csv, json, platform, shutil, subprocess, webbrowser, urllib.parse, urllib.request, urllib.error
 import http.client
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 try:
     sys.stdout.reconfigure(encoding='utf-8')
@@ -26,7 +26,7 @@ if os.name == 'nt':
     os.system('')
 
 
-VERSION = "3.3"
+VERSION = "3.4"
 
 
 # ── Colors ─────────────────────────────────────────────
@@ -765,6 +765,7 @@ def action_help():
         ("--time <érték>", "időbélyeg: Unix, FILETIME, WebKit, ISO, e-mail dátum, most"),
         ("--note <szöveg>", "bejegyzés a nyomozási naplóba (--notes: kiírja)"),
         ("--webcheck <url>", "weboldal biztonsági ellenőrzése: csak ellenőrzött hibák, bizonyítékkal"),
+        ("--screenshot <url> [fájl]", "képernyőkép egy weboldalról (ingyenes külső szolgáltatás készíti)"),
         ("--subdomains <domain>", "aldomainek tanúsítvány-naplókból (crt.sh)"),
         ("--wayback <domain>", "Wayback Machine: első/utolsó mentés, évek, elfelejtett fájlok"),
         ("--robots <url>", "robots.txt szabályok + sitemap URL-ek, érdekes útvonalak"),
@@ -3469,6 +3470,7 @@ def web_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> di
     grade = "A" if score >= 90 else "B" if score >= 80 else "C" if score >= 65 else "D" if score >= 50 else "F"
     if any(f["level"] == "magas" for f in findings) and grade in ("A", "B", "C"): grade = "D"
     return {"input": raw, "final_url": final, "status": status, "chain": chain, "grade": grade, "score": score,
+            "risk": risk_percent(score),
             "findings": findings, "passed": passed, "unknown": unknown,
             "server": server or None, "tech": detect_tech(headers, body), "intel": intel}
 
@@ -3502,6 +3504,79 @@ def intel_lines(i: Optional[dict]) -> List[str]:
     return L
 
 
+# ── website screenshot (free, no key): rendered by WordPress.com mShots, fallback thum.io ──
+_SHOT_CACHE: Dict[str, Tuple[float, bytes, str]] = {}
+_SHOT_TTL = 1800
+
+
+def _img_type(b: Optional[bytes]) -> Optional[str]:
+    if not b: return None
+    if b[:3] == b"\xff\xd8\xff": return "image/jpeg"
+    if b[:8] == b"\x89PNG\r\n\x1a\n": return "image/png"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP": return "image/webp"
+    if b[:6] in (b"GIF87a", b"GIF89a"): return "image/gif"
+    return None
+
+
+def site_screenshot(raw: str, width: int = 1280, wait: float = 24.0, _sleep=None) -> dict:
+    """Screenshot of a public web page -> {"image": bytes, "type": mime, "source": name} or {"error": ...}.
+    The page is opened by a free screenshot service, not by this machine: the address is sent to that service."""
+    import time
+    sleep = _sleep or time.sleep
+    u = refang((raw or "").strip())
+    if not u or re.search(r"\s", u) or len(u) > 2000: return {"error": "Érvénytelen cím."}
+    if not re.match(r"(?i)https?://", u): u = "https://" + u
+    try:
+        p = urllib.parse.urlsplit(u)
+        host = (p.hostname or "").rstrip(".")
+        p.port
+    except ValueError:
+        return {"error": "Érvénytelen cím."}
+    if not host or "." not in host or p.username or p.password:
+        return {"error": "Érvénytelen cím."}
+    why = _wc_check_host(host)[1]          # only public sites: no internal address ever leaves for the service
+    if why: return {"error": why}
+    width = max(320, min(1600, int(width or 1280)))
+    key = f"{width}|{u}"
+    hit = _SHOT_CACHE.get(key)
+    if hit and time.time() - hit[0] < _SHOT_TTL:
+        return {"image": hit[1], "type": hit[2], "source": "gyorsítótár", "url": u}
+    q = urllib.parse.quote(u, safe="")
+    shot, src, last = None, None, "a képernyőkép-szolgáltatás nem válaszolt"
+    deadline = time.time() + wait
+    while True:                            # mShots answers a placeholder GIF until the picture is ready
+        b, e = _http_get(f"https://s.wordpress.com/mshots/v1/{q}?w={width}&h={width * 3 // 4}", timeout=15,
+                         limit=6000000, cache=False, retries=0, headers={"Accept": "image/*"})
+        t = _img_type(b)
+        if t and t != "image/gif" and len(b) > 3000:
+            shot, src = (b, t), "WordPress.com mShots"
+            break
+        last = e or last
+        if e or time.time() + 3 > deadline: break
+        sleep(3)
+    if not shot:
+        b, e = _http_get(f"https://image.thum.io/get/width/{width}/crop/{width * 3 // 4}/noanimate/{u}", timeout=25,
+                         limit=6000000, cache=False, retries=1, headers={"Accept": "image/*"})
+        t = _img_type(b)
+        if t and len(b) > 3000: shot, src = (b, t), "thum.io"
+        else: last = e or last
+    if not shot: return {"error": f"Nem sikerült képernyőképet készíteni: {last}"}
+    if len(_SHOT_CACHE) > 40:
+        for k in sorted(_SHOT_CACHE, key=lambda k: _SHOT_CACHE[k][0])[:20]: _SHOT_CACHE.pop(k, None)
+    _SHOT_CACHE[key] = (time.time(), shot[0], shot[1])
+    return {"image": shot[0], "type": shot[1], "source": src, "url": u}
+
+
+def risk_percent(score: int) -> int:
+    """Webcheck score (100 = no verified problem) -> vulnerability percentage."""
+    return max(0, min(100, 100 - int(score)))
+
+
+def risk_label(pct: int) -> str:
+    return ("nagyon magas" if pct >= 50 else "magas" if pct >= 35 else "közepes" if pct >= 20
+            else "alacsony" if pct >= 10 else "minimális")
+
+
 def action_webcheck(raw: Optional[str] = None, result: Optional[dict] = None):
     header()
     print(f"{C.BOLD}  WEBOLDAL-ELLENŐRZŐ{C.RESET} {C.GRAY}— csak ellenőrzött tények, bizonyítékkal{C.RESET}\n")
@@ -3515,7 +3590,9 @@ def action_webcheck(raw: Optional[str] = None, result: Optional[dict] = None):
         err(r["error"]); pause(); return
     hops = " → ".join(f"{u} ({s})" for s, u in r["chain"])
     print(f"  {C.GRAY}Lánc:{C.RESET} {hops}")
-    print(f"  {C.BOLD}Értékelés: {r['grade']}{C.RESET} {C.GRAY}({r['score']}/100){C.RESET}\n")
+    rc = C.RED if r["risk"] >= 35 else C.YELLOW if r["risk"] >= 10 else C.GREEN
+    print(f"  {C.BOLD}Értékelés: {r['grade']}{C.RESET} {C.GRAY}({r['score']}/100){C.RESET}   "
+          f"{C.BOLD}Sebezhetőség: {rc}{r['risk']}%{C.RESET} {C.GRAY}({risk_label(r['risk'])}){C.RESET}\n")
     color = {"magas": C.RED, "közepes": C.YELLOW, "alacsony": C.CYAN}
     for f in r["findings"]:
         print(f"  {color[f['level']]}[{f['level'].upper()}]{C.RESET} {C.BOLD}{f['title']}{C.RESET}")
@@ -5098,7 +5175,7 @@ def report_markdown(rep: dict) -> str:
     L += ["", "## Weboldal", ""]
     if "error" in wc: L.append(f"_Nem sikerült: {esc(wc['error'])}_")
     else:
-        L.append(f"- Végső cím: {esc(wc['final_url'])} (HTTP {wc['status']}), értékelés: **{esc(wc['grade'])}** ({wc['score']}/100)")
+        L.append(f"- Végső cím: {esc(wc['final_url'])} (HTTP {wc['status']}), értékelés: **{esc(wc['grade'])}** ({wc['score']}/100), sebezhetőség: **{risk_percent(wc['score'])}%** ({risk_label(risk_percent(wc['score']))})")
         if wc.get("tech"): L.append("- Technológiák: " + ", ".join(esc(t["name"] if isinstance(t, dict) else t[0]) for t in wc["tech"]))
         for f in wc["findings"]:
             L.append(f"- **{f['level'].upper()}**: {esc(f['title'])}")
@@ -6326,11 +6403,36 @@ WEB_PAGE = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>The OSINT Vault — Dork Generator</title>
-<meta name="theme-color" content="#0b1017" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f6f8fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b1017" id="theme-color">
+<meta name="color-scheme" content="dark light">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" type="image/png" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<script>
+// Appearance (theme, text size, contrast …) is applied before the first paint, so nothing flashes white.
+const UI_KEY = "osint-ui", UI_DEFAULT = {theme: "dark", size: 100, contrast: false, spacing: false, font: "system", motion: false, accent: "blue", underline: false};
+const UI_BG = {dark: "#0b1017", black: "#000000", dim: "#1d232b", warm: "#17120d", light: "#f6f8fb", sepia: "#f4ecd8"};
+function uiLoad() {
+  try { const v = JSON.parse(localStorage.getItem(UI_KEY) || "{}"); return Object.assign({}, UI_DEFAULT, v && typeof v === "object" ? v : {}); }
+  catch (_) { return Object.assign({}, UI_DEFAULT); }
+}
+function uiApply(ui) {
+  const r = document.documentElement;
+  let theme = UI_BG[ui.theme] ? ui.theme : (ui.theme === "auto" ? "auto" : "dark");
+  if (theme === "auto") theme = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  r.dataset.theme = theme;
+  r.dataset.contrast = ui.contrast ? "more" : "";
+  r.dataset.spacing = ui.spacing ? "wide" : "";
+  r.dataset.font = ["system", "readable", "dyslexic", "mono"].includes(ui.font) ? ui.font : "system";
+  r.dataset.motion = ui.motion ? "reduce" : "";
+  r.dataset.accent = ["blue", "green", "purple", "orange", "pink", "red"].includes(ui.accent) ? ui.accent : "blue";
+  r.dataset.underline = ui.underline ? "1" : "";
+  const size = Math.min(200, Math.max(80, Number(ui.size) || 100));
+  r.style.setProperty("--zoom", String(size / 100));
+  const m = document.getElementById("theme-color"); if (m) m.content = UI_BG[theme];
+}
+uiApply(uiLoad());
+</script>
 <style>
 :root{
   --bg:#0b1017;--surface:#111821;--surface-2:#16202c;--code-bg:#0d141c;
@@ -6341,16 +6443,39 @@ WEB_PAGE = r"""<!DOCTYPE html>
   --mono:ui-monospace,"SF Mono","JetBrains Mono",Consolas,"Liberation Mono",monospace;
   color-scheme:dark;
 }
-@media (prefers-color-scheme: light){
-  :root{
-    --bg:#f6f8fb;--surface:#ffffff;--surface-2:#f0f4f8;--code-bg:#f3f7fb;
-    --line:#dde5ee;--line-strong:#c7d3e0;--text:#0f1a26;--mute:#566577;--faint:#8494a6;
-    --accent:#0284c7;--accent-ink:#ffffff;--accent-soft:rgba(2,132,199,.10);
-    --ok:#15803d;--warn:#b45309;--err:#b91c1c;
-    --shadow:0 1px 2px rgba(15,26,38,.06),0 8px 24px -18px rgba(15,26,38,.25);
-    color-scheme:light;
-  }
-}
+/* ── themes (Beállítások → Megjelenés). Default: dark ── */
+html[data-theme=black]{--bg:#000;--surface:#0a0d11;--surface-2:#11161c;--code-bg:#06080b;--line:#1a222c;--line-strong:#27323f}
+html[data-theme=dim]{--bg:#1d232b;--surface:#252c35;--surface-2:#2b333d;--code-bg:#20262e;--line:#353e4a;--line-strong:#46515f;
+  --text:#d5dde6;--mute:#9aa7b6;--faint:#75818f}
+html[data-theme=warm]{--bg:#17120d;--surface:#1f1912;--surface-2:#272017;--code-bg:#1b1510;--line:#352b1f;--line-strong:#4a3c2b;
+  --text:#eadfcb;--mute:#b3a48b;--faint:#857761;--ok:#a3c97a;--warn:#e6b450;--err:#e98a6f}
+html[data-theme=light],html[data-theme=sepia]{
+  --bg:#f6f8fb;--surface:#ffffff;--surface-2:#f0f4f8;--code-bg:#f3f7fb;
+  --line:#dde5ee;--line-strong:#c7d3e0;--text:#0f1a26;--mute:#566577;--faint:#7a8a9c;
+  --accent-ink:#ffffff;--ok:#15803d;--warn:#b45309;--err:#b91c1c;
+  --shadow:0 1px 2px rgba(15,26,38,.06),0 8px 24px -18px rgba(15,26,38,.25);
+  color-scheme:light}
+html[data-theme=sepia]{--bg:#f4ecd8;--surface:#fbf6ea;--surface-2:#efe5cd;--code-bg:#f1e8d2;--line:#e0d3b5;--line-strong:#cdbd98;
+  --text:#3b2f1e;--mute:#6b5a40;--faint:#8c7a5c}
+/* accent colours: the dark themes use the bright shade, the light ones the deep shade */
+html{--a-blue:#38bdf8;--a-green:#4ade80;--a-purple:#a78bfa;--a-orange:#fb923c;--a-pink:#f472b6;--a-red:#f87171}
+html[data-theme=light],html[data-theme=sepia]{--a-blue:#0369a1;--a-green:#15803d;--a-purple:#6d28d9;--a-orange:#c2410c;--a-pink:#be185d;--a-red:#b91c1c}
+html[data-theme=warm]{--a-blue:#e0a458}
+html[data-accent=green]{--accent:var(--a-green)}html[data-accent=purple]{--accent:var(--a-purple)}html[data-accent=orange]{--accent:var(--a-orange)}
+html[data-accent=pink]{--accent:var(--a-pink)}html[data-accent=red]{--accent:var(--a-red)}
+html[data-accent=blue]{--accent:var(--a-blue)}
+html[data-accent]{--accent-soft:color-mix(in srgb,var(--accent) 13%,transparent)}
+/* more contrast: brighter text and borders */
+html[data-contrast=more]{--text:#ffffff;--mute:#d3dce7;--faint:#aab7c6;--line:#4a5b6e;--line-strong:#6d8197}
+html[data-contrast=more][data-theme=light],html[data-contrast=more][data-theme=sepia]{--text:#000;--mute:#1f2a36;--faint:#3d4a58;--line:#8796a8;--line-strong:#5b6b7e}
+html[data-spacing=wide] body{line-height:1.85;letter-spacing:.02em;word-spacing:.08em}
+html[data-spacing=wide] p,html[data-spacing=wide] li{max-width:75ch}
+html[data-font=readable] body{font-family:"Atkinson Hyperlegible",Verdana,"DejaVu Sans",Tahoma,sans-serif}
+html[data-font=dyslexic] body{font-family:"OpenDyslexic","Lexend","Comic Neue","Comic Sans MS",Verdana,sans-serif;letter-spacing:.03em;word-spacing:.12em}
+html[data-font=mono] body{font-family:var(--mono)}
+html[data-underline="1"] main a{text-decoration:underline!important;text-underline-offset:2px}
+html[data-motion=reduce] *,html[data-motion=reduce] *::before,html[data-motion=reduce] *::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}
+body{zoom:var(--zoom,1)}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
@@ -6408,7 +6533,7 @@ main{padding:22px 28px 48px;min-width:0}
 .group-head{display:flex;align-items:baseline;gap:10px;margin:0 0 12px;flex-wrap:wrap}
 .group-head h2{margin:0;font-size:17px}
 .group-head span{color:var(--mute);font-size:13.5px}
-.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:12px}
 .tile{display:flex;gap:12px;align-items:flex-start;text-align:left;width:100%;padding:14px;border-radius:var(--radius);
   background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow);color:var(--text);font:inherit;cursor:pointer;
   transition:border-color .15s,transform .15s}
@@ -6416,6 +6541,7 @@ main{padding:22px 28px 48px;min-width:0}
 .tile:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .tile .ic{width:38px;height:38px;flex:none;border-radius:10px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent)}
 .tile .ic svg{width:20px;height:20px}
+.tile{min-width:0}.tile > span{min-width:0}.tile b,.tile small{overflow-wrap:anywhere}
 .tile b{display:block;font-size:14.5px;font-weight:600}
 .tile small{display:block;color:var(--mute);font-size:13px;margin-top:2px;line-height:1.4}
 .chips{display:flex;gap:8px;flex-wrap:wrap}
@@ -6431,6 +6557,14 @@ main{padding:22px 28px 48px;min-width:0}
 .btn.primary:hover{filter:brightness(1.08);color:var(--accent-ink)}
 .btn[disabled]{opacity:.6;cursor:wait}
 .grade{display:flex;align-items:center;gap:14px}
+.riskcard .risk-top{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.risk-pct{font-size:34px;line-height:1;font-weight:800;font-variant-numeric:tabular-nums}
+.risk-pct.magas{color:var(--err)}.risk-pct.közepes{color:var(--warn)}.risk-pct.alacsony{color:var(--ok)}
+.meter{height:10px;border-radius:99px;background:var(--surface-2);border:1px solid var(--line);overflow:hidden;margin:10px 0 6px}
+.meter i{display:block;height:100%;border-radius:99px}
+.meter i.magas{background:var(--err)}.meter i.közepes{background:var(--warn)}.meter i.alacsony{background:var(--ok)}
+figure.shot{margin:0 0 12px}
+figure.shot img{display:block;width:100%;height:auto;border-radius:10px;border:1px solid var(--line);margin:6px 0 8px;background:var(--surface-2)}
 .grade .g{width:54px;height:54px;flex:none;border-radius:14px;display:grid;place-items:center;font-size:28px;font-weight:700}
 .grade .g.A,.grade .g.B{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
 .grade .g.C,.grade .g.D{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
@@ -6442,6 +6576,27 @@ main{padding:22px 28px 48px;min-width:0}
 .lvl.közepes{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
 .lvl.alacsony{background:var(--accent-soft);color:var(--accent)}
 
+.icon-btn{display:inline-flex;align-items:center;justify-content:center;flex:none;width:38px;height:38px;padding:0;border-radius:10px;
+  border:1px solid var(--line-strong);background:var(--surface);color:var(--text);cursor:pointer}
+.icon-btn:hover{color:var(--accent);border-color:var(--accent)}
+.engine + .icon-btn{margin-left:2px}
+#tab-ui .panel > .cat:first-child{margin-top:0}
+.choices{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
+.choices label{margin:0;display:flex;align-items:center;gap:8px;padding:9px 12px;border:1px solid var(--line-strong);border-radius:10px;
+  background:var(--surface);color:var(--text);font-size:14px;cursor:pointer}
+.choices input{accent-color:var(--accent);margin:0;width:auto;flex:none;padding:0}
+.choices label:has(input:checked){border-color:var(--accent);background:var(--accent-soft);box-shadow:0 0 0 1px var(--accent) inset}
+.swatch{width:18px;height:18px;border-radius:50%;flex:none;border:1px solid rgba(127,127,127,.4)}
+.opt{display:flex;align-items:flex-start;gap:10px;padding:10px 0;border-top:1px solid var(--line);color:var(--text);font-size:14.5px;margin:0;cursor:pointer}
+.opt:first-child{border-top:0}
+.opt input{margin-top:4px;width:18px;height:18px;accent-color:var(--accent);flex:none}
+.opt small{display:block;color:var(--mute);font-size:13px}
+.size-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.size-row input[type=range]{flex:1 1 120px;min-width:0;accent-color:var(--accent);padding:0;height:28px;border:0;background:none}
+.size-row output{min-width:56px;font-weight:600;font-variant-numeric:tabular-nums}
+.ui-preview{border:1px dashed var(--line-strong);border-radius:var(--radius);padding:14px 16px;background:var(--surface)}
+.ui-preview p{margin:4px 0}
+.ui-preview a{color:var(--accent)}
 nav.side a.logout{display:flex;align-items:center;gap:10px;margin-top:14px;padding:9px 12px;border-radius:10px;color:var(--mute);text-decoration:none;font-size:14.5px}
 nav.side a.logout[hidden]{display:none}
 nav.side a.logout:hover{background:var(--accent-soft);color:var(--accent)}
@@ -6499,7 +6654,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);
 select{appearance:none;-webkit-appearance:none;cursor:pointer;
   background-image:linear-gradient(45deg,transparent 50%,var(--mute) 50%),linear-gradient(135deg,var(--mute) 50%,transparent 50%);
   background-position:calc(100% - 15px) 50%,calc(100% - 10px) 50%;background-size:5px 5px;background-repeat:no-repeat}
-.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px 14px}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px 14px}
 .panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px;box-shadow:var(--shadow);margin-bottom:14px}
 .seg{display:inline-flex;padding:3px;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;margin:12px 0 2px}
 .seg label{margin:0;display:flex;align-items:center;gap:6px;padding:6px 14px;border-radius:8px;color:var(--mute);
@@ -6543,7 +6698,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font:13px/1.55 va
 .cat{display:flex;align-items:center;gap:8px;color:var(--text);font-weight:600;font-size:13px;letter-spacing:.04em;
   text-transform:uppercase;margin:22px 0 10px}
 .cat::after{content:"";flex:1;height:1px;background:var(--line)}
-.list{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:0 12px;align-items:start}
+.list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr));gap:0 12px;align-items:start}
 .list > .cat{grid-column:1/-1}
 
 /* ── messages ── */
@@ -6591,13 +6746,57 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   .scrim[hidden]{display:none}
   body.menu-open{overflow:hidden}
   nav.side button{font-size:15px;padding:10px 10px}
+  #ui-btn{display:none}
+  .icon-btn{width:40px;height:40px}
+  .top-in{flex-wrap:wrap}
+  .engine{flex:0 1 auto;min-width:0}
+  .engine select{max-width:42vw}
   .hero h1{font-size:23px}
   .tiles{grid-template-columns:1fr}
   main{padding:18px 14px 40px}
   .sec-head h2{font-size:20px}
   .list{grid-template-columns:1fr}
 }
-@media (prefers-reduced-motion: reduce){*{transition:none!important}}
+/* ── animations (off: Megjelenés → „Animációk kikapcsolása”, or the system's reduce-motion setting) ── */
+@keyframes fadeUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+@keyframes popIn{from{opacity:0;transform:translateY(10px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes glow{0%,100%{transform:translate(0,0) scale(1);opacity:.6}50%{transform:translate(24px,-8px) scale(1.12);opacity:1}}
+@keyframes shine{to{background-position:-200% 0}}
+@keyframes ring{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 50%,transparent)}100%{box-shadow:0 0 0 14px transparent}}
+@keyframes busy{from{transform:translateX(-100%)}to{transform:translateX(330%)}}
+@keyframes skel{to{background-position:-200% 0}}
+body{transition:background-color .35s ease,color .35s ease}
+main > section:not([hidden]){animation:fadeUp .35s cubic-bezier(.2,.7,.2,1) both}
+.hero{position:relative;isolation:isolate}
+.hero::before{content:"";position:absolute;z-index:-1;inset:-36px 0 auto 0;height:230px;pointer-events:none;
+  background:radial-gradient(38% 60% at 18% 45%,color-mix(in srgb,var(--accent) 24%,transparent),transparent 70%),
+             radial-gradient(30% 55% at 72% 30%,color-mix(in srgb,var(--a-purple) 18%,transparent),transparent 70%);
+  filter:blur(12px);animation:glow 12s ease-in-out infinite}
+.hero > *{animation:fadeUp .6s cubic-bezier(.2,.7,.2,1) both}
+.hero > :nth-child(2){animation-delay:.08s}.hero > :nth-child(3){animation-delay:.16s}
+.hero h1{background:linear-gradient(90deg,var(--text) 0%,var(--text) 35%,var(--accent) 50%,var(--text) 65%,var(--text) 100%);
+  background-size:200% auto;-webkit-background-clip:text;background-clip:text;color:transparent;
+  animation:fadeUp .6s cubic-bezier(.2,.7,.2,1) both,shine 7s linear 1s infinite}
+.tile{animation:popIn .45s cubic-bezier(.2,.7,.2,1) both;animation-delay:calc(var(--i,0) * 22ms + 120ms);
+  transition:border-color .2s,transform .2s,box-shadow .2s}
+.tile:hover{transform:translateY(-3px);box-shadow:var(--shadow),0 10px 28px -14px color-mix(in srgb,var(--accent) 60%,transparent)}
+.tile .ic{transition:transform .25s cubic-bezier(.3,1.6,.5,1)}
+.tile:hover .ic{transform:scale(1.1) rotate(-5deg)}
+.btn,.icon-btn,.chip{transition:border-color .15s,color .15s,background-color .15s,transform .12s}
+.btn:active,.icon-btn:active,.tile:active,.chip:active{transform:scale(.96)}
+.card{animation:popIn .35s cubic-bezier(.2,.7,.2,1) both}
+#wc-out > .card:nth-child(2),#wc-out > .card:nth-child(3){animation-delay:.08s}
+.logo{animation:ring 1.8s ease-out .4s 3}
+#theme-btn svg{transition:transform .5s cubic-bezier(.3,1.4,.5,1)}
+#theme-btn:hover svg{transform:rotate(40deg)}
+#ui-btn:hover svg{transform:rotate(90deg);transition:transform .5s}
+nav.side button{transition:background-color .15s,color .15s,padding-left .15s}
+nav.side button:hover{padding-left:16px}
+.meter i{width:0;transition:width 1.1s cubic-bezier(.2,.7,.2,1)}
+#busy{position:fixed;top:0;left:0;right:0;height:3px;z-index:60;overflow:hidden;pointer-events:none}
+#busy i{display:block;width:30%;height:100%;border-radius:3px;background:linear-gradient(90deg,transparent,var(--accent),transparent);animation:busy 1.1s ease-in-out infinite}
+.skel{height:240px;border-radius:10px;margin:6px 0 8px;background:linear-gradient(90deg,var(--surface-2) 30%,color-mix(in srgb,var(--accent) 10%,var(--surface-2)) 50%,var(--surface-2) 70%);background-size:200% 100%;animation:skel 1.4s linear infinite}
+@media (prefers-reduced-motion: reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
 </style>
 </head>
 <body>
@@ -6642,6 +6841,9 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <symbol id="i-puzzle" viewBox="0 0 24 24"><path d="M10 3h4v3a2 2 0 1 0 4 0V3h3v7h-3a2 2 0 1 0 0 4h3v7h-7v-3a2 2 0 1 0-4 0v3H3v-7h3a2 2 0 1 0 0-4H3V3z"/></symbol>
   <symbol id="i-rune" viewBox="0 0 24 24"><path d="M8 3v18M8 7l8-4M8 12l8-4"/></symbol>
   <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 2-6h6"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
 </svg>
 
@@ -6652,7 +6854,10 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
     <div><b>THE OSINT VAULT</b><small>Dork Generator · helyi futtatás</small></div>
   </div>
   <label class="engine"><span>Kereső</span><select id="engine" aria-label="Keresőmotor"></select></label>
+  <button type="button" class="icon-btn" id="theme-btn" aria-label="Sötét / világos mód" title="Sötét / világos mód (T)"><svg class="i"><use href="#i-moon"/></svg></button>
+  <button type="button" class="icon-btn" id="ui-btn" aria-label="Megjelenés beállításai" title="Megjelenés: téma, betűméret, kontraszt"><svg class="i"><use href="#i-gear"/></svg></button>
 </div></header>
+<div id="busy" hidden aria-hidden="true"><i></i></div>
 
 <div class="layout">
 <nav class="side" id="side" role="tablist" aria-label="Funkciók">
@@ -6709,6 +6914,7 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <button data-tab="ref" data-desc="Módszertan, eszközök, jogi háttér"><svg class="i"><use href="#i-book"/></svg>Tudástár</button>
   <button data-tab="export" data-desc="Dorkok letöltése txt / md / csv / json"><svg class="i"><use href="#i-down"/></svg>Export</button>
   <button data-tab="health" data-desc="Minden forrás működik? Automatikus javítás"><svg class="i"><use href="#i-pulse"/></svg>Rendszerállapot</button>
+  <button data-tab="ui" data-desc="Sötét / világos téma, betűméret, kontraszt"><svg class="i"><use href="#i-gear"/></svg>Megjelenés</button>
   <a class="logout" id="logout" href="/logout" hidden><svg class="i"><use href="#i-arrow"/></svg>Kilépés</a>
 </nav>
 <div class="scrim" id="scrim" hidden></div>
@@ -7097,6 +7303,65 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <div id="health-out"></div>
 </section>
 
+<section id="tab-ui" hidden>
+  <div class="sec-head"><h2>Megjelenés</h2>
+    <p>Téma, betűméret, kontraszt és olvashatóság. Minden azonnal érvényes, és ezen a gépen megmarad (a böngészőben tárolódik, sehova nem küldődik). Gyors váltás bárhol: a fejléc hold/nap gombja, vagy a <b>T</b> billentyű.</p></div>
+  <div class="panel">
+    <span class="cat">Téma</span>
+    <div class="choices" role="radiogroup" aria-label="Téma">
+      <label><input type="radio" name="ui-theme" value="dark"><span class="swatch" style="background:#0b1017"></span>Sötét</label>
+      <label><input type="radio" name="ui-theme" value="black"><span class="swatch" style="background:#000000"></span>Fekete (OLED)</label>
+      <label><input type="radio" name="ui-theme" value="dim"><span class="swatch" style="background:#1d232b"></span>Tompított szürke</label>
+      <label><input type="radio" name="ui-theme" value="warm"><span class="swatch" style="background:#17120d"></span>Éjszakai (meleg, kevés kék fény)</label>
+      <label><input type="radio" name="ui-theme" value="sepia"><span class="swatch" style="background:#f4ecd8"></span>Papír (szépia)</label>
+      <label><input type="radio" name="ui-theme" value="light"><span class="swatch" style="background:#f6f8fb"></span>Világos</label>
+      <label><input type="radio" name="ui-theme" value="auto"><span class="swatch" style="background:linear-gradient(135deg,#0b1017 50%,#f6f8fb 50%)"></span>A gép beállítása szerint</label>
+    </div>
+  </div>
+  <div class="panel">
+    <span class="cat">Betűméret</span>
+    <div class="size-row">
+      <button type="button" class="btn small" id="ui-size-down" aria-label="Kisebb betű">A−</button>
+      <input type="range" id="ui-size" min="80" max="200" step="10" aria-label="Betűméret százalékban">
+      <button type="button" class="btn small" id="ui-size-up" aria-label="Nagyobb betű">A+</button>
+      <output id="ui-size-out" for="ui-size">100%</output>
+    </div>
+    <p class="note"><span>Billentyűvel is: <b>+</b> nagyobb, <b>−</b> kisebb, <b>0</b> alaphelyzet (ha nem szövegmezőben vagy).</span></p>
+  </div>
+  <div class="panel">
+    <span class="cat">Kiemelőszín</span>
+    <div class="choices" role="radiogroup" aria-label="Kiemelőszín">
+      <label><input type="radio" name="ui-accent" value="blue"><span class="swatch" style="background:#38bdf8"></span>Kék</label>
+      <label><input type="radio" name="ui-accent" value="green"><span class="swatch" style="background:#4ade80"></span>Zöld</label>
+      <label><input type="radio" name="ui-accent" value="purple"><span class="swatch" style="background:#a78bfa"></span>Lila</label>
+      <label><input type="radio" name="ui-accent" value="orange"><span class="swatch" style="background:#fb923c"></span>Narancs</label>
+      <label><input type="radio" name="ui-accent" value="pink"><span class="swatch" style="background:#f472b6"></span>Rózsaszín</label>
+      <label><input type="radio" name="ui-accent" value="red"><span class="swatch" style="background:#f87171"></span>Piros</label>
+    </div>
+  </div>
+  <div class="panel">
+    <span class="cat">Olvashatóság</span>
+    <label class="opt"><input type="checkbox" id="ui-contrast"><span>Erősebb kontraszt<small>Fehérebb szöveg, jobban látható keretek – gyengénlátóknak, napfényben.</small></span></label>
+    <label class="opt"><input type="checkbox" id="ui-spacing"><span>Tágasabb sorköz és betűköz<small>Könnyebb követni a sorokat, kevésbé fárad a szem.</small></span></label>
+    <label class="opt"><input type="checkbox" id="ui-underline"><span>Linkek aláhúzása<small>Nem csak színnel különülnek el (színtévesztőknek).</small></span></label>
+    <label class="opt"><input type="checkbox" id="ui-motion"><span>Animációk kikapcsolása<small>Nincs csúszó menü és áttűnés.</small></span></label>
+    <div style="padding-top:10px;border-top:1px solid var(--line)"><label for="ui-font">Betűtípus</label>
+      <select id="ui-font">
+        <option value="system">Rendszer alapértelmezett</option>
+        <option value="readable">Jól olvasható (Verdana-szerű)</option>
+        <option value="dyslexic">Diszlexiabarát</option>
+        <option value="mono">Írógép (fix szélességű)</option>
+      </select></div>
+  </div>
+  <div class="panel ui-preview" aria-label="Előnézet">
+    <span class="cat">Előnézet</span>
+    <p><b>Így néz ki a szöveg.</b> Árvíztűrő tükörfúrógép – 0123456789.</p>
+    <p class="desc">Halványabb leírás, mint a találatok alatt.</p>
+    <p><a href="#ui">Ez egy link</a> · <span class="lvl magas">MAGAS</span><span class="lvl közepes">KÖZEPES</span><span class="lvl alacsony">ALACSONY</span></p>
+  </div>
+  <div class="acts"><button type="button" class="btn" id="ui-reset">Alaphelyzet (sötét, 100%)</button></div>
+</section>
+
 <section id="tab-evid" hidden>
   <div class="sec-head"><h2>Bizonyíték-mentés</h2>
     <p>Fotó, videó, hangfelvétel vagy dokumentum „ujjlenyomata”: SHA-256/SHA-1/MD5, méret, dátumok, EXIF és GPS egy letölthető igazolásban (.evidence.json). Később bármikor ellenőrizhető, hogy a fájl azóta nem változott. A fájl nem töltődik fel.</p></div>
@@ -7190,13 +7455,17 @@ const seq = {};  // drop responses that arrive after a newer request
 const ticket = (key) => (seq[key] = (seq[key] || 0) + 1);
 const stale = (key, t) => seq[key] !== t;
 
+let busyN = 0;
+function busy(d) { busyN = Math.max(0, busyN + d); const b = document.getElementById("busy"); if (b) b.hidden = busyN === 0; }
 async function api(path, retry = 1) {
   let r;
+  busy(1);
   try { r = await fetch(path, {headers: {"Accept": "application/json"}}); }
   catch (e) {   // network blip: try once more before giving up
     if (retry > 0) { await new Promise((ok) => setTimeout(ok, 1200)); return api(path, retry - 1); }
     throw new Error("Nem érem el a szervert. Ellenőrizd a kapcsolatot, és próbáld újra.");
   }
+  finally { busy(-1); }
   if (retry > 0 && [429, 502, 503, 504].includes(r.status)) {   // overloaded or a source hiccup: one automatic retry
     await new Promise((ok) => setTimeout(ok, r.status === 429 ? 2500 : 1500));
     return api(path, retry - 1);
@@ -7468,10 +7737,33 @@ async function runWebcheck(ev) {
     if (stale("wc", t)) return;
     msg.textContent = "";
     const head = el("div", "card grade"), g = el("div", "g " + d.grade, d.grade), info = el("div");
-    const n = d.findings.length;
+    const n = d.findings.length, cnt = (lv) => d.findings.filter((f) => f.level === lv).length;
     info.append(el("div", "", n ? `${n} ellenőrzött hiba` : "Nem találtam ellenőrzött hibát"),
                 el("div", "desc", `${d.score}/100 · ` + d.chain.map((c) => `${c.url} (${c.status})`).join(" → ")));
     head.append(g, info); out.appendChild(head);
+    const rk = el("div", "card riskcard"), top = el("div", "risk-top"), lvl = d.risk >= 35 ? "magas" : d.risk >= 10 ? "közepes" : "alacsony";
+    top.append(el("b", "risk-pct " + lvl, d.risk + "%"), el("span", "", `Sebezhetőség: ${d.risk_label}`));
+    const bar = el("div", "meter"), fill = el("i", lvl); bar.appendChild(fill);
+    requestAnimationFrame(() => requestAnimationFrame(() => { fill.style.width = Math.max(2, d.risk) + "%"; }));
+    const pctEl = top.firstChild, t0 = performance.now();
+    if (d.risk > 0 && document.documentElement.dataset.motion !== "reduce" && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const step = (now) => { const k = Math.min(1, (now - t0) / 1000); pctEl.textContent = Math.round(d.risk * (1 - Math.pow(1 - k, 3))) + "%"; if (k < 1) requestAnimationFrame(step); };
+      pctEl.textContent = "0%"; requestAnimationFrame(step);
+    }
+    rk.append(top, bar, el("div", "desc", `${cnt("magas")} magas · ${cnt("közepes")} közepes · ${cnt("alacsony")} alacsony kockázatú hiba. A százalék az ellenőrzött hibák súlyából számol (100 − pontszám); 0% nem jelenti, hogy az oldal feltörhetetlen.`));
+    const ra = el("div", "acts");
+    ra.append(copyBtn(`${d.final_url}\nSebezhetőség: ${d.risk}% (${d.risk_label}), értékelés: ${d.grade} (${d.score}/100)\n` +
+      d.findings.map((f) => `- [${f.level}] ${f.title}`).join("\n")));
+    rk.appendChild(ra); out.appendChild(rk);
+    const shot = el("figure", "card shot"), cap = el("figcaption", "desc", "Képernyőkép készül… (10–30 másodperc)");
+    const img = new Image(), sk = el("div", "skel"); img.alt = "Képernyőkép: " + d.final_url; img.decoding = "async"; img.hidden = true;
+    img.addEventListener("load", () => {
+      sk.remove(); img.hidden = false; cap.textContent = "Így néz ki most az oldal. A képet egy ingyenes külső szolgáltatás (WordPress.com mShots) készíti, ezért a cím hozzájuk kerül.";
+      const dl = el("a", "btn small", "Kép letöltése"); dl.href = img.src; dl.download = "kepernyokep.jpg"; cap.append(" ", dl);
+    });
+    img.addEventListener("error", () => { sk.remove(); cap.textContent = "Képernyőképet most nem sikerült készíteni (a szolgáltatás nem válaszolt vagy az oldal nem publikus)."; });
+    img.src = `/api/screenshot?u=${enc(d.final_url)}`;
+    shot.append(el("div", "cat", "Képernyőkép"), sk, img, cap); out.appendChild(shot);
     if (n) out.appendChild(el("div", "cat", "Hibák"));
     for (const f of d.findings) {
       const c = el("div", "card finding " + f.level), title = el("div");
@@ -8713,7 +9005,7 @@ function buildHome() {
       head.append(el("h2", "", node.textContent.trim()), el("span", "", node.dataset.desc || ""));
       grid = el("div", "tiles");
       g.append(head, grid); host.appendChild(g);
-    } else if (grid && node.dataset.tab) grid.appendChild(tile(node.dataset.tab));
+    } else if (grid && node.dataset.tab) { const t = tile(node.dataset.tab); t.style.setProperty("--i", String(grid.childElementCount)); grid.appendChild(t); }
   }
 }
 function renderRecent() {
@@ -8747,6 +9039,50 @@ function filterHome() {
   $("recent").hidden = !!q;
   const msg = $("home-msg"); msg.className = "msg";
   msg.textContent = shown ? "" : "Nincs ilyen funkció. Próbáld: domain, kép, link, telefon, hash, idő.";
+}
+// ── appearance settings (uiLoad / uiApply live in <head>) ──
+function uiSave(ui) { try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch (_) {} uiApply(ui); uiSync(ui); }
+function uiSet(k, v) { const ui = uiLoad(); ui[k] = v; uiSave(ui); }
+function uiSync(ui) {
+  document.querySelectorAll("input[name=ui-theme]").forEach((r) => (r.checked = r.value === ui.theme));
+  document.querySelectorAll("input[name=ui-accent]").forEach((r) => (r.checked = r.value === ui.accent));
+  const size = Math.min(200, Math.max(80, Number(ui.size) || 100));
+  $("ui-size").value = String(size); $("ui-size-out").textContent = size + "%";
+  $("ui-contrast").checked = !!ui.contrast; $("ui-spacing").checked = !!ui.spacing;
+  $("ui-underline").checked = !!ui.underline; $("ui-motion").checked = !!ui.motion;
+  $("ui-font").value = ui.font;
+  const light = document.documentElement.dataset.theme === "light" || document.documentElement.dataset.theme === "sepia";
+  $("theme-btn").replaceChildren(icon(light ? "#i-moon" : "#i-sun"));
+  $("theme-btn").setAttribute("aria-label", light ? "Sötét mód" : "Világos mód");
+  $("theme-btn").title = (light ? "Sötét mód" : "Világos mód") + " (T)";
+}
+function uiSize(delta) { const ui = uiLoad(); ui.size = delta ? Math.min(200, Math.max(80, (Number(ui.size) || 100) + delta)) : 100; uiSave(ui); }
+function uiToggleTheme() {
+  const light = ["light", "sepia"].includes(document.documentElement.dataset.theme);
+  uiSet("theme", light ? "dark" : "light");
+}
+function uiInit() {
+  document.querySelectorAll("input[name=ui-theme]").forEach((r) => r.addEventListener("change", () => uiSet("theme", r.value)));
+  document.querySelectorAll("input[name=ui-accent]").forEach((r) => r.addEventListener("change", () => uiSet("accent", r.value)));
+  $("ui-size").addEventListener("input", () => uiSet("size", Number($("ui-size").value)));
+  $("ui-size-down").addEventListener("click", () => uiSize(-10));
+  $("ui-size-up").addEventListener("click", () => uiSize(10));
+  ["contrast", "spacing", "underline", "motion"].forEach((k) => $("ui-" + k).addEventListener("change", () => uiSet(k, $("ui-" + k).checked)));
+  $("ui-font").addEventListener("change", () => uiSet("font", $("ui-font").value));
+  $("ui-reset").addEventListener("click", () => uiSave(Object.assign({}, UI_DEFAULT)));
+  $("theme-btn").addEventListener("click", uiToggleTheme);
+  $("ui-btn").addEventListener("click", () => go("ui"));
+  matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { const ui = uiLoad(); if (ui.theme === "auto") { uiApply(ui); uiSync(ui); } });
+  window.addEventListener("storage", (e) => { if (e.key === UI_KEY) { const ui = uiLoad(); uiApply(ui); uiSync(ui); } });   // other tabs follow
+  document.addEventListener("keydown", (e) => {
+    const t = e.target, typing = t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "t" || e.key === "T") { e.preventDefault(); uiToggleTheme(); }
+    else if (e.key === "+" || e.key === "=") { e.preventDefault(); uiSize(10); }
+    else if (e.key === "-") { e.preventDefault(); uiSize(-10); }
+    else if (e.key === "0") { e.preventDefault(); uiSize(0); }
+  });
+  uiSync(uiLoad());
 }
 async function init() {
   const meta = await api("/api/meta");
@@ -8809,6 +9145,7 @@ async function init() {
   $("rune-form").addEventListener("submit", runeSolve);
   $("pgp-form").addEventListener("submit", pgpParse);
   $("stg-file").addEventListener("change", stegoFile);
+  uiInit();
   $("health-go").addEventListener("click", () => healthCheck(false));
   $("health-fix").addEventListener("click", () => healthCheck(true));
   $("evid-file").addEventListener("change", evidenceFile);
@@ -8981,7 +9318,8 @@ _SECURITY_HEADERS = {
     "Cross-Origin-Opener-Policy": "same-origin",
     "Cross-Origin-Resource-Policy": "same-origin",
 }
-# The page's only <script> gets a fresh nonce per response, so no injected script could ever run.
+# The page's own two <script>s (appearance in <head>, app at the end) get a fresh nonce per response;
+# the pages are static, so no injected script could ever run.
 _CSP = ("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; "
         "img-src 'self' data:; manifest-src 'self'; worker-src 'self'; "
         "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
@@ -8991,7 +9329,7 @@ HEAVY_MAX, HEAVY_WINDOW = 40, 600                # lookups that reach other serv
 CONN_PER_IP, CONN_TOTAL = 32, 256                # open connections per IP / in total (connection floods, slowloris)
 _HEAVY_ROUTES = {"/api/webcheck", "/api/report", "/api/subdomains", "/api/wayback", "/api/robots", "/api/dns",
                  "/api/mailsec", "/api/whois", "/api/pwned", "/api/takeover", "/api/tls", "/api/favicon", "/api/emailcheck",
-                 "/api/health"}
+                 "/api/health", "/api/screenshot"}
 
 
 def _host_ok(host_header: str, allowed: Optional[set]) -> bool:
@@ -9093,7 +9431,8 @@ def web_route(path: str):
         finally:
             _WEBCHECK_LOCK.release()
         if "error" in r: return bad(r["error"])
-        out = {k: r[k] for k in ("final_url", "status", "grade", "score", "findings", "passed", "unknown", "tech")}
+        out = {k: r[k] for k in ("final_url", "status", "grade", "score", "risk", "findings", "passed", "unknown", "tech")}
+        out["risk_label"] = risk_label(r["risk"])
         out["chain"] = [{"status": st, "url": u} for st, u in r["chain"]]
         return js(out)
     if route in ("/api/dns", "/api/mailsec", "/api/whois"):
@@ -9152,6 +9491,17 @@ def web_route(path: str):
             return js(system_health(network=arg("net") != "0", fix=arg("fix") == "1"))
         finally:
             _EXT_SLOTS.release()
+    if route == "/api/screenshot":
+        q = arg("u")
+        if not q: return bad("Adj meg egy címet.")
+        if not _EXT_SLOTS.acquire(blocking=False):
+            return bad("Túl sok lekérdezés fut egyszerre, várj pár másodpercet.", 429)
+        try:
+            r = site_screenshot(q, width=1280)
+        finally:
+            _EXT_SLOTS.release()
+        if "error" in r: return bad(r["error"], 400 if "Érvénytelen" in r["error"] or "publikus" in r["error"] else 502)
+        return 200, r["type"], r["image"], {"Cache-Control": "private, max-age=1800"}
     if route in ("/api/takeover", "/api/tls", "/api/favicon", "/api/emailcheck"):
         q = arg("q")
         if route in ("/api/takeover", "/api/tls"):
@@ -9583,7 +9933,7 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
                         json.dumps({"error": f"Belső hiba: {type(e).__name__}"}).encode("utf-8"), {}
             nonce = secrets.token_urlsafe(18)
             if ctype.startswith("text/html"):
-                body = body.replace(b"<script>", b'<script nonce="' + nonce.encode() + b'">', 1)
+                body = body.replace(b"<script>", b'<script nonce="' + nonce.encode() + b'">', 2)
                 if status == 200 and expected is not None and self._session():   # logged in with the form: logout link
                     body = body.replace(b'id="logout" href="/logout" hidden', b'id="logout" href="/logout"', 1)
             self.send_response(status)
@@ -9877,6 +10227,15 @@ def cli_main():
         if "error" in r: err(r["error"]); return 1
         action_webcheck(args[1], r)
         return 2 if any(f["level"] == "magas" for f in r["findings"]) else 0
+    if cmd == "--screenshot":
+        if len(args) < 2: err("A(z) --screenshot kapcsolóhoz cím kell."); return 1
+        r = site_screenshot(args[1])
+        if "error" in r: err(r["error"]); return 1
+        ext = {"image/png": "png", "image/webp": "webp"}.get(r["type"], "jpg")
+        name = args[2] if len(args) > 2 else "kepernyokep-" + re.sub(r"[^\w.-]+", "_", urllib.parse.urlsplit(r["url"]).hostname or "oldal") + "." + ext
+        with open(name, "wb") as f: f.write(r["image"])
+        ok(f"Képernyőkép mentve: {name} ({len(r['image']) // 1024} KB, forrás: {r['source']})")
+        return 0
     if cmd == "--notes":
         rows = read_notes()
         for l in rows: print(l)

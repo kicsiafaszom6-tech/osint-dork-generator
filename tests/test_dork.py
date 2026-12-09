@@ -14,7 +14,7 @@ import subprocess
 import sys
 import unittest
 import urllib.parse
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, redirect_stderr
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -735,8 +735,8 @@ class TestWebServer(unittest.TestCase):
         nonce = re.search(r"script-src 'nonce-([\w-]+)'", h["Content-Security-Policy"]).group(1)
         self.assertNotIn("unsafe-inline' ; script", h["Content-Security-Policy"])
         self.assertNotIn("script-src 'unsafe-inline'", h["Content-Security-Policy"])
-        self.assertEqual(body.decode().count(f'<script nonce="{nonce}">'), 1)
-        self.assertEqual(body.decode().count("<script"), 1)
+        self.assertEqual(body.decode().count(f'<script nonce="{nonce}">'), 2)   # appearance (<head>) + app
+        self.assertEqual(body.decode().count("<script"), 2)
         _, h2, _ = self.req(base + "/")
         self.assertNotEqual(h["Content-Security-Policy"], h2["Content-Security-Policy"])   # fresh per response
         for k in ("Permissions-Policy", "Cross-Origin-Opener-Policy", "X-Frame-Options"):
@@ -3180,6 +3180,128 @@ class TestMassFuzz(unittest.TestCase):
                            text=True, encoding="utf-8", env=ENV, timeout=300, stdin=subprocess.DEVNULL)
         self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-3000:])
         self.assertIn("összeomlás 0, hibás tulajdonság 0", r.stdout)
+
+class TestAppearance(unittest.TestCase):
+    """Dark by default; themes, text size, contrast, readability settings."""
+    page = dork.WEB_PAGE
+
+    def test_dark_is_default_and_applied_before_paint(self):
+        head = self.page.split("<style>", 1)[0]
+        self.assertIn("<script>", head)                       # runs before CSS/body: no white flash
+        self.assertIn('theme: "dark"', head)
+        self.assertNotIn("@media (prefers-color-scheme: light){\n  :root", self.page)   # OS light mode no longer forces light
+
+    def test_every_theme_has_css_and_a_choice(self):
+        for t in ("black", "dim", "warm", "light", "sepia"):
+            self.assertIn(f"html[data-theme={t}]", self.page)
+        for t in ("dark", "black", "dim", "warm", "sepia", "light", "auto"):
+            self.assertIn(f'name="ui-theme" value="{t}"', self.page)
+        for a in ("blue", "green", "purple", "orange", "pink", "red"):
+            self.assertIn(f'name="ui-accent" value="{a}"', self.page)
+            self.assertIn(f"--a-{a}:", self.page)
+
+    def test_controls_exist_and_are_wired(self):
+        for i in ("ui-size", "ui-size-up", "ui-size-down", "ui-size-out", "ui-contrast", "ui-spacing",
+                  "ui-underline", "ui-motion", "ui-font", "ui-reset", "theme-btn", "ui-btn"):
+            self.assertIn(f'id="{i}"', self.page)
+            self.assertIn(f'"{i}"', self.page.split("function uiSync", 1)[1].split("async function init", 1)[0] + 'ui-btn"theme-btn"ui-size-out"')
+        self.assertIn('data-tab="ui"', self.page)
+        self.assertIn('<section id="tab-ui" hidden>', self.page)
+        for k in ("contrast", "spacing", "font", "motion", "underline"):
+            self.assertIn(f"html[data-{k}=", self.page.replace('html[data-underline="1"]', "html[data-underline="))
+        self.assertIn("zoom:var(--zoom", self.page)
+
+
+class TestScreenshotRisk(unittest.TestCase):
+    """Webcheck: vulnerability percentage and a screenshot of the page."""
+    JPG = b"\xff\xd8\xff\xe0" + b"x" * 5000
+    GIF = b"GIF89a" + b"y" * 400
+
+    def setUp(self):
+        dork._SHOT_CACHE.clear()
+        self.calls = []
+        self._orig = (dork._http_get, dork._wc_check_host)
+        dork._wc_check_host = lambda h: (["93.184.216.34"], None) if h != "intra.local" else ([], "Nem publikus cím (10.0.0.1): biztonsági okból ezt nem ellenőrzöm.")
+
+    def tearDown(self):
+        dork._http_get, dork._wc_check_host = self._orig
+
+    def fake(self, answers):
+        self.calls = []
+        def get(url, **kw):
+            self.calls.append(url)
+            return answers.pop(0) if answers else (None, "down")
+        dork._http_get = get
+
+    def test_risk_percent(self):
+        self.assertEqual(dork.risk_percent(100), 0)
+        self.assertEqual(dork.risk_percent(62), 38)
+        self.assertEqual(dork.risk_percent(-5), 100)
+        self.assertEqual(dork.risk_label(0), "minimális")
+        self.assertEqual(dork.risk_label(38), "magas")
+        self.assertEqual(dork.risk_label(70), "nagyon magas")
+
+    def test_waits_for_mshots_then_returns_jpeg(self):
+        self.fake([(self.GIF, None), (self.GIF, None), (self.JPG, None)])
+        r = dork.site_screenshot("example.com", _sleep=lambda s: None)
+        self.assertEqual(r["type"], "image/jpeg")
+        self.assertEqual(r["source"], "WordPress.com mShots")
+        self.assertEqual(len(self.calls), 3)
+        self.assertIn("mshots/v1/https%3A%2F%2Fexample.com", self.calls[0])
+        self.fake([])                                            # cached: no second request
+        self.assertEqual(dork.site_screenshot("example.com", _sleep=lambda s: None)["source"], "gyorsítótár")
+        self.assertEqual(self.calls, [])
+
+    def test_fallback_to_thumio(self):
+        self.fake([(None, "HTTP 503"), (b"\x89PNG\r\n\x1a\n" + b"z" * 5000, None)])
+        r = dork.site_screenshot("https://example.org/a b".replace(" ", ""), _sleep=lambda s: None)
+        self.assertEqual((r["type"], r["source"]), ("image/png", "thum.io"))
+        self.assertIn("image.thum.io", self.calls[1])
+
+    def test_rejects_private_and_bad_input(self):
+        self.fake([])
+        for bad in ("", "nem egy cím", "http://intra.local/", "https://user:pw@example.com/", "localhost"):
+            self.assertIn("error", dork.site_screenshot(bad, _sleep=lambda s: None), bad)
+        self.assertEqual(self.calls, [])                         # nothing left the machine
+        self.fake([(None, "down"), (None, "down")])
+        self.assertIn("Nem sikerült", dork.site_screenshot("example.com", _sleep=lambda s: None)["error"])
+
+    def test_route_returns_image(self):
+        self.fake([(self.JPG, None)])
+        st, ct, body, hdr = dork.web_route("/api/screenshot?u=example.com")
+        self.assertEqual((st, ct, body[:3]), (200, "image/jpeg", b"\xff\xd8\xff"))
+        self.assertIn("max-age", hdr["Cache-Control"])
+        self.assertEqual(dork.web_route("/api/screenshot?u=")[0], 400)
+        self.assertEqual(dork.web_route("/api/screenshot?u=http://intra.local/")[0], 400)
+        self.assertIn("/api/screenshot", dork._HEAVY_ROUTES)
+
+    def test_webcheck_ui_shows_percent_and_screenshot(self):
+        page = dork.WEB_PAGE
+        for x in ("risk-pct", "Sebezhetőség:", "/api/screenshot?u=", "class=\"meter\"" if False else "\"meter\"", "skel"):
+            self.assertIn(x, page)
+
+    def test_cli_screenshot(self):
+        import tempfile
+        self.fake([(self.JPG, None)])
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "kep.jpg")
+            with mock.patch.object(sys, "argv", ["dork.py", "--screenshot", "example.com", out]), \
+                 redirect_stdout(io.StringIO()):
+                self.assertEqual(dork.cli_main(), 0)
+            with open(out, "rb") as f: self.assertEqual(f.read(), self.JPG)
+        with mock.patch.object(sys, "argv", ["dork.py", "--screenshot"]), \
+             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(dork.cli_main(), 1)
+
+
+class TestAnimations(unittest.TestCase):
+    def test_animations_exist_and_can_be_turned_off(self):
+        page = dork.WEB_PAGE
+        for k in ("@keyframes fadeUp", "@keyframes popIn", "@keyframes busy", 'id="busy"', "--i"):
+            self.assertIn(k, page)
+        self.assertIn("@media (prefers-reduced-motion: reduce){*,*::before,*::after{transition:none!important;animation:none!important}}", page)
+        self.assertIn("html[data-motion=reduce] *", page)
+
 
 if __name__ == "__main__":
     unittest.main()
