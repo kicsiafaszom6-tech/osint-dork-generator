@@ -1503,74 +1503,220 @@ WEB_PAGE = r"""<!DOCTYPE html>
 <html lang="hu">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>The OSINT Vault — Dork Generator</title>
-<meta name="theme-color" content="#0f1419">
+<meta name="theme-color" content="#0b1017" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f6f8fb" media="(prefers-color-scheme: light)">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" type="image/png" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
-:root{--bg:#0f1419;--panel:#171e26;--line:#26313d;--text:#e6edf3;--mute:#8b98a5;--acc:#4fc3f7;--ok:#66bb6a;--warn:#ffb74d}
+:root{
+  --bg:#0b1017;--surface:#111821;--surface-2:#16202c;--code-bg:#0d141c;
+  --line:#213041;--line-strong:#2d4157;--text:#e6edf5;--mute:#8a9bb0;--faint:#5d6e82;
+  --accent:#38bdf8;--accent-ink:#04121c;--accent-soft:rgba(56,189,248,.12);
+  --ok:#4ade80;--warn:#fbbf24;--err:#f87171;
+  --radius:12px;--shadow:0 1px 0 rgba(255,255,255,.03) inset,0 8px 24px -16px rgba(0,0,0,.6);
+  --mono:ui-monospace,"SF Mono","JetBrains Mono",Consolas,"Liberation Mono",monospace;
+  color-scheme:dark;
+}
+@media (prefers-color-scheme: light){
+  :root{
+    --bg:#f6f8fb;--surface:#ffffff;--surface-2:#f0f4f8;--code-bg:#f3f7fb;
+    --line:#dde5ee;--line-strong:#c7d3e0;--text:#0f1a26;--mute:#566577;--faint:#8494a6;
+    --accent:#0284c7;--accent-ink:#ffffff;--accent-soft:rgba(2,132,199,.10);
+    --ok:#15803d;--warn:#b45309;--err:#b91c1c;
+    --shadow:0 1px 2px rgba(15,26,38,.06),0 8px 24px -18px rgba(15,26,38,.25);
+    color-scheme:light;
+  }
+}
 *{box-sizing:border-box}
-body{margin:0;font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text)}
-header{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
-h1{font-size:18px;margin:0}h1 span{color:var(--mute);font-weight:400}
-main{max-width:980px;margin:0 auto;padding:12px 16px 40px}
-nav{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 14px}
-nav button,.btn{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer;text-decoration:none;display:inline-block}
-nav button[aria-selected=true]{border-color:var(--acc);color:var(--acc)}
-.btn.small{padding:4px 10px;font-size:13px}
-textarea{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:14px ui-monospace,Consolas,monospace;width:100%;resize:vertical}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0 0;font:13px ui-monospace,Consolas,monospace;color:var(--acc)}
-input,select{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;width:100%}
-label{display:block;color:var(--mute);font-size:13px;margin:8px 0 3px}
-.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:8px 0}
-.cat{color:var(--acc);font-weight:600;margin:16px 0 4px}
-code{font-family:ui-monospace,Consolas,monospace;color:var(--acc);overflow-wrap:anywhere}
-.desc{color:var(--mute);font-size:13px}
-.acts{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
-.msg{color:var(--warn);min-height:1.5em}
-.okmsg{color:var(--ok)}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
+  background:var(--bg);color:var(--text);min-height:100vh}
+svg.i{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
 [hidden]{display:none!important}
-footer{color:var(--mute);font-size:12px;text-align:center;margin-top:30px}
-details{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin:8px 0}
-summary{cursor:pointer;padding:10px 12px;font-weight:600}
-summary small{color:var(--mute);font-weight:400}
-details .item{padding:6px 12px;border-top:1px solid var(--line)}
-details .item a{color:var(--acc);overflow-wrap:anywhere}
+
+/* ── top bar ── */
+.top{position:sticky;top:0;z-index:20;
+  padding:12px 20px;padding-top:max(12px,env(safe-area-inset-top));
+  background:var(--bg);background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(10px);
+  border-bottom:1px solid var(--line)}
+.top-in{display:flex;align-items:center;gap:14px;max-width:1140px;margin:0 auto}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.logo{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;
+  background:var(--accent-soft);color:var(--accent);flex:none}
+.logo svg{width:20px;height:20px;stroke-width:2.2}
+.brand b{display:block;font-size:15px;letter-spacing:.06em;white-space:nowrap}
+.brand small{display:block;color:var(--mute);font-size:12px;white-space:nowrap}
+.engine{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--mute);font-size:13px}
+.engine select{width:auto;min-width:132px;padding:7px 30px 7px 10px}
+
+/* ── layout ── */
+.layout{display:grid;grid-template-columns:220px minmax(0,1fr);max-width:1180px;margin:0 auto;padding:0 20px}
+nav.side{position:sticky;top:59px;align-self:start;height:calc(100vh - 59px);overflow-y:auto;
+  padding:18px 12px 24px 0;border-right:1px solid var(--line)}
+.nav-group{color:var(--faint);font-size:11px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;
+  margin:16px 10px 6px}
+.nav-group:first-child{margin-top:2px}
+nav.side button{display:flex;align-items:center;gap:10px;width:100%;margin:1px 0;padding:8px 10px;
+  border:0;border-radius:9px;background:transparent;color:var(--mute);font:inherit;font-size:14px;
+  text-align:left;cursor:pointer}
+nav.side button:hover{background:var(--surface-2);color:var(--text)}
+nav.side button[aria-selected=true]{background:var(--accent-soft);color:var(--accent);font-weight:600}
+main{padding:22px 28px 48px;min-width:0}
+
+/* ── section header ── */
+.sec-head{margin:0 0 18px}
+.sec-head h2{margin:0;font-size:22px;line-height:1.25;letter-spacing:-.01em}
+.sec-head p{margin:4px 0 0;color:var(--mute);max-width:62ch}
+
+/* ── form controls ── */
+label{display:block;color:var(--mute);font-size:12.5px;font-weight:500;margin:0 0 5px}
+input,select,textarea{width:100%;background:var(--surface);color:var(--text);border:1px solid var(--line-strong);
+  border-radius:10px;padding:10px 12px;font:inherit;transition:border-color .15s,box-shadow .15s}
+textarea{font:14px/1.5 var(--mono);resize:vertical;min-height:96px}
+input::placeholder,textarea::placeholder{color:var(--faint)}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+select{appearance:none;-webkit-appearance:none;cursor:pointer;
+  background-image:linear-gradient(45deg,transparent 50%,var(--mute) 50%),linear-gradient(135deg,var(--mute) 50%,transparent 50%);
+  background-position:calc(100% - 15px) 50%,calc(100% - 10px) 50%;background-size:5px 5px;background-repeat:no-repeat}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px 14px}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px;box-shadow:var(--shadow);margin-bottom:14px}
+.seg{display:inline-flex;padding:3px;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;margin:12px 0 2px}
+.seg label{margin:0;display:flex;align-items:center;gap:6px;padding:6px 14px;border-radius:8px;color:var(--mute);
+  font-size:14px;cursor:pointer}
+.seg input{position:absolute;opacity:0;width:1px;height:1px}
+.seg label:has(input:checked){background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
+.seg label:has(input:focus-visible){outline:2px solid var(--accent)}
+
+/* ── buttons ── */
+.btn{display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:9px;border:1px solid var(--line-strong);
+  background:var(--surface);color:var(--text);font:inherit;font-size:14px;font-weight:500;text-decoration:none;cursor:pointer;
+  transition:background .15s,border-color .15s,color .15s}
+.btn:hover{border-color:var(--accent);color:var(--accent)}
+.btn.small{padding:5px 11px;font-size:13px;border-radius:8px}
+.acts .btn:first-child.small{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.acts .btn:first-child.small:hover{filter:brightness(1.08);color:var(--accent-ink)}
+.btn[aria-pressed=true]{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 50%,var(--line-strong))}
+.acts{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+
+/* ── cards ── */
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;margin:0 0 10px;
+  box-shadow:var(--shadow);transition:border-color .15s}
+.card:hover{border-color:var(--line-strong)}
+.card > div:first-child:not(.desc){font-weight:600}
+code{display:block;font:13.5px/1.5 var(--mono);color:var(--accent);background:var(--code-bg);border:1px solid var(--line);
+  border-radius:8px;padding:8px 10px;margin:4px 0 2px;overflow-wrap:anywhere}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font:13px/1.55 var(--mono);color:var(--accent);
+  background:var(--code-bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.desc{color:var(--mute);font-size:13.5px;margin-top:4px}
+.cat{display:flex;align-items:center;gap:8px;color:var(--text);font-weight:600;font-size:13px;letter-spacing:.04em;
+  text-transform:uppercase;margin:22px 0 10px}
+.cat::after{content:"";flex:1;height:1px;background:var(--line)}
+.list{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:0 12px;align-items:start}
+.list > .cat{grid-column:1/-1}
+
+/* ── messages ── */
+.msg{min-height:1.4em;margin:12px 0 4px;font-size:13.5px;color:var(--warn)}
+.msg:empty{min-height:0;margin:6px 0 0}
+.msg.okmsg{color:var(--mute)}
+.note{color:var(--mute);font-size:13px;margin:10px 0 0;display:flex;gap:6px;align-items:flex-start}
+.note svg{width:15px;height:15px;margin-top:2px;color:var(--faint)}
+
+/* ── knowledge base ── */
+details{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);margin:0 0 10px;box-shadow:var(--shadow);overflow:hidden}
+summary{cursor:pointer;padding:12px 14px;font-weight:600;list-style:none;display:flex;gap:10px;align-items:baseline}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"";width:7px;height:7px;flex:none;border-right:2px solid var(--mute);border-bottom:2px solid var(--mute);
+  transform:rotate(-45deg);transition:transform .15s;align-self:center}
+details[open] > summary::before{transform:rotate(45deg)}
+summary small{color:var(--mute);font-weight:400;font-size:12.5px;margin-left:auto;text-align:right}
+details .item{padding:10px 14px 10px 31px;border-top:1px solid var(--line)}
+details .item a{color:var(--accent);font-size:13px;overflow-wrap:anywhere;text-decoration:none}
+details .item a:hover{text-decoration:underline}
+
+footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border-top:1px solid var(--line)}
+
+/* ── phones ── */
+@media (max-width: 820px){
+  .top{padding:10px 14px;padding-top:max(10px,env(safe-area-inset-top))}
+  .brand small{display:none}
+  .engine > span{display:none}
+  .engine select{min-width:0}
+  .layout{display:block;padding:0}
+  nav.side{position:sticky;top:55px;z-index:15;height:auto;display:flex;gap:6px;overflow-x:auto;
+    padding:8px 14px;border-right:0;border-bottom:1px solid var(--line);
+    background:var(--bg);background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(10px);scrollbar-width:none}
+  nav.side::-webkit-scrollbar{display:none}
+  .nav-group{display:none}
+  nav.side button{width:auto;flex:none;padding:7px 12px;border:1px solid var(--line);white-space:nowrap;font-size:13.5px}
+  nav.side button[aria-selected=true]{border-color:transparent}
+  main{padding:18px 14px 40px}
+  .sec-head h2{font-size:20px}
+  .list{grid-template-columns:1fr}
+}
+@media (prefers-reduced-motion: reduce){*{transition:none!important}}
 </style>
 </head>
 <body>
-<header>
-  <h1>THE OSINT VAULT <span>— Dork Generator</span></h1>
-  <div style="min-width:160px"><select id="engine" aria-label="Keresőmotor"></select></div>
-</header>
-<main>
-<nav role="tablist">
-  <button data-tab="dorks" aria-selected="true">Dorkok</button>
-  <button data-tab="build">Builder</button>
-  <button data-tab="recon">Domain recon</button>
-  <button data-tab="user">Felhasználónév</button>
-  <button data-tab="ops">Operátorok</button>
-  <button data-tab="email">E-mail</button>
-  <button data-tab="codec">Kódolás</button>
-  <button data-tab="fav">Kedvencek</button>
-  <button data-tab="ref">Tudástár</button>
-  <button data-tab="export">Export</button>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+  <symbol id="i-build" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h6"/><path d="m16 16 2 2 4-4"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.2-4 4.2-6 8-6s6.8 2 8 6"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></symbol>
+  <symbol id="i-ops" viewBox="0 0 24 24"><path d="M5 4h4M7 4v16M5 20h4M14 8h6M14 12h6M14 16h4"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5M9 7h6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
+</svg>
+
+<header class="top"><div class="top-in">
+  <div class="brand">
+    <div class="logo"><svg class="i"><use href="#i-search"/></svg></div>
+    <div><b>THE OSINT VAULT</b><small>Dork Generator · helyi futtatás</small></div>
+  </div>
+  <label class="engine"><span>Kereső</span><select id="engine" aria-label="Keresőmotor"></select></label>
+</div></header>
+
+<div class="layout">
+<nav class="side" role="tablist" aria-label="Funkciók">
+  <div class="nav-group">Keresés</div>
+  <button data-tab="dorks" aria-selected="true"><svg class="i"><use href="#i-search"/></svg>Dorkok</button>
+  <button data-tab="build"><svg class="i"><use href="#i-build"/></svg>Builder</button>
+  <button data-tab="fav"><svg class="i"><use href="#i-star"/></svg>Kedvencek</button>
+  <div class="nav-group">Felderítés</div>
+  <button data-tab="recon"><svg class="i"><use href="#i-globe"/></svg>Domain recon</button>
+  <button data-tab="user"><svg class="i"><use href="#i-user"/></svg>Felhasználónév</button>
+  <button data-tab="email"><svg class="i"><use href="#i-mail"/></svg>E-mail</button>
+  <div class="nav-group">Eszközök</div>
+  <button data-tab="codec"><svg class="i"><use href="#i-code"/></svg>Kódolás</button>
+  <button data-tab="ops"><svg class="i"><use href="#i-ops"/></svg>Operátorok</button>
+  <div class="nav-group">Tudás</div>
+  <button data-tab="ref"><svg class="i"><use href="#i-book"/></svg>Tudástár</button>
+  <button data-tab="export"><svg class="i"><use href="#i-down"/></svg>Export</button>
 </nav>
 
+<main>
 <section id="tab-dorks">
-  <div class="row">
-    <div><label for="target">Cél domain (opcionális)</label><input id="target" placeholder="example.com" autocomplete="off"></div>
-    <div><label for="q">Keresés a dorkok között</label><input id="q" placeholder="password, pdf, S3…" autocomplete="off"></div>
+  <div class="sec-head"><h2>Dork-könyvtár</h2>
+    <p>28 válogatott Google-dork hat kategóriában. Adj meg egy domaint, és mindegyiket rászabja.</p></div>
+  <div class="panel row">
+    <div><label for="target">Cél domain (opcionális)</label><input id="target" placeholder="example.com" autocomplete="off" inputmode="url"></div>
+    <div><label for="q">Szűrés</label><input id="q" type="search" placeholder="password, pdf, S3…" autocomplete="off"></div>
   </div>
   <p class="msg" id="dorks-msg"></p>
-  <div id="dorks-list"></div>
+  <div class="list" id="dorks-list"></div>
 </section>
 
 <section id="tab-build" hidden>
-  <form id="build-form" class="row" autocomplete="off">
+  <div class="sec-head"><h2>Dork builder</h2>
+    <p>Töltsd ki, amire szükséged van; a lekérdezés gépelés közben áll össze.</p></div>
+  <form id="build-form" class="panel row" autocomplete="off">
     <div><label>site:</label><input name="site" placeholder="example.com"></div>
     <div><label>filetype:</label><input name="filetype" placeholder="pdf"></div>
     <div><label>intitle:</label><input name="intitle" placeholder="index of"></div>
@@ -1585,53 +1731,75 @@ details .item a{color:var(--acc);overflow-wrap:anywhere}
 </section>
 
 <section id="tab-recon" hidden>
-  <label for="recon-domain">Domain</label><input id="recon-domain" placeholder="example.com" autocomplete="off">
-  <p class="msg" id="recon-msg"></p><div id="recon-list"></div>
+  <div class="sec-head"><h2>Domain recon</h2>
+    <p>Passzív források egy domainhez: archívumok, tanúsítványok, DNS, technológiák. A célt nem éri forgalom.</p></div>
+  <div class="panel"><label for="recon-domain">Domain</label><input id="recon-domain" placeholder="example.com" autocomplete="off" inputmode="url"></div>
+  <p class="msg" id="recon-msg"></p><div class="list" id="recon-list"></div>
 </section>
 
 <section id="tab-user" hidden>
-  <label for="uname">Felhasználónév</label><input id="uname" placeholder="john_doe" autocomplete="off">
-  <p class="desc">Csak linkeket készít, nem ellenőrzi, hogy a profil létezik-e.</p>
-  <p class="msg" id="user-msg"></p><div id="user-list"></div>
+  <div class="sec-head"><h2>Felhasználónév</h2>
+    <p>Profil-linkek 14 platformon. Csak linkeket készít, nem ellenőrzi, hogy a profil létezik-e.</p></div>
+  <div class="panel"><label for="uname">Felhasználónév</label><input id="uname" placeholder="john_doe" autocomplete="off" autocapitalize="off"></div>
+  <p class="msg" id="user-msg"></p><div class="list" id="user-list"></div>
 </section>
 
-<section id="tab-ops" hidden><div id="ops-list"></div></section>
+<section id="tab-ops" hidden>
+  <div class="sec-head"><h2>Operátorok</h2><p>A leggyakoribb keresőoperátorok példákkal.</p></div>
+  <div class="list" id="ops-list"></div>
+</section>
 
 <section id="tab-email" hidden>
-  <div class="row">
+  <div class="sec-head"><h2>E-mail formátumok</h2>
+    <p>Lehetséges céges címek egy névből (ékezetmentesítve), kereső dorkokkal. Nem ellenőrzi, hogy léteznek-e.</p></div>
+  <div class="panel row">
     <div><label for="em-name">Név (Keresztnév Vezetéknév)</label><input id="em-name" placeholder="Péter Kovács" autocomplete="off"></div>
-    <div><label for="em-domain">Domain</label><input id="em-domain" placeholder="example.com" autocomplete="off"></div>
+    <div><label for="em-domain">Domain</label><input id="em-domain" placeholder="example.com" autocomplete="off" inputmode="url"></div>
   </div>
-  <p class="desc">Lehetséges címformátumok, nem ellenőrzi, hogy léteznek-e.</p>
   <p class="msg" id="em-msg"></p>
   <div id="em-out"></div>
 </section>
 
 <section id="tab-codec" hidden>
-  <label for="cd-text">Szöveg</label>
-  <textarea id="cd-text" rows="4" placeholder="aGVsbG8=, %C3%A9, 68656c6c6f, eyJ…, 5d41402a…"></textarea>
-  <div class="acts"><label style="margin:0"><input type="radio" name="cd-mode" value="decode" checked style="width:auto"> Dekódolás</label>
-    <label style="margin:0"><input type="radio" name="cd-mode" value="encode" style="width:auto"> Kódolás</label></div>
-  <p class="msg" id="cd-msg"></p><div id="cd-out"></div>
+  <div class="sec-head"><h2>Dekódoló / kódoló</h2>
+    <p>Base64, URL, hex, bináris, HTML, JWT és ROT13 felismerése, valamint a hash típusának azonosítása.</p></div>
+  <div class="panel">
+    <label for="cd-text">Szöveg</label>
+    <textarea id="cd-text" rows="4" placeholder="aGVsbG8=, %C3%A9, 68656c6c6f, eyJ…, 5d41402a…" spellcheck="false"></textarea>
+    <div class="seg" role="radiogroup" aria-label="Mód">
+      <label><input type="radio" name="cd-mode" value="decode" checked> Dekódolás</label>
+      <label><input type="radio" name="cd-mode" value="encode"> Kódolás</label>
+    </div>
+  </div>
+  <p class="msg" id="cd-msg"></p><div class="list" id="cd-out"></div>
 </section>
 
 <section id="tab-fav" hidden>
-  <p class="desc">A ★ gombbal mentett dorkok. Csak ebben a böngészőben tárolódnak.</p>
+  <div class="sec-head"><h2>Kedvencek</h2>
+    <p>A ☆ gombbal mentett dorkok. Csak ebben a böngészőben tárolódnak.</p></div>
   <div class="acts" id="fav-acts"></div>
-  <p class="msg" id="fav-msg"></p><div id="fav-list"></div>
+  <p class="msg" id="fav-msg"></p><div class="list" id="fav-list"></div>
 </section>
 
 <section id="tab-ref" hidden>
-  <label for="ref-q">Keresés a tudástárban</label><input id="ref-q" placeholder="MITRE, Shodan, GDPR…" autocomplete="off">
+  <div class="sec-head"><h2>Tudástár</h2>
+    <p>Eszközök, MITRE ATT&amp;CK, Threat Intelligence, forensics, jog: a két forrásmű anyaga kereshetően.</p></div>
+  <div class="panel"><label for="ref-q">Keresés a tudástárban</label><input id="ref-q" type="search" placeholder="MITRE, Shodan, GDPR…" autocomplete="off"></div>
   <p class="msg" id="ref-msg"></p><div id="ref-list"></div>
 </section>
 
 <section id="tab-export" hidden>
-  <p class="desc">A dork-könyvtár letöltése. A „Dorkok” fülön megadott cél domain és a kiválasztott keresőmotor is érvényes.</p>
-  <div class="acts" id="export-acts"></div>
+  <div class="sec-head"><h2>Export</h2>
+    <p>A dork-könyvtár letöltése. A Dorkok fülön megadott cél domain és a kiválasztott keresőmotor is érvényes.</p></div>
+  <div class="panel"><div class="acts" id="export-acts" style="margin:0"></div></div>
 </section>
-<footer>Csak oktatási célra, vagy olyan rendszerekhez, amelyek vizsgálatára jogosult vagy.</footer>
+
+<footer>
+  <div class="note"><svg class="i"><use href="#i-info"/></svg>
+    <span>Csak oktatási célra, vagy olyan rendszerekhez, amelyek vizsgálatára jogosult vagy.</span></div>
+</footer>
 </main>
+</div>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -1733,8 +1901,15 @@ async function loadDorks() {
     msg.className = "msg okmsg";
     msg.textContent = `${d.rows.length} dork` + (d.target ? ` — cél: ${d.target}` : "");
     let last = null;
+    const counts = {};
+    d.rows.forEach((r) => (counts[r.category] = (counts[r.category] || 0) + 1));
     for (const r of d.rows) {
-      if (r.category !== last) { list.appendChild(el("div", "cat", r.category)); last = r.category; }
+      if (r.category !== last) {
+        const h = el("div", "cat", r.category);
+        h.appendChild(el("span", "", "· " + counts[r.category]));
+        h.lastChild.style.cssText = "color:var(--faint);font-weight:500";
+        list.appendChild(h); last = r.category;
+      }
       list.appendChild(dorkCard(r));
     }
   } catch (e) { if (stale("dorks", t)) return; msg.className = "msg"; msg.textContent = e.message; list.replaceChildren(); }
@@ -1835,6 +2010,7 @@ function renderExport() {
   const box = $("export-acts"); box.replaceChildren();
   for (const ext of ["txt", "md", "csv", "json"]) {
     const a = el("a", "btn", "." + ext);
+    a.setAttribute("aria-label", "Letöltés ." + ext);
     a.href = `/export.${ext}?target=${enc($("target").value.trim())}&engine=${enc(engine())}`;
     a.setAttribute("download", "");
     box.appendChild(a);
@@ -1856,6 +2032,8 @@ async function init() {
   document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => {
     document.querySelectorAll("nav button").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
     document.querySelectorAll("main > section").forEach((s) => (s.hidden = s.id !== "tab-" + b.dataset.tab));
+    b.scrollIntoView({block: "nearest", inline: "center"});
+    window.scrollTo(0, 0);
     if (b.dataset.tab === "export") renderExport();
     if (b.dataset.tab === "fav") renderFavs();
     if (b.dataset.tab === "ref" && !$("ref-list").childElementCount) loadRef();
