@@ -4318,9 +4318,19 @@ def action_iban(s: Optional[str] = None):
 
 
 # ── reverse image search ──
+def _http_url_ok(u: str, need_path: bool = False) -> bool:
+    """http(s) URL with a dotted host and no whitespace (no regex: linear on any input)."""
+    if len(u) > 2000 or any(c.isspace() for c in u) or not u.lower().startswith(("http://", "https://")): return False
+    try:
+        p = urllib.parse.urlsplit(u)
+    except ValueError:
+        return False
+    host = p.netloc.rpartition("@")[2]
+    return "." in host.strip(".") and "/" not in host and (not need_path or len(p.path) > 1)
+
 def reverse_image_links(url: str) -> Optional[List[Tuple[str, str]]]:
     u = refang((url or "").strip())
-    if not re.match(r"(?i)https?://[^\s/]+\.[^\s/]+/\S", u) or len(u) > 2000: return None
+    if not _http_url_ok(u, need_path=True): return None
     q = urllib.parse.quote(u, safe="", errors="replace")
     return [("Google Lens", f"https://lens.google.com/uploadbyurl?url={q}"),
             ("Bing Vizuális keresés", f"https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:{q}"),
@@ -4374,8 +4384,9 @@ def parse_user_agent(ua: str) -> Optional[dict]:
                    (r"CrOS", lambda m: "ChromeOS"), (r"Linux", lambda m: "Linux")):
         m = re.search(rx, ua)
         if m: os_ = fn(m); break
-    device = "telefon" if re.search(r"iPhone|Android.*Mobile|Mobile Safari|Windows Phone", ua) else \
-        "tablet" if re.search(r"iPad|Android(?!.*Mobile)|Tablet", ua) else ("asztali gép" if os_ else None)
+    android, mobile = "Android" in ua, "Mobile" in ua
+    device = "telefon" if (android and mobile) or any(k in ua for k in ("iPhone", "Mobile Safari", "Windows Phone")) else \
+        "tablet" if android or "iPad" in ua or "Tablet" in ua else ("asztali gép" if os_ else None)
     model = None
     m = re.search(r"Android [\d.]+; (?:[a-z]{2}[-_][A-Za-z]{2}; )?([^;)]{2,40}?)(?: Build/[^;)]*)?\)", ua)
     if m and m.group(1).strip() not in ("K", "wv", "Mobile"): model = m.group(1).strip()
@@ -4461,7 +4472,7 @@ def verify_evidence(manifest_path: str, file_path: Optional[str] = None) -> dict
 def archive_links(url: str) -> Optional[List[Tuple[str, str]]]:
     """Where to make (and look for) an independent, timestamped copy of a web page."""
     u = refang((url or "").strip())
-    if not re.match(r"(?i)https?://[^\s/]+\.[^\s/]+", u) or len(u) > 2000 or re.search(r"\s", u): return None
+    if not _http_url_ok(u): return None
     q = urllib.parse.quote(u, safe="", errors="replace")
     return [("Wayback Machine – mentés MOST", f"https://web.archive.org/save/{u}"),
             ("Wayback Machine – korábbi mentések", f"https://web.archive.org/web/*/{u}"),
