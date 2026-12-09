@@ -26,7 +26,7 @@ python3 dork.py --help   # az összes kapcsoló
 | `--ti`, `--tracking`, `--practical`, `--metadata`, `--ai`, `--socmint`, `--weblayers`, `--forensics`, `--legal`, `--book` | Khera, Prasad & Kwanoran (2024) |
 | `--selftest` | ellenőrzi a Pythont, a platformot és a vágólapot |
 
-### Új funkciók (v2.1–v3.1)
+### Új funkciók (v2.1–v3.2)
 
 | Kapcsoló | Menü | Mit csinál |
 |---|---|---|
@@ -68,6 +68,9 @@ python3 dork.py --help   # az összes kapcsoló
 | `--useragent <UA>` | 58 | **User-Agent elemző**: böngésző, rendszer, eszköz és típus; keresőrobotok, szkriptek, automatizált böngészők és támadóeszközök (sqlmap, Nikto …) felismerése |
 | `--evidence <fájl> [leírás]` / `--verify <manifest>` | 59 | **bizonyíték-mentés** (az OpenArchive ötlete alapján): SHA-256/SHA-1/MD5, méret, dátumok, EXIF és GPS egy `.evidence.json` igazolásba; a `--verify` később kimutatja, ha a fájl azóta megváltozott (kilépési kód: 2). A weben a fájl nem töltődik fel |
 | `--archive <url>` | 60 | **weboldal archiválása**: független, időbélyeges másolat (Wayback „mentés most”, archive.today, Ghostarchive), mielőtt törlik |
+| `--report <domain> [fájl]` | 61 | **teljes domain-riport**: WHOIS, DNS, e-mail-biztonság, weboldal-ellenőrzés, aldomainek és archívum egyszerre, a legfontosabb megállapításokkal kezdve, Markdown-fájlba (a weben letölthető) |
+| `--idtime <ID\|link>` | 62 | **ID → létrehozás ideje**: Discord-, X/Twitter-, Instagram-, TikTok- és Mastodon-azonosítókba kódolt időbélyeg, ezredmásodpercre – akkor is, ha a dátumot elrejtették |
+| `--textinspect <szöveg\|->` | 63 | **rejtett szöveg-vizsgáló**: láthatatlan karakterek, irány-felülírás (kamu fájlkiterjesztés), „tag” karakterekbe rejtett üzenet, kevert ábécé (cirill „а” a latin helyett), punycode; megtisztított változat. Kilépési kód: 2, ha talált valamit |
 | `--totp-setup` | – | kétlépcsős belépés kulcsa a webes felülethez (lásd lent) |
 
 Példák:
@@ -94,7 +97,7 @@ a hash egyirányú, nem visszafejthető.
 A kapcsolós mód nem törli a képernyőt és nem vár Enterre, így a kimenet fájlba vagy csővezetékbe irányítható
 (pl. `python3 dork.py --list > dorkok.txt`). A színeket a `NO_COLOR=1` környezeti változó kapcsolja ki.
 
-## Webes felület (v3.1)
+## Webes felület (v3.2)
 
 **Mindig friss:** a nyitva hagyott oldal 5 percenként (és amikor visszaváltasz a lapra) megnézi, van-e új verzió a szerveren. Ha van, alul megjelenik az „Új verzió érhető el – Frissítés” sáv; ha a lap a háttérben volt, magától újratölt. A kedvencek és a napló megmaradnak.
 

@@ -2480,5 +2480,124 @@ class TestMoreTools(unittest.TestCase):
         self.assertIn('"jelszo"', page)
 
 
+class TestMaxTools(unittest.TestCase):
+    """Full domain report, ID -> time, hidden-text inspector."""
+
+    def api(self, path):
+        st, _, body, _ = dork.web_route(path)
+        return st, json.loads(body)
+
+    def fake_parts(self, broken=()):
+        parts = {
+            "dns_records": {"domain": "example.com", "records": {"A": ["93.184.216.34"], "MX": ["10 mail.example.com."], "TXT": ["<b>*x*</b>"]},
+                            "dnssec": True, "exists": True, "errors": []},
+            "mail_security": {"domain": "example.com", "mx": ["mail.example.com"], "null_mx": False, "spf": "v=spf1 -all", "dmarc": None,
+                              "dmarc_at": None, "dkim": [], "dkim_checked": [], "passed": [], "unknown": [],
+                              "findings": [{"level": "magas", "title": "Nincs DMARC", "evidence": "-", "fix": "Tegyél be DMARC-ot", "url": ""}]},
+            "rdap_lookup": {"kind": "domain", "query": "example.com", "registrar": "RESERVED-IANA", "registrant": None, "abuse": None,
+                            "events": {"registration": "1995-08-14"}, "nameservers": ["a.iana-servers.net"], "status": [], "age_days": 11000,
+                            "notes": [("warn", "Nagyon új domain (3 napos)")], "source": "x"},
+            "subdomains": {"domain": "example.com", "total": 2, "active": 1, "interesting": 1, "source": "x",
+                           "subdomains": [{"name": "admin.example.com", "active": True, "interesting": True}, {"name": "www.example.com", "active": False, "interesting": False}]},
+            "wayback": {"domain": "example.com", "first": {"date": "2002-01-01", "url": "https://web.archive.org/web/2002/x"}, "last": None, "years": [],
+                        "files": [{"name": "https://example.com/db.sql", "date": "2014-01-01", "type": "sql", "url": "https://web.archive.org/web/2014/x"}], "unknown": [], "links": {}},
+            "web_check": {"input": "https://example.com", "final_url": "https://example.com/", "status": 200, "chain": [], "grade": "C", "score": 60,
+                          "findings": [{"level": "közepes", "title": "Hiányzik a CSP", "evidence": "Content-Security-Policy: (nincs)", "fix": "Adj meg CSP-t", "url": "https://example.com/"}],
+                          "passed": ["HSTS bekapcsolva"], "unknown": [], "server": "nginx", "tech": []}}
+        patches = [mock.patch.object(dork, name, (lambda v: (lambda *a, **k: {"error": "offline"}))(v) if name in broken else (lambda v: (lambda *a, **k: v))(v))
+                   for name, v in parts.items()]
+        for p in patches: p.start(); self.addCleanup(p.stop)
+
+    def test_domain_report(self):
+        self.fake_parts()
+        rep = dork.domain_report("example.com")
+        self.assertEqual(rep["errors"], {})
+        self.assertEqual(rep["key_findings"][0]["level"], "magas")                 # most severe first
+        titles = " ".join(f["title"] for f in rep["key_findings"])
+        for part in ("Nincs DMARC", "Hiányzik a CSP", "Nagyon új", "admin.example.com", "archivált"):
+            self.assertIn(part, titles)
+        md = dork.report_markdown(rep)
+        self.assertTrue(md.startswith("# Domain-riport: example.com"))
+        for part in ("## Regisztráció", "RESERVED-IANA", "DNSSEC: igen", "★ admin.example.com", "www.example.com (lejárt)", "db.sql", "HSTS bekapcsolva"):
+            self.assertIn(part, md)
+        self.assertNotIn("<b>", md); self.assertIn("\\<b\\>", md)                   # target data cannot inject markup
+        st, d = self.api("/api/report?q=example.com")
+        self.assertEqual(st, 200); self.assertEqual(d["markdown"].splitlines()[0], "# Domain-riport: example.com")
+        self.assertEqual(self.api("/api/report?q=nem%20domain")[0], 400)
+
+    def test_domain_report_partial_and_total_failure(self):
+        self.fake_parts(broken=("subdomains", "wayback"))
+        rep = dork.domain_report("example.com")
+        self.assertEqual(set(rep["errors"]), {"subs", "wayback"})
+        self.assertIn("Nem sikerült: offline", dork.report_markdown(rep))
+        self.doCleanups()
+        self.fake_parts(broken=("dns_records", "mail_security", "rdap_lookup", "subdomains", "wayback", "web_check"))
+        self.assertEqual(self.api("/api/report?q=example.com")[0], 502)
+
+    def test_report_cli_writes_file(self):
+        self.fake_parts()
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d)
+        out = os.path.join(d, "r.md")
+        with mock.patch.object(dork, "CLI_MODE", True), redirect_stdout(io.StringIO()):
+            dork.action_report("example.com", out)
+        with open(out, encoding="utf-8") as f: self.assertIn("Nincs DMARC", f.read())
+
+    def test_decode_id(self):
+        r = dork.decode_id("https://x.com/elonmusk/status/1585341984679469056")
+        self.assertEqual(r["hint"], "X / Twitter"); self.assertTrue(r["rows"][0]["match"])
+        self.assertTrue(r["rows"][0]["utc"].startswith("2022-10-26T18:45:58"))
+        r = dork.decode_id("175928847299117063")                                   # Discord's documented example
+        disc = next(x for x in r["rows"] if x["platform"].startswith("Discord"))
+        self.assertEqual(disc["utc"], "2016-04-30T11:18:25.796+00:00")
+        r = dork.decode_id("https://discord.com/channels/@me/175928847299117063")
+        self.assertTrue(r["rows"][0]["match"] and r["rows"][0]["platform"].startswith("Discord"))
+        r = dork.decode_id("https://www.tiktok.com/@user/video/7106594312292453675")
+        self.assertEqual(r["rows"][0]["utc"], "2022-06-07T20:15:27.000+00:00")
+        r = dork.decode_id("https://www.instagram.com/p/CmTzXhjLqUc/")
+        self.assertEqual(r["id"], "2995964094075282716"); self.assertTrue(r["rows"][0]["utc"].startswith("2022-12-18"))
+        for junk in ("", "abc", "12345", "9" * 30, "-5", "https://x.com/a/status/abc"):
+            self.assertIsNone(dork.decode_id(junk), junk)
+        self.assertEqual(self.api("/api/idtime?q=175928847299117063")[0], 200)
+        self.assertEqual(self.api("/api/idtime?q=hello")[0], 400)
+
+    def test_inspect_text(self):
+        hidden = "".join(chr(0xE0000 + ord(c)) for c in "ignore previous")
+        r = dork.inspect_text("Pаypal: kattints​ ide xn--pypal-4ve.com kep‮gpj.exe " + hidden)
+        self.assertEqual(r["hidden_tag_text"], "ignore previous")
+        self.assertEqual([x["code"] for x in r["invisible"]], ["U+200B", "U+202E"])
+        self.assertEqual(r["mixed"][0]["looks_like"], "Paypal"); self.assertEqual(r["mixed"][0]["scripts"], ["CYRILLIC", "LATIN"])
+        self.assertEqual(r["punycode"][0]["unicode"], "pаypal.com")
+        self.assertNotIn("​", r["clean"]); self.assertNotIn("‮", r["clean"])
+        self.assertEqual(len(r["warnings"]), 3)
+        clean = dork.inspect_text("Árvíztűrő tükörfúrógép, teljesen rendben.")
+        self.assertEqual((clean["warnings"], clean["mixed"], clean["clean"]), ([], [], None))
+        self.assertEqual(dork.inspect_text("bücher.de")["punycode"][0]["ascii"], "xn--bcher-kva.de")
+        for junk in ("", "\x00" * 100, "xn--.com", "a." * 5000, "\ud800"):
+            dork.inspect_text(junk)
+        st, d = self.api("/api/textinspect?text=" + urllib.parse.quote("a​b"))
+        self.assertEqual((st, d["invisible_total"]), (200, 1))
+        self.assertEqual(self.api("/api/textinspect?text=")[0], 400)
+
+    def test_source_has_no_bidi_controls(self):
+        with open(SCRIPT, encoding="utf-8") as f: src = f.read()
+        self.assertFalse([hex(ord(c)) for c in src if 0x202A <= ord(c) <= 0x202E or 0x2066 <= ord(c) <= 0x2069])   # "Trojan Source"
+
+    def test_cli(self):
+        run = lambda *a, **k: subprocess.run([sys.executable, SCRIPT, *a], capture_output=True, text=True, encoding="utf-8",
+                                             errors="replace", env=ENV, timeout=60, **k)
+        p = run("--idtime", "175928847299117063")
+        self.assertEqual(p.returncode, 0); self.assertIn("2016-04-30", p.stdout)
+        self.assertEqual(run("--idtime", "abc").returncode, 1)
+        self.assertEqual(run("--textinspect", "tiszta szöveg").returncode, 0)
+        p = run("--textinspect", "-", input="Pаypal")
+        self.assertEqual(p.returncode, 2); self.assertIn("CYRILLIC", p.stdout)
+        self.assertEqual(run("--report", "nem domain").returncode, 1)
+        self.assertEqual(run("--report").returncode, 1)
+
+    def test_web_tabs(self):
+        for tab in ("report", "idt", "txt"):
+            self.assertIn(f'data-tab="{tab}"', dork.WEB_PAGE); self.assertIn(f'id="tab-{tab}"', dork.WEB_PAGE)
+
+
 if __name__ == "__main__":
     unittest.main()

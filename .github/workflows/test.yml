@@ -103,6 +103,7 @@ jobs:
           echo "::group::mailsec"; python dork.py --mailsec python.org || [ $? -eq 2 ]; echo "::endgroup::"
           echo "::group::whois"; python dork.py --whois python.org; python dork.py --whois 8.8.8.8; echo "::endgroup::"
           echo "::group::update check"; python dork.py --check-update || true; echo "::endgroup::"
+          echo "::group::full report"; python dork.py --report python.org /tmp/r.md; head -60 /tmp/r.md; echo "::endgroup::"
           echo "::group::pwned passwords"
           python -c "import dork; r = dork.password_check('password'); print('password:', r['pwned']); assert r['pwned'] and r['pwned'] > 1000"
           python -c "import dork, secrets; r = dork.password_check(secrets.token_urlsafe(24)); print('random:', r['pwned']); assert r['pwned'] == 0"

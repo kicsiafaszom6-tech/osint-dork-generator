@@ -26,7 +26,7 @@ if os.name == 'nt':
     os.system('')
 
 
-VERSION = "3.1"
+VERSION = "3.2"
 
 
 # ── Colors ─────────────────────────────────────────────
@@ -781,6 +781,9 @@ def action_help():
         ("--evidence <fájl> [leírás]", "bizonyíték-mentés: hash + metaadat manifest (.evidence.json)"),
         ("--verify <manifest>", "ellenőrzi, hogy a fájl azóta nem változott"),
         ("--archive <url>", "weboldal archiválása (Wayback, archive.today)"),
+        ("--report <domain> [fájl]", "teljes domain-riport Markdownban (WHOIS, DNS, e-mail, web, aldomainek, archívum)"),
+        ("--idtime <ID|link>", "létrehozás ideje Discord / X / Instagram / TikTok azonosítóból"),
+        ("--textinspect <szöveg|->", "láthatatlan karakterek, hasonmás betűk, rejtett szöveg, punycode"),
         ("--update", "frissítés a legújabb tesztelt verzióra (--check-update: csak ellenőrzés)"),
         ("--totp-setup", "kétlépcsős belépés kulcsának létrehozása a webes felülethez"),
         ("--serve", "webes felület (--host, --port; jelszó: OSINT_VAULT_PASSWORD)"),
@@ -4522,6 +4525,257 @@ def action_archive(url: Optional[str] = None):
     if not CLI_MODE: pick_links(links)
 
 
+# ── full domain report: every passive check at once, one Markdown document ──
+def domain_report(domain: str, allow_private: bool = False) -> dict:
+    import datetime
+    r = _pool({"dns": (dns_records, domain), "mail": (mail_security, domain), "whois": (rdap_lookup, domain),
+               "subs": (subdomains, domain), "wayback": (wayback, domain), "web": (web_check, "https://" + domain, allow_private)})
+    sev = {"magas": 0, "közepes": 1, "alacsony": 2}
+    key = []
+    for part in ("web", "mail"):
+        for f in r[part].get("findings", []) if "error" not in r[part] else []:
+            key.append({"level": f["level"], "title": f["title"], "source": "weboldal" if part == "web" else "e-mail"})
+    w = r["whois"]
+    if "error" not in w:
+        for kind, msg in w.get("notes", []):
+            key.append({"level": "közepes", "title": msg, "source": "WHOIS"})
+    s = r["subs"]
+    if "error" not in s and s.get("interesting"):
+        names = [x["name"] for x in s["subdomains"] if x["interesting"]][:8]
+        key.append({"level": "alacsony", "title": f"{s['interesting']} érzékeny nevű aldomain: " + ", ".join(names), "source": "aldomainek"})
+    wb = r["wayback"]
+    if "error" not in wb and wb.get("files"):
+        key.append({"level": "közepes", "title": f"{len(wb['files'])} archivált dokumentum / mentés / konfigurációs fájl a Wayback Machine-ben",
+                    "source": "archívum"})
+    key.sort(key=lambda f: sev.get(f["level"], 3))
+    return {"domain": domain, "generated_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "tool": f"The OSINT Vault v{VERSION}", "key_findings": key, "parts": r,
+            "errors": {k: v["error"] for k, v in r.items() if isinstance(v, dict) and "error" in v}}
+
+
+def report_markdown(rep: dict) -> str:
+    """Readable report; every value is escaped so nothing from the target can inject Markdown/HTML."""
+    esc = lambda v: re.sub(r"([\\`*_{}\[\]<>()#+!|])", r"\\\1", " ".join(str(v).split()))
+    d, P = rep["domain"], rep["parts"]
+    L = [f"# Domain-riport: {esc(d)}", "", f"Készült: {rep['generated_utc']} (UTC) · {esc(rep['tool'])} · csak nyilvános, passzív források", ""]
+    L += ["## Legfontosabb megállapítások", ""]
+    for f in rep["key_findings"]:
+        L.append(f"- **{f['level'].upper()}** ({esc(f['source'])}): {esc(f['title'])}")
+    if not rep["key_findings"]: L.append("- Nem találtam ellenőrzött hibát.")
+    w = P["whois"]
+    L += ["", "## Regisztráció (RDAP)", ""]
+    if "error" in w: L.append(f"_Nem sikerült: {esc(w['error'])}_")
+    else:
+        for k, v in (("Regisztrátor", w.get("registrar")), ("Tulajdonos", w.get("registrant")), ("Regisztrálva", w["events"].get("registration")),
+                     ("Kor (nap)", w.get("age_days")), ("Lejár", w["events"].get("expiration")), ("Visszaélés-bejelentés", w.get("abuse")),
+                     ("Névszerverek", ", ".join(w["nameservers"]))):
+            if v not in (None, ""): L.append(f"- {k}: {esc(v)}")
+    dn = P["dns"]
+    L += ["", "## DNS", ""]
+    if "error" in dn: L.append(f"_Nem sikerült: {esc(dn['error'])}_")
+    else:
+        L.append(f"- DNSSEC: {'igen' if dn['dnssec'] else 'nem'}")
+        for t, vals in dn["records"].items():
+            if vals: L.append(f"- {t}: " + "; ".join(esc(v) for v in vals[:12]))
+    m = P["mail"]
+    L += ["", "## E-mail-biztonság", ""]
+    if "error" in m: L.append(f"_Nem sikerült: {esc(m['error'])}_")
+    else:
+        L.append(f"- MX: {esc(', '.join(m['mx']) or '–')}")
+        L.append(f"- SPF: `{esc(m['spf'] or 'nincs')}`"); L.append(f"- DMARC: `{esc(m['dmarc'] or 'nincs')}`")
+        for f in m["findings"]: L.append(f"- **{f['level'].upper()}**: {esc(f['title'])} — javítás: {esc(f['fix'])}")
+    wc = P["web"]
+    L += ["", "## Weboldal", ""]
+    if "error" in wc: L.append(f"_Nem sikerült: {esc(wc['error'])}_")
+    else:
+        L.append(f"- Végső cím: {esc(wc['final_url'])} (HTTP {wc['status']}), értékelés: **{esc(wc['grade'])}** ({wc['score']}/100)")
+        if wc.get("tech"): L.append("- Technológiák: " + ", ".join(esc(t["name"] if isinstance(t, dict) else t[0]) for t in wc["tech"]))
+        for f in wc["findings"]:
+            L.append(f"- **{f['level'].upper()}**: {esc(f['title'])}")
+            L.append(f"  - bizonyíték: `{esc(f['evidence'])[:300]}`"); L.append(f"  - javítás: {esc(f['fix'])}")
+        for p in wc["passed"]: L.append(f"- rendben: {esc(p)}")
+    s = P["subs"]
+    L += ["", "## Aldomainek (tanúsítvány-naplók)", ""]
+    if "error" in s: L.append(f"_Nem sikerült: {esc(s['error'])}_")
+    else:
+        L.append(f"- Összesen {s['total']}, érvényes tanúsítvánnyal {s['active']}, érdekes {s['interesting']}")
+        for x in s["subdomains"][:60]:
+            L.append(f"- {'★ ' if x['interesting'] else ''}{esc(x['name'])}{'' if x['active'] else ' (lejárt)'}")
+        if s["total"] > 60: L.append(f"- … és még {s['total'] - 60}")
+    a = P["wayback"]
+    L += ["", "## Archívum (Wayback Machine)", ""]
+    if "error" in a: L.append(f"_Nem sikerült: {esc(a['error'])}_")
+    else:
+        if a.get("first"): L.append(f"- Első mentés: {a['first']['date']} – <{a['first']['url']}>")
+        if a.get("last"): L.append(f"- Utolsó mentés: {a['last']['date']} – <{a['last']['url']}>")
+        for f in a["files"][:40]: L.append(f"- {esc(f['date'])}: {esc(f['name'])} – <{f['url']}>")
+    L += ["", "---", "_A riport kizárólag nyilvános forrásokból készült. Aktív vizsgálat csak saját vagy engedéllyel vizsgált rendszeren!_", ""]
+    return "\n".join(L)
+
+
+def action_report(domain: Optional[str] = None, out: Optional[str] = None):
+    import datetime
+    header()
+    print(f"{C.BOLD}  TELJES DOMAIN-RIPORT{C.RESET} {C.GRAY}— WHOIS, DNS, e-mail, weboldal, aldomainek, archívum egyszerre{C.RESET}\n")
+    if domain is None:
+        v = prompt("Domain (0 = vissza):")
+        if v in ("0", ""): return
+        domain = normalize_domain(v)
+        if not domain: err("Érvénytelen domain."); pause(); return
+    info("Lekérdezés… (fél perc is lehet)")
+    rep = domain_report(domain)
+    md = report_markdown(rep)
+    out = out or f"riport-{domain}-{datetime.date.today().isoformat()}.md"
+    try:
+        with open(out, "w", encoding="utf-8") as f: f.write(md)
+    except OSError as e:
+        err(str(e)); pause(); return
+    print()
+    for f in rep["key_findings"][:15]:
+        (err if f["level"] == "magas" else warn if f["level"] == "közepes" else info)(f"[{f['source']}] {f['title']}")
+    if not rep["key_findings"]: ok("Nem találtam ellenőrzött hibát.")
+    for k, e in rep["errors"].items(): warn(f"{k}: nem sikerült ({e})")
+    print(); ok(f"Riport mentve: {out}")
+    pause()
+
+
+# ── ID decoder: creation time hidden in platform IDs (snowflakes) ──
+_ID_EPOCHS = (("Discord (felhasználó / üzenet / szerver)", 22, 1420070400000), ("X / Twitter (poszt, 2010 után regisztrált fiók)", 22, 1288834974657),
+              ("Instagram (poszt / média)", 23, 1314220021721), ("TikTok (videó / fiók)", 32, None), ("Mastodon (poszt)", 16, 0))
+_IG_ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+
+def decode_id(text: str) -> Optional[dict]:
+    """Numeric IDs (or links that contain them) -> when they were created, per platform that uses time-based IDs."""
+    import datetime
+    t = (text or "").strip()[:500]
+    hint, num = None, None
+    m = re.search(r"(?:twitter|x)\.com/[^/\s]+/status(?:es)?/(\d{6,25})", t)
+    if m: hint, num = "X / Twitter", int(m.group(1))
+    m = m or None
+    if num is None:
+        m2 = re.search(r"tiktok\.com/@[^/\s]+/(?:video|photo)/(\d{6,25})", t)
+        if m2: hint, num = "TikTok", int(m2.group(1))
+    if num is None:
+        m2 = re.search(r"discord(?:app)?\.com/channels/(?:\d+|@me)/(\d{6,25})(?:/(\d{6,25}))?", t)
+        if m2: hint, num = "Discord", int(m2.group(2) or m2.group(1))
+    if num is None:
+        m2 = re.search(r"instagram\.com/(?:[^/\s]+/)?(?:p|reel|tv)/([A-Za-z0-9_-]{5,20})", t)
+        if m2:
+            n = 0
+            for ch in m2.group(1)[:11]: n = n * 64 + _IG_ALPHA.index(ch)
+            hint, num = "Instagram", n
+    if num is None:
+        if not re.fullmatch(r"\d{6,25}", t): return None
+        num = int(t)
+    if num >= 1 << 64: return None
+    now = datetime.datetime.now(datetime.timezone.utc)
+    rows = []
+    for name, shift, epoch in _ID_EPOCHS:
+        ms = (num >> shift) * 1000 if epoch is None else (num >> shift) + epoch
+        try:
+            dt = datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            continue
+        if not (datetime.datetime(2006, 1, 1, tzinfo=datetime.timezone.utc) <= dt <= now + datetime.timedelta(days=1)): continue
+        rows.append({"platform": name, "utc": dt.isoformat(timespec="milliseconds"), "match": bool(hint and name.startswith(hint))})
+    rows.sort(key=lambda r: not r["match"])
+    return {"id": str(num), "hint": hint, "rows": rows}
+
+
+def action_idtime(text: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  ID → LÉTREHOZÁS IDEJE{C.RESET} {C.GRAY}— Discord, X/Twitter, Instagram, TikTok, Mastodon azonosítókból{C.RESET}\n")
+    if text is None:
+        text = prompt("Azonosító vagy link (0 = vissza):")
+        if text in ("0", ""): return
+    r = decode_id(text)
+    if not r: err("Nem találtam idő-alapú azonosítót."); pause(); return
+    print(f"  {C.CYAN}Azonosító:{C.RESET} {r['id']}" + (f"   {C.GRAY}(link alapján: {r['hint']}){C.RESET}" if r["hint"] else ""))
+    for x in r["rows"]:
+        print(f"  {C.GREEN if x['match'] else C.GRAY}{x['platform']:<48}{C.RESET} {x['utc']}")
+    if not r["rows"]: warn("Egyik platform időformátumába sem illik (lehet sorszám-alapú azonosító).")
+    elif not r["hint"]: info("A szám önmagában nem mondja meg a platformot: azt a sort nézd, ahonnan az azonosító származik.")
+    pause()
+
+
+# ── hidden text: invisible characters, look-alike letters, punycode ──
+_INVISIBLE = {0x00AD: "lágy kötőjel", 0x034F: "kombináló elválasztó", 0x061C: "arab irányjel", 0x115F: "hangul kitöltő", 0x1160: "hangul kitöltő",
+              0x17B4: "khmer magánhangzó", 0x17B5: "khmer magánhangzó", 0x180E: "mongol magánhangzó-elválasztó", 0x200B: "nulla szélességű szóköz",
+              0x200C: "nulla szélességű nem-összekötő", 0x200D: "nulla szélességű összekötő", 0x200E: "balról-jobbra jel", 0x200F: "jobbról-balra jel",
+              0x202A: "irány-beágyazás", 0x202B: "irány-beágyazás", 0x202C: "irány vége", 0x202D: "irány-felülírás", 0x202E: "JOBBRÓL-BALRA FELÜLÍRÁS",
+              0x2060: "szóösszekötő", 0x2061: "láthatatlan függvény", 0x2062: "láthatatlan szorzás", 0x2063: "láthatatlan elválasztó",
+              0x2064: "láthatatlan összeadás", 0x2066: "irány-elkülönítés", 0x2067: "irány-elkülönítés", 0x2068: "irány-elkülönítés",
+              0x2069: "elkülönítés vége", 0x3164: "hangul kitöltő", 0xFEFF: "BOM / nulla szélességű", 0xFFA0: "hangul kitöltő"}
+_CONFUSABLE = dict(zip("аеорсухіјѕԁԛԝАВЕКМНОРСТХІЈЅοΑΒΕΖΗΙΚΜΝΟΡΤΥΧνɑ０１２３４５６７８９",
+                       "aeopcyxijsdqwABEKMHOPCTXIJSoABEZHIKMNOPTYXvα0123456789".replace("α", "a")))
+
+
+def _script(ch: str) -> Optional[str]:
+    import unicodedata
+    if not ch.isalpha(): return None
+    n = unicodedata.name(ch, "")
+    for s in ("LATIN", "CYRILLIC", "GREEK", "ARMENIAN", "HEBREW", "ARABIC", "CJK", "HIRAGANA", "KATAKANA", "HANGUL", "THAI", "DEVANAGARI"):
+        if n.startswith(s) or f" {s} " in f" {n} ": return s
+    return "egyéb"
+
+
+def inspect_text(text: str) -> dict:
+    """Invisible / direction-override characters, hidden 'tag' text, mixed-script words, look-alikes and punycode."""
+    import unicodedata
+    t = (text or "")[:20000]
+    invisible, tags = [], []
+    for i, ch in enumerate(t):
+        o = ord(ch)
+        if 0xE0000 <= o <= 0xE007F:
+            tags.append(chr(o - 0xE0000) if 0xE0020 <= o <= 0xE007E else "")
+        elif o in _INVISIBLE or (unicodedata.category(ch) in ("Cf", "Co") and ch not in "\n\t\r"):
+            invisible.append({"pos": i, "code": f"U+{o:04X}", "name": _INVISIBLE.get(o) or unicodedata.name(ch, "formázó karakter").lower()})
+    mixed = []
+    for m in re.finditer(r"\w{2,60}", t):
+        w = m.group(0)
+        scripts = {s for s in map(_script, w) if s}
+        if len(scripts) > 1 and len(mixed) < 50:
+            mixed.append({"word": w, "scripts": sorted(scripts), "looks_like": "".join(_CONFUSABLE.get(c, c) for c in w)})
+    puny = []
+    for m in re.finditer(r"[^\s/@:<>\"'(),;]{1,253}\.[^\s/@:<>\"'(),;]{2,63}", t):
+        host = m.group(0).strip(".").lower()
+        try:
+            if "xn--" in host:
+                puny.append({"ascii": host, "unicode": host.encode("ascii").decode("idna")})
+            elif any(ord(c) > 127 for c in host):
+                puny.append({"ascii": host.encode("idna").decode("ascii"), "unicode": host})
+        except (UnicodeError, ValueError):
+            pass
+        if len(puny) >= 30: break
+    clean = "".join(c for c in t if not (ord(c) in _INVISIBLE or 0xE0000 <= ord(c) <= 0xE007F or
+                                       (unicodedata.category(c) in ("Cf", "Co") and c not in "\n\t\r")))
+    warnings = []
+    if any(x["code"] in ("U+202E", "U+202D") for x in invisible):
+        warnings.append("Irány-felülírás (RLO): a szöveg / fájlnév másképp jelenik meg, mint ami valójában (pl. „kep[RLO]gpj.exe” kep-exe.jpg-nek látszik).")
+    if tags: warnings.append("Rejtett „tag” karakterekkel elrejtett szöveg (ASCII-csempészés, pl. AI-promptok elrejtésére): " + "".join(tags)[:500])
+    if mixed: warnings.append(f"{len(mixed)} szóban keveredik több ábécé (pl. cirill „а” a latin „a” helyett) – tipikus adathalász trükk.")
+    if invisible and not tags: warnings.append(f"{len(invisible)} láthatatlan karakter (vízjel, nyomkövetés vagy szűrők kijátszása lehet).")
+    return {"length": len(t), "invisible": invisible[:200], "invisible_total": len(invisible), "hidden_tag_text": "".join(tags),
+            "mixed": mixed, "punycode": puny, "clean": clean if clean != t else None, "warnings": warnings}
+
+
+def action_textinspect(text: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  REJTETT SZÖVEG-VIZSGÁLÓ{C.RESET} {C.GRAY}— láthatatlan karakterek, hasonmás betűk, punycode{C.RESET}\n")
+    if text is None:
+        text = prompt("Szöveg, név vagy domain (0 = vissza):")
+        if text in ("0", ""): return
+    r = inspect_text(text)
+    for w in r["warnings"]: warn(w)
+    for x in r["invisible"][:30]: print(f"  {C.GRAY}{x['pos']:>5}.{C.RESET} {x['code']}  {x['name']}")
+    for x in r["mixed"][:20]: print(f"  {C.YELLOW}{x['word']}{C.RESET} → {', '.join(x['scripts'])}  {C.GRAY}(úgy néz ki, mint: {x['looks_like']}){C.RESET}")
+    for x in r["punycode"]: print(f"  {C.CYAN}{x['unicode']}{C.RESET} = {x['ascii']}")
+    if r["clean"] is not None: print(f"\n  {C.BOLD}Megtisztítva:{C.RESET} {r['clean']}")
+    if not (r["warnings"] or r["punycode"]): ok("Nincs benne rejtett vagy megtévesztő karakter.")
+    pause()
+
+
 # ── self-update (terminal use; the Docker image is updated by deploy/update.sh) ──
 UPDATE_URL = "https://raw.githubusercontent.com/kicsiafaszom6-tech/osint-dork-generator/main/dork.py"
 
@@ -4713,6 +4967,7 @@ nav.side a.logout:hover{background:var(--accent-soft);color:var(--accent)}
 .tag{display:inline-block;padding:1px 7px;border-radius:99px;font:600 11px/1.6 var(--sans,system-ui);margin-left:6px;white-space:nowrap;
   background:var(--accent-soft);color:var(--accent)}
 .tag.warn{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+pre.report{max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 .meter{height:8px;border-radius:4px;background:var(--line);overflow:hidden;margin:4px 0 12px}
 .meter span{display:block;height:100%;width:20%;background:var(--err);transition:width .2s}
 .meter[data-score="1"] span{width:40%}.meter[data-score="2"] span{width:60%;background:var(--warn)}
@@ -4942,6 +5197,7 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <button data-tab="codec" data-desc="Base64, URL, hex, JWT dekódolása"><svg class="i"><use href="#i-code"/></svg>Kódolás</button>
   <button data-tab="time" data-desc="Unix, FILETIME, dátumok, időzónák"><svg class="i"><use href="#i-clock"/></svg>Időbélyeg</button>
   <div class="nav-group" data-desc="Ellenőrzés és bizonyítékok">Vizsgálat</div>
+  <button data-tab="report" data-desc="Minden ellenőrzés egy domainre, letölthető riport"><svg class="i"><use href="#i-book"/></svg>Teljes domain-riport</button>
   <button data-tab="pw" data-desc="Erős-e, és kiszivárgott-e már valahol"><svg class="i"><use href="#i-key"/></svg>Jelszó-ellenőrző</button>
   <button data-tab="mh" data-desc="Honnan jött a levél valójában? Adathalász-jelek"><svg class="i"><use href="#i-mailsec"/></svg>E-mail fejléc</button>
   <button data-tab="geo" data-desc="Koordináta → 10 térkép, Plus Code, távolság"><svg class="i"><use href="#i-pin"/></svg>Koordináták</button>
@@ -4949,6 +5205,8 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <button data-tab="iban" data-desc="Bankszámlaszám ellenőrzése, magyar bank"><svg class="i"><use href="#i-bank"/></svg>IBAN</button>
   <button data-tab="img" data-desc="Hol szerepel még ez a kép? 5 kereső"><svg class="i"><use href="#i-eye"/></svg>Fordított képkeresés</button>
   <button data-tab="ua" data-desc="Böngésző, rendszer, eszköz – ember vagy bot?"><svg class="i"><use href="#i-device"/></svg>User-Agent</button>
+  <button data-tab="idt" data-desc="Mikor készült a poszt / fiók? Discord, X, TikTok"><svg class="i"><use href="#i-clock"/></svg>ID → időpont</button>
+  <button data-tab="txt" data-desc="Láthatatlan karakterek, cirill „a”, rejtett üzenet"><svg class="i"><use href="#i-eye"/></svg>Rejtett szöveg</button>
   <button data-tab="evid" data-desc="Hash + metaadat igazolás, oldal archiválása"><svg class="i"><use href="#i-seal"/></svg>Bizonyíték-mentés</button>
   <div class="nav-group" data-desc="Jegyzetek, háttértudás, mentés">Munka</div>
   <button data-tab="notes" data-desc="Időbélyeges nyomozási jegyzetek"><svg class="i"><use href="#i-note"/></svg>Napló</button>
@@ -5171,6 +5429,16 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <div id="exif-out"></div>
 </section>
 
+<section id="tab-report" hidden>
+  <div class="sec-head"><h2>Teljes domain-riport</h2>
+    <p>Egy domainre egyszerre lefut a WHOIS, a DNS, az e-mail-biztonság, a weboldal-ellenőrzés, az aldomain-keresés és az archívum. Az eredmény a legfontosabb megállapításokkal kezdődik, és Markdown-riportként letölthető. Csak nyilvános, passzív források.</p></div>
+  <form class="panel" id="report-form"><label for="report-q">Domain</label>
+    <div class="inline"><input id="report-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
+      <button type="submit" class="btn primary" id="report-go">Riport készítése</button></div></form>
+  <p class="msg" id="report-msg"></p>
+  <div id="report-out"></div>
+</section>
+
 <section id="tab-pw" hidden>
   <div class="sec-head"><h2>Jelszó-ellenőrző</h2>
     <p>Az erősséget a böngésződ számolja, a jelszó nem megy el sehova. A szivárgás-ellenőrzésnél is csak a jelszó SHA-1 hash-ének első 5 karaktere megy ki (k-anonimitás, Have I Been Pwned) – a találatot a böngésződ keresi meg.</p></div>
@@ -5229,6 +5497,22 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
     <div class="acts"><button type="button" class="btn small" id="ua-mine">A saját böngészőm</button></div></div>
   <p class="msg" id="ua-msg"></p>
   <div id="ua-out"></div>
+</section>
+
+<section id="tab-idt" hidden>
+  <div class="sec-head"><h2>ID → létrehozás ideje</h2>
+    <p>Sok platform azonosítója magában hordozza a létrehozás pillanatát (ezredmásodpercre). Illessz be egy Discord-, X/Twitter-, TikTok- vagy Instagram-linket vagy egy számot: megmondja, mikor készült a poszt, üzenet vagy fiók – akkor is, ha a dátumot elrejtették vagy átírták.</p></div>
+  <div class="panel"><label for="idt-q">Azonosító vagy link</label><input id="idt-q" placeholder="https://x.com/…/status/1585341984679469056 · 175928847299117063" autocomplete="off" spellcheck="false"></div>
+  <p class="msg" id="idt-msg"></p>
+  <div id="idt-out"></div>
+</section>
+
+<section id="tab-txt" hidden>
+  <div class="sec-head"><h2>Rejtett szöveg-vizsgáló</h2>
+    <p>Láthatatlan karakterek (vízjel, nyomkövetés), irány-felülírás (kamu fájlkiterjesztés), „tag” karakterekbe rejtett üzenet, cirill/görög hasonmás betűk („pаypal”) és punycode domainek. Megtisztított változatot is ad.</p></div>
+  <div class="panel"><label for="txt-q">Szöveg</label><textarea id="txt-q" rows="5" spellcheck="false" placeholder="Illeszd be a gyanús szöveget, nevet vagy linket"></textarea></div>
+  <p class="msg" id="txt-msg"></p>
+  <div id="txt-out"></div>
 </section>
 
 <section id="tab-evid" hidden>
@@ -5899,9 +6183,10 @@ function renderMh(d, out) {
   acts.appendChild(noteBtn(`E-mail fejléc: ${d.from} | SPF=${a.spf} DKIM=${a.dkim} DMARC=${a.dmarc} | IP ${d.sender_ip || "?"} | ${d.warnings.length} gyanús jel`));
   out.appendChild(acts);
 }
-function btnTo(text, tab, value) {
+function btnTo(text, tab, value, key) {
+  key = key || tab;
   const b = el("button", "btn small", text); b.type = "button";
-  b.addEventListener("click", () => { const i = $(tab + "-q"); if (i) i.value = value; show(tab); const f = $(tab + "-form"); if (f) f.requestSubmit(); else if (i) i.dispatchEvent(new Event("input")); });
+  b.addEventListener("click", () => { const i = $(key + "-q"); if (i) i.value = value; show(tab); const f = $(key + "-form"); if (f) f.requestSubmit(); else if (i) i.dispatchEvent(new Event("input")); });
   return b;
 }
 async function analyzeMh(ev) {
@@ -5955,6 +6240,71 @@ function renderUa(d, out) {
   if (d.notes.length) listCard(out, "Megjegyzés", d.notes);
 }
 const renderLinks = (title) => (d, out) => links(out, title, d.links);
+
+function renderReport(d, out) {
+  const k = d.key_findings, st = el("div", "stats");
+  st.append(stat(k.filter((f) => f.level === "magas").length, "súlyos"), stat(k.filter((f) => f.level === "közepes").length, "közepes"),
+            stat(k.filter((f) => f.level === "alacsony").length, "alacsony"), stat(6 - Object.keys(d.errors).length + "/6", "forrás sikerült"));
+  out.appendChild(st);
+  const a = el("div", "acts"), dl = el("a", "btn primary", "Riport letöltése (.md)");
+  dl.href = URL.createObjectURL(new Blob([d.markdown], {type: "text/markdown"}));
+  dl.download = `riport-${d.domain}-${d.generated_utc.slice(0, 10)}.md`;
+  a.append(dl, copyBtn(d.markdown), noteBtn(`Domain-riport ${d.domain}: ` + k.slice(0, 5).map((f) => `[${f.level}] ${f.title}`).join("; ")));
+  out.appendChild(a);
+  if (k.length) {
+    out.appendChild(el("div", "cat", "Legfontosabb megállapítások"));
+    const c = el("div", "card"), ul = el("ul", "issues");
+    k.forEach((f) => ul.appendChild(el("li", f.level === "magas" ? "error" : f.level === "közepes" ? "warn" : "", `[${f.source}] ${f.title}`)));
+    c.appendChild(ul); out.appendChild(c);
+  } else out.appendChild(el("p", "msg okmsg", "Nem találtam ellenőrzött hibát."));
+  for (const [kk, e] of Object.entries(d.errors)) out.appendChild(el("p", "msg", `${kk}: nem sikerült (${e})`));
+  out.appendChild(el("div", "cat", "Riport"));
+  const pre = el("pre", "report", d.markdown); out.appendChild(pre);
+  const go = el("div", "acts");
+  [["DNS", "dns"], ["E-mail", "mailsec"], ["WHOIS", "whois"], ["Aldomainek", "subs"], ["Archívum", "arch"]].forEach(([t, tab]) => go.appendChild(btnTo(t + " részletesen", tab === "arch" ? "archive" : tab, d.domain, tab)));
+  out.appendChild(go);
+}
+function renderIdt(d, out) {
+  if (!d.rows.length) { out.appendChild(el("p", "msg", "Egyik platform időformátumába sem illik.")); return; }
+  const c = el("div", "card kv");
+  for (const r of d.rows) {
+    const local = new Date(r.utc).toLocaleString("hu-HU", {timeZone: "Europe/Budapest"});
+    c.append(el("div", "k", (r.match ? "✓ " : "") + r.platform), el("div", "v", `${r.utc}  ·  Budapest: ${local}`));
+  }
+  out.append(el("p", "msg okmsg", "Azonosító: " + d.id + (d.hint ? ` (link alapján: ${d.hint})` : " – a platformot a szám maga nem árulja el, azt a sort nézd, ahonnan származik.")), c);
+  const a = el("div", "acts"); a.appendChild(noteBtn(`ID ${d.id}: ` + d.rows.filter((r) => r.match || !d.hint).map((r) => `${r.platform} ${r.utc}`).join("; "))); out.appendChild(a);
+}
+function renderTxt(d, out) {
+  if (d.warnings.length) listCard(out, "Figyelmeztetések", d.warnings, "warn");
+  else if (!d.punycode.length) out.appendChild(el("p", "msg okmsg", "Nincs benne rejtett vagy megtévesztő karakter."));
+  if (d.hidden_tag_text) { out.appendChild(el("div", "cat", "Rejtett üzenet")); out.appendChild(el("pre", "", d.hidden_tag_text)); }
+  if (d.invisible.length) {
+    out.appendChild(el("div", "cat", `Láthatatlan karakterek (${d.invisible_total})`));
+    const c = el("div", "card kv"); d.invisible.slice(0, 50).forEach((x) => c.append(el("div", "k", `${x.pos}. · ${x.code}`), el("div", "v", x.name))); out.appendChild(c);
+  }
+  if (d.mixed.length) {
+    out.appendChild(el("div", "cat", "Kevert ábécé (hasonmás betűk)"));
+    const c = el("div", "card kv"); d.mixed.forEach((x) => c.append(el("div", "k", x.word), el("div", "v", `${x.scripts.join(" + ")} · úgy néz ki, mint: ${x.looks_like}`))); out.appendChild(c);
+  }
+  if (d.punycode.length) {
+    out.appendChild(el("div", "cat", "Nemzetközi (punycode) domainek"));
+    const c = el("div", "card kv"); d.punycode.forEach((x) => c.append(el("div", "k", x.unicode), el("div", "v", x.ascii))); out.appendChild(c);
+  }
+  if (d.clean !== null) {
+    out.appendChild(el("div", "cat", "Megtisztított szöveg"));
+    const c = el("div", "card"); c.appendChild(el("pre", "", d.clean)); const a = el("div", "acts"); a.appendChild(copyBtn(d.clean)); c.appendChild(a); out.appendChild(c);
+  }
+}
+async function loadTxt() {
+  const q = $("txt-q").value, out = $("txt-out"), msg = $("txt-msg"), t = ticket("txt");
+  out.replaceChildren(); msg.textContent = "";
+  if (!q.trim()) return;
+  try {
+    const d = await api(`/api/textinspect?text=${enc(q.slice(0, 20000))}`);
+    if (stale("txt", t)) return;
+    renderTxt(d, out);
+  } catch (e) { if (!stale("txt", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+}
 
 // ── evidence: hashes + metadata, computed in the browser ──
 async function evidenceFile() {
@@ -6581,6 +6931,9 @@ async function init() {
   $("img-q").addEventListener("input", () => debounce("img", () => simple("img", "imgsearch", renderLinks("Keresők"))));
   $("ua-q").addEventListener("input", () => debounce("ua", () => simple("ua", "useragent", renderUa)));
   $("ua-mine").addEventListener("click", () => { $("ua-q").value = navigator.userAgent; simple("ua", "useragent", renderUa); });
+  $("report-form").addEventListener("submit", (e) => lookup("report", "report", e, renderReport));
+  $("idt-q").addEventListener("input", () => debounce("idt", () => simple("idt", "idtime", renderIdt)));
+  $("txt-q").addEventListener("input", () => debounce("txt", loadTxt));
   $("evid-file").addEventListener("change", evidenceFile);
   $("evid-vfile").addEventListener("change", evidenceVerify);
   $("evid-vman").addEventListener("change", evidenceVerify);
@@ -6874,6 +7227,26 @@ def web_route(path: str):
             _EXT_SLOTS.release()
         if "error" in r: return bad(r["error"], 502 if route != "/api/robots" else 400)
         return js(r)
+    if route == "/api/report":
+        d = normalize_domain(arg("q"))
+        if not d: return bad(f"Érvénytelen domain: {short(arg('q'))}")
+        if not _EXT_SLOTS.acquire(blocking=False):
+            return bad("Túl sok lekérdezés fut egyszerre, várj pár másodpercet.", 429)
+        try:
+            rep = domain_report(d, allow_private=os.environ.get("OSINT_VAULT_WEBCHECK_PRIVATE") == "1")
+        finally:
+            _EXT_SLOTS.release()
+        if len(rep["errors"]) == 6: return bad("Egyik forrás sem érhető el: " + next(iter(rep["errors"].values())), 502)
+        return js({"domain": d, "generated_utc": rep["generated_utc"], "key_findings": rep["key_findings"],
+                   "errors": rep["errors"], "markdown": report_markdown(rep)})
+    if route == "/api/idtime":
+        r = decode_id(arg("q"))
+        if not r: return bad("Nem találtam idő-alapú azonosítót (szám vagy X / TikTok / Discord / Instagram link).")
+        return js(r)
+    if route == "/api/textinspect":
+        t = (qs.get("text", [""])[0] or "")[:20000]
+        if not t.strip(): return bad("Üres szöveg.")
+        return js(inspect_text(t))
     if route == "/api/pwned":
         p = arg("prefix")
         if not re.fullmatch(r"[0-9A-Fa-f]{5}", p): return bad("Érvénytelen előtag (5 hexadecimális karakter kell).")
@@ -7578,6 +7951,19 @@ def cli_main():
         fn, act = (reverse_image_links, action_imgsearch) if cmd == "--imgsearch" else (archive_links, action_archive)
         if not fn(val): err(f"Érvénytelen URL: {val}"); return 1
         act(val); return 0
+    if cmd == "--report":
+        if len(args) < 2: err("A(z) --report kapcsolóhoz domain kell."); return 1
+        d = normalize_domain(args[1])
+        if not d: err(f"Érvénytelen domain: {args[1]}"); return 1
+        action_report(d, args[2] if len(args) > 2 else None); return 0
+    if cmd == "--idtime":
+        if len(args) < 2: err("A(z) --idtime kapcsolóhoz azonosító vagy link kell."); return 1
+        if not decode_id(" ".join(args[1:])): err(f"Nem találtam idő-alapú azonosítót: {' '.join(args[1:])}"); return 1
+        action_idtime(" ".join(args[1:])); return 0
+    if cmd == "--textinspect":
+        text = sys.stdin.read() if args[1:] == ["-"] else " ".join(args[1:])
+        if not text: err("A(z) --textinspect kapcsolóhoz szöveg kell (vagy - a bemenethez)."); return 1
+        action_textinspect(text); return 2 if inspect_text(text)["warnings"] else 0
     if cmd in ("--evidence", "--verify"):
         if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz fájl kell."); return 1
         if cmd == "--verify":
@@ -7698,6 +8084,9 @@ MENU = [
     ("58", C.GREEN, "User-Agent elemző", action_useragent),
     ("59", C.GREEN, "Bizonyíték-mentés (hash + metaadat)", action_evidence),
     ("60", C.GREEN, "Weboldal archiválása", action_archive),
+    ("61", C.GREEN, "Teljes domain-riport (Markdown)", action_report),
+    ("62", C.GREEN, "ID → létrehozás ideje (Discord, X, TikTok…)", action_idtime),
+    ("63", C.GREEN, "Rejtett szöveg-vizsgáló (láthatatlan, hasonmás)", action_textinspect),
 ]
 
 
