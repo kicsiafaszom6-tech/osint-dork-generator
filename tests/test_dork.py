@@ -2502,7 +2502,8 @@ class TestMaxTools(unittest.TestCase):
             "wayback": {"domain": "example.com", "first": {"date": "2002-01-01", "url": "https://web.archive.org/web/2002/x"}, "last": None, "years": [],
                         "files": [{"name": "https://example.com/db.sql", "date": "2014-01-01", "type": "sql", "url": "https://web.archive.org/web/2014/x"}], "unknown": [], "links": {}},
             "web_check": {"input": "https://example.com", "final_url": "https://example.com/", "status": 200, "chain": [], "grade": "C", "score": 60,
-                          "findings": [{"level": "közepes", "title": "Hiányzik a CSP", "evidence": "Content-Security-Policy: (nincs)", "fix": "Adj meg CSP-t", "url": "https://example.com/"}],
+                          "findings": [{"level": "magas", "title": "Nincs DMARC", "evidence": "-", "fix": "-", "url": ""},
+                                       {"level": "közepes", "title": "Hiányzik a CSP", "evidence": "Content-Security-Policy: (nincs)", "fix": "Adj meg CSP-t", "url": "https://example.com/"}],
                           "passed": ["HSTS bekapcsolva"], "unknown": [], "server": "nginx", "tech": []}}
         patches = [mock.patch.object(dork, name, (lambda v: (lambda *a, **k: {"error": "offline"}))(v) if name in broken else (lambda v: (lambda *a, **k: v))(v))
                    for name, v in parts.items()]
@@ -2516,6 +2517,7 @@ class TestMaxTools(unittest.TestCase):
         titles = " ".join(f["title"] for f in rep["key_findings"])
         for part in ("Nincs DMARC", "Hiányzik a CSP", "Nagyon új", "admin.example.com", "archivált"):
             self.assertIn(part, titles)
+        self.assertEqual(len(titles.split("Nincs DMARC")), 2)                       # reported once, not per source
         md = dork.report_markdown(rep)
         self.assertTrue(md.startswith("# Domain-riport: example.com"))
         for part in ("## Regisztráció", "RESERVED-IANA", "DNSSEC: igen", "★ admin.example.com", "www.example.com (lejárt)", "db.sql", "HSTS bekapcsolva"):

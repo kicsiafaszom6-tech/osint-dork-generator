@@ -4534,6 +4534,7 @@ def domain_report(domain: str, allow_private: bool = False) -> dict:
     key = []
     for part in ("web", "mail"):
         for f in r[part].get("findings", []) if "error" not in r[part] else []:
+            if any(k["title"] == f["title"] for k in key): continue          # the website check repeats the DMARC finding
             key.append({"level": f["level"], "title": f["title"], "source": "weboldal" if part == "web" else "e-mail"})
     w = r["whois"]
     if "error" not in w:
