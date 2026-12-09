@@ -2450,13 +2450,13 @@ class TestMoreTools(unittest.TestCase):
         bad = os.path.join(d, "rossz.evidence.json")
         with open(bad, "w") as h: h.write("[1,2]")
         self.assertIn("error", dork.verify_evidence(bad))
-        env = dict(os.environ, NO_COLOR="1")
-        p = subprocess.run([sys.executable, SCRIPT, "--verify", out], capture_output=True, text=True, env=env, timeout=60)
+        env = ENV
+        p = subprocess.run([sys.executable, SCRIPT, "--verify", out], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=60)
         self.assertEqual(p.returncode, 2); self.assertIn("MEGVÁLTOZOTT", p.stdout)
 
     def test_cli_new_flags(self):
-        env = dict(os.environ, NO_COLOR="1")
-        run = lambda *a: subprocess.run([sys.executable, SCRIPT, *a], capture_output=True, text=True, env=env, timeout=60)
+        env = ENV
+        run = lambda *a: subprocess.run([sys.executable, SCRIPT, *a], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=60)
         self.assertEqual(run("--iban", "HU42 1177 3016 1111 1018 0000 0000").returncode, 0)
         self.assertEqual(run("--iban", "HU43 1177 3016 1111 1018 0000 0000").returncode, 2)
         self.assertEqual(run("--crypto", "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb").returncode, 2)
@@ -2465,9 +2465,9 @@ class TestMoreTools(unittest.TestCase):
         self.assertEqual(run("--archive", "https://example.com").returncode, 0)
         self.assertEqual(run("--imgsearch", "nope").returncode, 1)
         self.assertIn("Firefox", run("--useragent", "Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Gecko/20100101 Firefox/121.0").stdout)
-        p = subprocess.run([sys.executable, SCRIPT, "--mailheaders", "-"], input=self.PHISH, capture_output=True, text=True, env=env, timeout=60)
+        p = subprocess.run([sys.executable, SCRIPT, "--mailheaders", "-"], input=self.PHISH, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=60)
         self.assertEqual(p.returncode, 2); self.assertIn("185.12.33.7", p.stdout)
-        p = subprocess.run([sys.executable, SCRIPT, "--password"], input="password\n", capture_output=True, text=True, env=env, timeout=60)
+        p = subprocess.run([sys.executable, SCRIPT, "--password"], input="password\n", capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=60)
         self.assertIn("nagyon gyenge", p.stdout); self.assertNotIn("password", p.stdout.split("JELSZÓ-ELLENŐRZŐ")[1])   # never echoed
         for flag in ("--geo", "--crypto", "--iban", "--evidence", "--verify"):
             self.assertEqual(run(flag).returncode, 1, flag)
