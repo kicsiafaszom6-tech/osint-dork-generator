@@ -3319,11 +3319,11 @@ def check_update() -> dict:
         compile(src, "dork.py", "exec")
     except (UnicodeDecodeError, SyntaxError, ValueError):
         return {"error": "A letöltött fájl hibás, nem telepítem."}
-    m = re.search(r'^VERSION = "([0-9][0-9.]{0,19})"$', src, re.M)
+    m = re.search(r'^VERSION = "([0-9][0-9.]{0,19})"\r?$', src, re.M)
     if not m or "def main(" not in src: return {"error": "A letöltött fájl nem az OSINT Vault, nem telepítem."}
     try:
         with open(os.path.abspath(__file__), "rb") as f:
-            same = f.read() == body
+            same = f.read().replace(b"\r\n", b"\n") == body.replace(b"\r\n", b"\n")   # git on Windows: CRLF
     except OSError:
         same = False
     status = "same" if same else "newer" if _ver(m.group(1)) >= _ver(VERSION) else "older"

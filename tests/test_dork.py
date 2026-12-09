@@ -1740,6 +1740,9 @@ class TestNewSources(unittest.TestCase):
         with open(os.path.abspath(dork.__file__), "rb") as f: me = f.read()
         with mock.patch.object(dork, "_http_get", lambda *a, **k: (me, None)):
             self.assertEqual(dork.check_update()["status"], "same")
+        for variant in (me.replace(b"\r\n", b"\n"), me.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")):  # LF and CRLF copies
+            with mock.patch.object(dork, "_http_get", lambda *a, **k: (variant, None)):
+                self.assertEqual(dork.check_update()["status"], "same")
         with mock.patch.object(dork, "_http_get", lambda *a, **k: (None, "offline")):
             self.assertEqual(dork.self_update(target), (False, "offline"))
 
