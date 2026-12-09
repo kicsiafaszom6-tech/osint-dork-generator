@@ -336,7 +336,8 @@ class TestCLI(unittest.TestCase):
                 self.assertIn(f, out)
         for f in ("--category", "--build", "--search", "--copy", "--open", "--target",
                   "--recon", "--username", "--find", "--export", "--engine", "--serve",
-                  "--emails", "--decode", "--encode", "--iocs", "--defang", "--refang", "--ip"):
+                  "--emails", "--decode", "--encode", "--iocs", "--defang", "--refang", "--ip",
+                  "--lint", "--url", "--hash"):
             self.assertIn(f, out)
 
     def test_category(self):
@@ -657,7 +658,9 @@ class TestWebRoutes(unittest.TestCase):
         d = self.js("/api/build?site=https://example.com/x&filetype=.PDF&intitle=index+of&exclude=a,-b&or_=c")
         self.assertEqual(d["query"], 'site:example.com filetype:pdf intitle:"index of" OR c -a -b')
         self.assertTrue(d["search_url"].startswith("https://"))
-        self.assertEqual(self.js("/api/build"), {"query": "", "search_url": ""})
+        self.assertEqual(self.js("/api/build"), {"query": "", "search_url": "", "issues": []})
+        bad = self.js("/api/build?phrase=x&extra=cache:a")
+        self.assertTrue(any("cache" in i["message"] for i in bad["issues"]))
 
     def test_recon_username(self):
         self.assertEqual(len(self.js("/api/recon?domain=acme.hu")["links"]), 12)
@@ -1087,6 +1090,114 @@ class TestIocAndIp(unittest.TestCase):
         out, _, og = t.drive(dork.action_ip, ["10.0.0.1", ""])
         self.assertIn("Nem publikus", out)
         og.assert_not_called()
+
+
+class TestLintUrlHash(unittest.TestCase):
+    def levels(self, q):
+        return [l for l, _ in dork.lint_dork(q)]
+
+    def test_library_is_clean(self):
+        for domain in (None, "acme.hu"):
+            for _, d, _ in dork.all_dorks(domain):
+                self.assertEqual(dork.lint_dork(d), [], d)
+        for _, ex, _ in dork.OPERATORS:
+            self.assertEqual(dork.lint_dork(ex), [], ex)
+        self.assertEqual(dork.lint_dork(dork.build_query(site="x.com", intitle="index of", exclude="a")), [])
+
+    def test_lint_rules(self):
+        self.assertEqual(self.levels(""), ["error"])
+        self.assertIn("error", self.levels('"nyitott'))
+        self.assertIn("error", self.levels("(a OR b"))
+        self.assertIn("error", self.levels("site: example.com"))
+        self.assertIn("error", self.levels('intitle: "x"'))
+        self.assertIn("error", self.levels("cache:example.com"))
+        self.assertIn("error", self.levels("related:example.com"))
+        self.assertIn("warn", self.levels('filename:.env "x"'))
+        self.assertIn("warn", self.levels("hostname:x.com"))
+        self.assertIn("warn", self.levels("zzz:abc"))
+        self.assertIn("warn", self.levels("a or b"))
+        self.assertIn("info", self.levels("a AND b"))
+        self.assertIn("error", self.levels("x - y"))
+        self.assertIn("error", self.levels("OR foo"))
+        self.assertIn("error", self.levels("foo OR"))
+        self.assertIn("warn", self.levels("site:https://x.com"))
+        self.assertIn("warn", self.levels("filetype:.pdf"))
+        self.assertIn("warn", self.levels(" ".join(["w"] * 40)))
+        # not operators: URLs, words inside quotes, exclusions
+        self.assertEqual(dork.lint_dork('inurl:"http://x.com/a:b"'), [])
+        self.assertEqual(dork.lint_dork('"cache: a or b"'), [])
+        self.assertEqual(dork.lint_dork("password -site:google.com"), [])
+
+    def flags(self, u):
+        return " | ".join(m for _, m in dork.analyze_url(u)["flags"])
+
+    def test_url_analysis(self):
+        a = dork.analyze_url("https://www.paypal.com/signin")
+        self.assertEqual((a["risk"], a["flags"]), ("alacsony", []))
+        a = dork.analyze_url("hxxp://paypal-login.secure-update[.]xyz:8080/a?next=https://evil.com")
+        self.assertEqual(a["risk"], "magas")
+        f = self.flags("hxxp://paypal-login.secure-update[.]xyz:8080/a?next=https://evil.com")
+        for needle in ("8080", "HTTP", ".xyz", "paypal", "next"):
+            self.assertIn(needle, f)
+        self.assertIn("IP-cím", self.flags("http://192.168.1.1/x"))
+        self.assertIn("IP-cím", self.flags("http://[2001:db8::1]/x"))
+        self.assertIn("@", self.flags("https://user@evil.com"))
+        self.assertIn("rövidítő", self.flags("https://bit.ly/abc"))
+        self.assertIn("pаypal.com", self.flags("https://xn--pypal-4ve.com"))   # Cyrillic а
+        self.assertIn("xn--pple-43d.com", self.flags("https://аpple.com"))
+        self.assertIn("aldomain", self.flags("https://a.b.c.d.e.example.com/"))
+        self.assertNotIn("HTTP", self.flags("example.com/x"))                 # no scheme given
+        a = dork.analyze_url("https://x.com/p%C3%A1th?q=%C3%A9&b=")
+        self.assertEqual(dict(a["parts"])["Útvonal"], "/páth")
+        self.assertEqual(a["params"], [("q", "é"), ("b", "")])
+        for bad in ("", "not a url", "javascript:alert(1)", "http://x", "evil", "http://"):
+            self.assertIsNone(dork.analyze_url(bad), bad)
+
+    def test_hash(self):
+        import hashlib
+        d = dict(dork.hash_bytes(b"hello"))
+        self.assertEqual(d["MD5"], "5d41402abc4b2a76b9719d911017c592")
+        self.assertEqual(d["SHA-1"], hashlib.sha1(b"hello").hexdigest())
+        self.assertEqual(list(d), ["MD5", "SHA-1", "SHA-256", "SHA-512"])
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "f.bin")
+            data = os.urandom(3 * 1024 * 1024 + 7)          # crosses the 1 MiB chunk boundary
+            with open(p, "wb") as f: f.write(data)
+            self.assertEqual(dork.hash_file(p), dork.hash_bytes(data))
+            r = run(["--hash", p])
+            self.assertEqual(r.returncode, 0)
+            self.assertIn(hashlib.sha256(data).hexdigest(), r.stdout.decode())
+        r = run(["--hash", "-"], "hello")
+        self.assertIn("5d41402abc4b2a76b9719d911017c592", r.stdout.decode())
+        self.assertIn(d["SHA-512"], run(["--hash", "hello"]).stdout.decode())
+
+    def test_web_and_cli(self):
+        get = lambda p, st=200: (lambda r: (self.assertEqual(r[0], st, r[2][:200]), json.loads(r[2]))[1])(dork.web_route(p))
+        self.assertEqual(get("/api/lint?q=site%3A+x")["issues"][0]["level"], "error")
+        self.assertEqual(get("/api/lint?q=site%3Ax.com")["issues"], [])
+        u = get("/api/url?u=" + urllib.parse.quote("https://bit.ly/x?a=1"))
+        self.assertEqual((u["risk"], u["params"]), ("közepes", [{"name": "a", "value": "1"}]))
+        get("/api/url?u=nope", 400)
+        h = get("/api/hash?text=hello")
+        self.assertEqual((h["bytes"], h["hashes"][0]["value"]), (5, "5d41402abc4b2a76b9719d911017c592"))
+        self.assertEqual(run(["--lint", "site:x.com"]).returncode, 0)
+        self.assertEqual(run(["--lint", "cache:x.com"]).returncode, 1)
+        self.assertEqual(run(["--url", "https://bit.ly/x"]).returncode, 0)
+        self.assertEqual(run(["--url", "nope"]).returncode, 1)
+        for f in ("--lint", "--url", "--hash"):
+            self.assertEqual(run([f]).returncode, 1)
+
+    def test_menus(self):
+        t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
+        out, _, _ = t.drive(dork.action_lint, ["cache:x", ""])
+        self.assertIn("megszüntette", out)
+        out, _, _ = t.drive(dork.action_url, ["nope", "https://bit.ly/x", ""])
+        self.assertIn("Érvénytelen URL", out)
+        self.assertIn("rövidítő", out)
+        out, _, _ = t.drive(dork.action_hash, ["hello", ""])
+        self.assertIn("5d41402abc4b2a76b9719d911017c592", out)
+        out, _, _ = t.drive(dork.action_builder, ["", "", "", "", "", "", "", "cache:x", "n", ""])
+        self.assertIn("megszüntette", out)
 
 
 if __name__ == "__main__":

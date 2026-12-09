@@ -550,6 +550,7 @@ def invalid(m="Érvénytelen választás."):
 def ok(m): print(f"{C.GREEN}[✓]{C.RESET} {m}")
 def warn(m): print(f"{C.YELLOW}[!]{C.RESET} {m}")
 def err(m): print(f"{C.RED}[✗]{C.RESET} {m}")
+def info(m): print(f"{C.GRAY}[i]{C.RESET} {m}")
 
 
 # ══════════════════════════════════════════════════════
@@ -664,6 +665,8 @@ def action_builder():
     print()
     hr()
     print(f"{C.BOLD}Eredmény:{C.RESET}\n  {C.CYAN}{q}{C.RESET}")
+    for level, msg in lint_dork(q):
+        (err if level == "error" else warn if level == "warn" else info)(msg)
     hr()
     handle_dork(q)
 
@@ -752,6 +755,9 @@ def action_help():
         ("--iocs <szöveg|->", "IOC-k kinyerése (IP, domain, URL, e-mail, hash, CVE)"),
         ("--defang / --refang", "indikátorok hatástalanítása / visszaállítása"),
         ("--ip <cím|CIDR>", "IP típusa, hálózat-számítás, recon-linkek"),
+        ("--lint <dork>", "lekérdezés ellenőrzése (szintaxis, megszűnt operátorok)"),
+        ("--url <url>", "URL részekre bontása + adathalászat-jelek"),
+        ("--hash <fájl|szöveg|->", "MD5 / SHA-1 / SHA-256 / SHA-512"),
         ("--serve", "webes felület (--host, --port; jelszó: OSINT_VAULT_PASSWORD)"),
         ("--version", "verzió"),
         ("-h, --help", "ez a súgó"),
@@ -1716,6 +1722,236 @@ def action_ip(text: Optional[str] = None):
 
 
 # ══════════════════════════════════════════════════════
+# EXTENSIONS — dork linter, URL analyser, hash calculator
+# ══════════════════════════════════════════════════════
+KNOWN_OPERATORS = {"site", "filetype", "ext", "intitle", "allintitle", "inurl", "allinurl", "intext",
+                   "allintext", "inanchor", "before", "after", "define", "source", "loc", "location",
+                   "map", "movie", "weather", "stocks", "info", "AROUND"}
+DEAD_OPERATORS = {"cache": "a Google 2024-ben megszüntette",
+                  "related": "a Google 2023-ban megszüntette",
+                  "link": "a Google 2017-ben megszüntette",
+                  "inpostauthor": "megszűnt (Blogger-keresés)",
+                  "phonebook": "régen megszűnt",
+                  "daterange": "nem megbízható; használd a before:/after: operátort"}
+NOT_GOOGLE = {"filename": "GitHub-keresés operátora, a Google figyelmen kívül hagyja",
+              "path": "GitHub-keresés operátora, a Google figyelmen kívül hagyja",
+              "language": "GitHub-keresés operátora, a Google figyelmen kívül hagyja",
+              "hostname": "Shodan-operátor, a Google nem ismeri",
+              "port": "Shodan-operátor, a Google nem ismeri",
+              "net": "Shodan-operátor, a Google nem ismeri",
+              "org": "Shodan-operátor, a Google nem ismeri",
+              "domain": "Bing-operátor (a Google-ben használd a site:-ot)",
+              "ip": "Bing-operátor, a Google nem ismeri",
+              "contains": "Bing-operátor, a Google nem ismeri",
+              "instreamset": "Bing-operátor, a Google nem ismeri"}
+
+
+def lint_dork(q: str) -> List[Tuple[str, str]]:
+    """Common mistakes in a search query: [(level, message)], level = 'error' | 'warn' | 'info'."""
+    out: List[Tuple[str, str]] = []
+    s = (q or "").strip()
+    if not s:
+        return [("error", "Üres lekérdezés.")]
+    if s.count('"') % 2:
+        out.append(("error", "Páratlan számú idézőjel: a pontos kifejezés nincs lezárva."))
+    if s.count("(") != s.count(")"):
+        out.append(("error", "A zárójelek nincsenek párban."))
+    # operators outside quoted phrases
+    outside = re.sub(r'"[^"]*"', "QQ", s)      # placeholder keeps operator:"phrase" adjacent
+    for m in re.finditer(r"(?<![\w:/.-])(-?)([A-Za-z]+):(\s*)(\S?)", outside):
+        neg, op, space, nxt = m.groups()
+        low = op.lower()
+        if low in ("http", "https", "ftp"): continue
+        if low in DEAD_OPERATORS:
+            out.append(("error", f"{op}: — {DEAD_OPERATORS[low]}."))
+        elif low in NOT_GOOGLE:
+            out.append(("warn", f"{op}: — {NOT_GOOGLE[low]}."))
+        elif low not in {o.lower() for o in KNOWN_OPERATORS}:
+            out.append(("warn", f"{op}: — ismeretlen operátor, a Google sima szövegként kezeli."))
+        elif space or not nxt:
+            out.append(("error", f"{op}: után nem lehet szóköz (helyesen: {op}:érték)."))
+        if low == "site" and nxt and re.match(r"https?", outside[m.end(4) - 1:], re.I):
+            out.append(("warn", "site: után ne legyen http(s):// — csak a domain kell."))
+    if re.search(r"(?<!\w)or(?!\w)", outside):
+        out.append(("warn", "A kisbetűs „or” sima szó; a VAGY kapcsolathoz nagybetű kell: OR."))
+    if re.search(r"(?<!\w)and(?!\w)", outside, re.I):
+        out.append(("info", "Az AND fölösleges: a Google alapból minden szót megkövetel."))
+    if re.search(r"(?:^|\s)-\s", s):
+        out.append(("error", "A kizáró - után nem lehet szóköz (helyesen: -szó)."))
+    if re.search(r"(?:^|\s)OR\s*$|^\s*OR\s", s):
+        out.append(("error", "Az OR nem állhat a lekérdezés elején vagy végén."))
+    words = len(re.findall(r"\S+", outside))
+    if words > 32:
+        out.append(("warn", f"{words} kifejezés: a Google csak az első 32-t veszi figyelembe."))
+    if len(s) > 2048:
+        out.append(("warn", "Nagyon hosszú lekérdezés (2048 karakter fölött)."))
+    if re.search(r"filetype:\.", s, re.I):
+        out.append(("warn", "filetype: után nem kell pont (helyesen: filetype:pdf)."))
+    return out
+
+
+URL_SHORTENERS = {"bit.ly", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "is.gd", "buff.ly", "rebrand.ly",
+                  "cutt.ly", "shorturl.at", "rb.gy", "t.ly", "tiny.cc", "s.id", "lnkd.in", "bl.ink"}
+_SUSPICIOUS_TLDS = {"zip", "mov", "xyz", "top", "click", "country", "gq", "tk", "ml", "cf", "ga",
+                    "work", "support", "loan", "rest", "cam", "icu"}
+_BRANDS = ("paypal", "microsoft", "office365", "outlook", "apple", "icloud", "google", "facebook",
+           "instagram", "netflix", "amazon", "dhl", "fedex", "otpbank", "revolut", "binance", "coinbase")
+
+
+def analyze_url(raw: str) -> Optional[dict]:
+    """Break a URL into parts and flag phishing indicators. Never fetches anything."""
+    import ipaddress
+    u = refang((raw or "").strip())
+    if not u or re.search(r"\s", u): return None
+    had_scheme = "://" in u
+    if not had_scheme: u = "http://" + u
+    try:
+        p = urllib.parse.urlsplit(u)
+        port = p.port
+    except ValueError:
+        return None
+    host = (p.hostname or "").rstrip(".")
+    if not host or p.scheme.lower() not in ("http", "https", "ftp"): return None
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        if not re.fullmatch(r"[^\s/\\:@?#]+", host) or ("." not in host and host != "localhost"):
+            return None
+    flags: List[Tuple[str, str]] = []
+    try:
+        ipaddress.ip_address(host)
+        flags.append(("warn", "IP-cím áll a domain helyén."))
+        is_ip = True
+    except ValueError:
+        is_ip = False
+    if not is_ip and not re.fullmatch(r"[A-Za-z0-9.-]+", host):
+        try:
+            puny = host.encode("idna").decode("ascii")
+        except UnicodeError:
+            puny = host
+        flags.append(("warn", f"Nem ASCII karakterek a domainben (IDN), lehetséges hasonló-karakteres csalás: {puny}"))
+    if "xn--" in host:
+        try:
+            shown = host.encode("ascii").decode("idna")
+        except UnicodeError:
+            shown = host
+        flags.append(("warn", f"Punycode domain; így jelenik meg: {shown}"))
+    if p.username or p.password or "@" in p.netloc:
+        flags.append(("warn", "„@” az URL-ben: a böngésző az utána lévő részt tekinti valódi címnek."))
+    if port and port not in (80, 443):
+        flags.append(("info", f"Nem szabványos port: {port}."))
+    if had_scheme and p.scheme.lower() == "http":
+        flags.append(("info", "Titkosítatlan HTTP-kapcsolat."))
+    labels = host.split(".")
+    if not is_ip and len(labels) > 4:
+        flags.append(("warn", f"Sok aldomain ({len(labels) - 2}): gyakori trükk a valódi domain elrejtésére."))
+    if host.lower() in URL_SHORTENERS:
+        flags.append(("warn", "URL-rövidítő: a valódi cél nem látszik."))
+    tld = labels[-1].lower() if labels else ""
+    if not is_ip and tld in _SUSPICIOUS_TLDS:
+        flags.append(("info", f".{tld} TLD: gyakran használják visszaélésre."))
+    reg = ".".join(labels[-2:]).lower() if len(labels) >= 2 else host.lower()
+    for b in _BRANDS:
+        if b in host.lower() and not reg.startswith(b + "."):
+            flags.append(("warn", f"A(z) „{b}” név szerepel, de a regisztrált domain {reg}."))
+            break
+    if len(u) > 200:
+        flags.append(("info", f"Nagyon hosszú URL ({len(u)} karakter)."))
+    if re.search(r"%[0-9A-Fa-f]{2}", p.netloc):
+        flags.append(("warn", "Kódolt karakterek a hosztnévben."))
+    params = urllib.parse.parse_qsl(p.query, keep_blank_values=True)
+    for k, v in params:
+        if re.fullmatch(r"https?://\S+", v) or re.fullmatch(r"https?%3A%2F%2F\S+", v, re.I):
+            flags.append(("warn", f"Átirányító paraméter: {k} → {v[:80]}"))
+            break
+    parts = [("Séma", p.scheme), ("Hoszt", host), ("Regisztrált domain (becslés)", reg if not is_ip else "—"),
+             ("Port", str(port) if port else "alapértelmezett"), ("Útvonal", urllib.parse.unquote(p.path) or "/"),
+             ("Fragment", p.fragment or "—")]
+    return {"url": u, "parts": parts, "params": params, "flags": flags,
+            "risk": "magas" if sum(1 for l, _ in flags if l == "warn") >= 2
+            else "közepes" if any(l == "warn" for l, _ in flags) else "alacsony"}
+
+
+HASH_ALGOS = ("md5", "sha1", "sha256", "sha512")
+
+
+def hash_bytes(data: bytes) -> List[Tuple[str, str]]:
+    import hashlib
+    return [(a.upper().replace("SHA", "SHA-"), hashlib.new(a, data).hexdigest()) for a in HASH_ALGOS]
+
+
+def hash_file(path: str) -> List[Tuple[str, str]]:
+    import hashlib
+    hs = [hashlib.new(a) for a in HASH_ALGOS]
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            for h in hs: h.update(chunk)
+    return [(a.upper().replace("SHA", "SHA-"), h.hexdigest()) for a, h in zip(HASH_ALGOS, hs)]
+
+
+def print_lint(issues):
+    if not issues:
+        ok("Nem találtam hibát a lekérdezésben."); return
+    for level, msg in issues:
+        (err if level == "error" else warn if level == "warn" else info)(msg)
+
+
+def action_lint(q: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  DORK-ELLENŐRZŐ{C.RESET} {C.GRAY}— gyakori szintaktikai hibák és megszűnt operátorok{C.RESET}\n")
+    if q is None:
+        q = prompt("Lekérdezés (0 = vissza):")
+        if q in ("0", ""): return
+    print(f"  {C.CYAN}{q}{C.RESET}\n")
+    print_lint(lint_dork(q))
+    pause()
+
+
+def action_url(raw: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  URL-ELEMZŐ{C.RESET} {C.GRAY}— részek, paraméterek, adathalászat-jelek (nem nyitja meg){C.RESET}\n")
+    while raw is None:
+        v = prompt("URL (defangolt is lehet, 0 = vissza):")
+        if v in ("0", ""): return
+        if analyze_url(v): raw = v
+        else: warn("Érvénytelen URL.")
+    a = analyze_url(raw)
+    for k, v in a["parts"]:
+        print(f"  {C.GRAY}{k + ':':<30}{C.RESET} {C.BOLD}{v}{C.RESET}")
+    if a["params"]:
+        print(f"\n  {C.BOLD}Paraméterek:{C.RESET}")
+        for k, v in a["params"]:
+            print(f"    {C.YELLOW}{k}{C.RESET} = {C.CYAN}{v}{C.RESET}")
+    print(f"\n  {C.BOLD}Kockázat:{C.RESET} {a['risk']}")
+    for level, msg in a["flags"]:
+        (warn if level == "warn" else info)(msg)
+    if not a["flags"]:
+        ok("Nem találtam gyanús jelet. (Ez nem garancia arra, hogy biztonságos.)")
+    pause()
+
+
+def action_hash(target: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  HASH-SZÁMÍTÓ{C.RESET} {C.GRAY}— MD5, SHA-1, SHA-256, SHA-512 fájlra vagy szövegre{C.RESET}\n")
+    if target is None:
+        target = prompt("Fájl elérési útja vagy szöveg (0 = vissza):")
+        if target in ("0", ""): return
+    if os.path.isfile(target):
+        try:
+            rows = hash_file(target)
+        except OSError as e:
+            err(str(e)); pause(); return
+        print(f"  {C.GRAY}Fájl:{C.RESET} {os.path.abspath(target)} ({os.path.getsize(target)} bájt)\n")
+    else:
+        rows = hash_bytes(target.encode("utf-8"))
+        print(f"  {C.GRAY}Szöveg (UTF-8), {len(target.encode('utf-8'))} bájt{C.RESET}\n")
+    for name, h in rows:
+        print(f"  {C.YELLOW}{name:<8}{C.RESET} {C.CYAN}{h}{C.RESET}")
+    print()
+    pause()
+
+
+# ══════════════════════════════════════════════════════
 # WEB — built-in web interface (python dork.py --serve)
 # ══════════════════════════════════════════════════════
 WEB_PAGE = r"""<!DOCTYPE html>
@@ -1831,6 +2067,14 @@ code{display:block;font:13.5px/1.5 var(--mono);color:var(--accent);background:va
 pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font:13px/1.55 var(--mono);color:var(--accent);
   background:var(--code-bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
 .desc{color:var(--mute);font-size:13.5px;margin-top:4px}
+.issues{list-style:none;margin:8px 0 0;padding:0}
+.issues li{font-size:13.5px;padding:3px 0 3px 22px;position:relative}
+.issues li::before{content:"";position:absolute;left:4px;top:9px;width:8px;height:8px;border-radius:50%;background:var(--mute)}
+.issues li.error::before{background:var(--err)}.issues li.warn::before{background:var(--warn)}.issues li.ok::before{background:var(--ok)}
+.risk{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12.5px;font-weight:600;margin-left:8px;vertical-align:2px}
+.risk.alacsony{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.risk.közepes{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.risk.magas{background:color-mix(in srgb,var(--err) 18%,transparent);color:var(--err)}
 .kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;align-items:baseline}
 .kv .k{color:var(--mute);font-size:13px;font-weight:400}
 .kv .v{font:13.5px/1.5 var(--mono);overflow-wrap:anywhere}
@@ -1896,6 +2140,8 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></symbol>
   <symbol id="i-net" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-2h12v2"/></symbol>
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+  <symbol id="i-hash" viewBox="0 0 24 24"><path d="M5 9h14M5 15h14M10 4 8 20M16 4l-2 16"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
 </svg>
 
@@ -1920,6 +2166,8 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <button data-tab="ip"><svg class="i"><use href="#i-net"/></svg>IP / CIDR</button>
   <div class="nav-group">Eszközök</div>
   <button data-tab="ioc"><svg class="i"><use href="#i-shield"/></svg>IOC-kinyerő</button>
+  <button data-tab="url"><svg class="i"><use href="#i-link"/></svg>URL-elemző</button>
+  <button data-tab="hash"><svg class="i"><use href="#i-hash"/></svg>Hash</button>
   <button data-tab="codec"><svg class="i"><use href="#i-code"/></svg>Kódolás</button>
   <button data-tab="ops"><svg class="i"><use href="#i-ops"/></svg>Operátorok</button>
   <div class="nav-group">Tudás</div>
@@ -1953,7 +2201,11 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
     <div><label>extra szöveg</label><input name="extra"></div>
   </form>
   <div class="card"><div class="desc">Eredmény</div><code id="build-out">—</code>
+    <ul class="issues" id="build-issues"></ul>
     <div class="acts" id="build-acts" hidden></div></div>
+  <div class="panel" style="margin-top:14px"><label for="lint-q">Meglévő lekérdezés ellenőrzése</label>
+    <input id="lint-q" placeholder='pl. site: example.com cache:example.com "nyitott' autocomplete="off" spellcheck="false">
+    <ul class="issues" id="lint-out"></ul></div>
 </section>
 
 <section id="tab-recon" hidden>
@@ -2005,6 +2257,25 @@ footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border
   <p class="msg" id="ioc-msg"></p>
   <div class="acts" id="ioc-acts"></div>
   <div id="ioc-out"></div>
+</section>
+
+<section id="tab-url" hidden>
+  <div class="sec-head"><h2>URL-elemző</h2>
+    <p>Részekre bontja a linket, és jelzi az adathalászatra utaló jeleket. Nem nyitja meg a címet. Defangolt URL is lehet.</p></div>
+  <div class="panel"><label for="url-q">URL</label><input id="url-q" placeholder="hxxps://login-paypal[.]secure-update.xyz/?next=…" autocomplete="off" spellcheck="false" inputmode="url"></div>
+  <p class="msg" id="url-msg"></p>
+  <div id="url-out"></div>
+</section>
+
+<section id="tab-hash" hidden>
+  <div class="sec-head"><h2>Hash-számító</h2>
+    <p>MD5, SHA-1, SHA-256, SHA-512. A fájl nem töltődik fel: a hash-t a böngésződ számolja ki.</p></div>
+  <div class="panel row">
+    <div><label for="hash-text">Szöveg</label><input id="hash-text" placeholder="hello" autocomplete="off" spellcheck="false"></div>
+    <div><label for="hash-file">vagy fájl</label><input id="hash-file" type="file"></div>
+  </div>
+  <p class="msg" id="hash-msg"></p>
+  <div id="hash-out"></div>
 </section>
 
 <section id="tab-codec" hidden>
@@ -2169,8 +2440,9 @@ async function loadBuild() {
   const d = await api("/api/build?" + params.toString()).catch(() => null);
   if (stale("build", t)) return;
   const acts = $("build-acts");
-  if (!d || !d.query) { $("build-out").textContent = "—"; acts.hidden = true; return; }
+  if (!d || !d.query) { $("build-out").textContent = "—"; acts.hidden = true; $("build-issues").replaceChildren(); return; }
   $("build-out").textContent = d.query;
+  renderIssues($("build-issues"), d.issues, false);
   acts.replaceChildren(openLink(d.search_url, "Keresés"), copyBtn(d.query)); acts.hidden = false;
 }
 async function loadLinks(kind) {
@@ -2300,6 +2572,107 @@ async function loadIocs() {
     acts.append(df, dl);
   } catch (e) { if (!stale("ioc", t)) { msg.className = "msg"; msg.textContent = e.message; } }
 }
+function renderIssues(ul, issues, showOk) {
+  ul.replaceChildren();
+  if (!issues.length && showOk) { ul.appendChild(el("li", "ok", "Nem találtam hibát.")); return; }
+  for (const i of issues) ul.appendChild(el("li", i.level, i.message));
+}
+async function loadLint() {
+  const q = $("lint-q").value, t = ticket("lint");
+  if (!q.trim()) { $("lint-out").replaceChildren(); return; }
+  const d = await api(`/api/lint?q=${enc(q)}`).catch(() => null);
+  if (!d || stale("lint", t)) return;
+  renderIssues($("lint-out"), d.issues, true);
+}
+async function loadUrl() {
+  const u = $("url-q").value.trim(), out = $("url-out"), msg = $("url-msg"), t = ticket("url");
+  out.replaceChildren(); msg.textContent = "";
+  if (!u) return;
+  try {
+    const d = await api(`/api/url?u=${enc(u)}`);
+    if (stale("url", t)) return;
+    out.replaceChildren();
+    const head = el("div", "card");
+    const title = el("div", "", "Kockázat");
+    title.appendChild(el("span", "risk " + d.risk, d.risk));
+    head.appendChild(title);
+    const ul = el("ul", "issues");
+    renderIssues(ul, d.flags, false);
+    if (!d.flags.length) ul.appendChild(el("li", "ok", "Nem találtam gyanús jelet. (Ez nem garancia arra, hogy biztonságos.)"));
+    head.appendChild(ul);
+    out.appendChild(head);
+    const kv = el("div", "card kv");
+    for (const p of d.parts) kv.append(el("div", "k", p.name), el("div", "v", p.value));
+    out.appendChild(kv);
+    if (d.params.length) {
+      const pc = el("div", "card kv");
+      for (const p of d.params) pc.append(el("div", "k", p.name), el("div", "v", p.value));
+      out.append(el("div", "cat", "Paraméterek"), pc);
+    }
+  } catch (e) { if (!stale("url", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+}
+function hashCards(rows, note) {
+  const out = $("hash-out"); out.replaceChildren();
+  $("hash-msg").className = "msg okmsg"; $("hash-msg").textContent = note;
+  for (const r of rows) {
+    const c = el("div", "card");
+    c.append(el("div", "desc", r.algo), el("code", "", r.value));
+    const a = el("div", "acts"); a.appendChild(copyBtn(r.value)); c.appendChild(a);
+    out.appendChild(c);
+  }
+}
+async function loadHashText() {
+  const text = $("hash-text").value, t = ticket("hash");
+  if (!text) { $("hash-out").replaceChildren(); $("hash-msg").textContent = ""; return; }
+  const d = await api(`/api/hash?text=${enc(text)}`).catch(() => null);
+  if (!d || stale("hash", t)) return;
+  hashCards(d.hashes, `Szöveg (UTF-8), ${d.bytes} bájt`);
+}
+// MD5 (RFC 1321) — WebCrypto has no MD5, so files are hashed here, locally.
+function md5(bytes) {
+  const K = new Uint32Array(64), S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+  for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0;
+  const n = bytes.length, total = (((n + 8) >>> 6) + 1) * 64, m = new Uint8Array(total);
+  m.set(bytes); m[n] = 0x80;
+  const bits = n * 8, dv = new DataView(m.buffer);
+  dv.setUint32(total - 8, bits >>> 0, true); dv.setUint32(total - 4, Math.floor(bits / 4294967296), true);
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  const X = new Uint32Array(16);
+  for (let off = 0; off < total; off += 64) {
+    for (let i = 0; i < 16; i++) X[i] = dv.getUint32(off + i * 4, true);
+    let A = a0, B = b0, C = c0, D = d0;
+    for (let i = 0; i < 64; i++) {
+      let F, g;
+      if (i < 16) { F = (B & C) | (~B & D); g = i; }
+      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+      else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+      const tmp = D; D = C; C = B;
+      const sum = (A + F + K[i] + X[g]) >>> 0, s = S[(i >> 4) * 4 + (i % 4)];
+      B = (B + ((sum << s) | (sum >>> (32 - s)))) >>> 0; A = tmp;
+    }
+    a0 = (a0 + A) >>> 0; b0 = (b0 + B) >>> 0; c0 = (c0 + C) >>> 0; d0 = (d0 + D) >>> 0;
+  }
+  const out = new DataView(new ArrayBuffer(16));
+  [a0, b0, c0, d0].forEach((v, i) => out.setUint32(i * 4, v, true));
+  return [...new Uint8Array(out.buffer)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+const hex = (buf) => [...new Uint8Array(buf)].map((x) => x.toString(16).padStart(2, "0")).join("");
+async function hashFile() {
+  const f = $("hash-file").files[0], t = ticket("hash");
+  if (!f) return;
+  if (f.size > 512 * 1024 * 1024) { $("hash-msg").className = "msg"; $("hash-msg").textContent = "A fájl túl nagy (max. 512 MB)."; return; }
+  $("hash-msg").className = "msg okmsg"; $("hash-msg").textContent = "Számolás…";
+  try {
+    const buf = await f.arrayBuffer();
+    if (!crypto.subtle) throw new Error("A böngésző csak HTTPS-en vagy localhoston engedi a SHA-számítást.");
+    const rows = [{algo: "MD5", value: md5(new Uint8Array(buf))}];
+    for (const [algo, name] of [["SHA-1", "SHA-1"], ["SHA-256", "SHA-256"], ["SHA-512", "SHA-512"]])
+      rows.push({algo: name, value: hex(await crypto.subtle.digest(algo, buf))});
+    if (stale("hash", t)) return;
+    hashCards(rows, `${f.name} · ${f.size} bájt (helyben számolva)`);
+  } catch (e) { if (!stale("hash", t)) { $("hash-msg").className = "msg"; $("hash-msg").textContent = e.message; } }
+}
 function renderExport() {
   const box = $("export-acts"); box.replaceChildren();
   for (const ext of ["txt", "md", "csv", "json"]) {
@@ -2342,6 +2715,10 @@ async function init() {
   $("em-domain").addEventListener("input", () => debounce("email", loadEmails));
   $("cd-text").addEventListener("input", () => debounce("codec", loadCodec));
   $("ip-q").addEventListener("input", () => debounce("ip", loadIp));
+  $("lint-q").addEventListener("input", () => debounce("lint", loadLint));
+  $("url-q").addEventListener("input", () => debounce("url", loadUrl));
+  $("hash-text").addEventListener("input", () => { $("hash-file").value = ""; debounce("hash", loadHashText); });
+  $("hash-file").addEventListener("change", () => { $("hash-text").value = ""; hashFile(); });
   $("ioc-text").addEventListener("input", () => debounce("ioc", loadIocs));
   document.querySelectorAll("input[name=cd-mode]").forEach((r) => r.addEventListener("change", loadCodec));
   $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
@@ -2544,6 +2921,20 @@ def web_route(path: str):
         return js({"types": [{"key": k, "label": l} for k, l in IOC_TYPES], "iocs": found,
                    "defanged": defang(text), "refanged": refang(text),
                    "total": sum(len(v) for v in found.values())})
+    if route == "/api/lint":
+        q = (qs.get("q", [""])[0] or "")[:4000]
+        return js({"q": q, "issues": [{"level": l, "message": m} for l, m in lint_dork(q)]})
+    if route == "/api/url":
+        a = analyze_url((qs.get("u", [""])[0] or "")[:4000])
+        if not a: return bad("Érvénytelen URL.")
+        return js({"url": a["url"], "risk": a["risk"],
+                   "parts": [{"name": k, "value": v} for k, v in a["parts"]],
+                   "params": [{"name": k, "value": v} for k, v in a["params"]],
+                   "flags": [{"level": l, "message": m} for l, m in a["flags"]]})
+    if route == "/api/hash":
+        text = (qs.get("text", [""])[0] or "")[:15000]
+        return js({"bytes": len(text.encode("utf-8")),
+                   "hashes": [{"algo": a, "value": h} for a, h in hash_bytes(text.encode("utf-8"))]})
     if route == "/api/ip":
         info = ip_info(arg("q"))
         if not info: return bad(f"Érvénytelen IP-cím vagy hálózat: {short(arg('q'))}")
@@ -2590,7 +2981,8 @@ def web_route(path: str):
     if route == "/api/build":
         q = build_query(**{k: arg(k) for k in ("site", "filetype", "intitle", "inurl",
                                                "phrase", "or_", "exclude", "extra")})
-        return js({"query": q, "search_url": search_url(q, eng) if q else ""})
+        return js({"query": q, "search_url": search_url(q, eng) if q else "",
+                   "issues": [{"level": l, "message": m} for l, m in lint_dork(q)] if q else []})
     if route == "/api/recon":
         domain = normalize_domain(arg("domain"))
         if not domain: return bad(f"Érvénytelen domain: {short(arg('domain'))}")
@@ -2823,6 +3215,20 @@ def cli_main():
         if not any(extract_iocs(text).values()):
             warn("Nem találtam indikátort."); return 1
         action_iocs(text); return 0
+    if cmd in ("--lint", "--url", "--hash"):
+        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
+        val = " ".join(args[1:])
+        if cmd == "--lint":
+            action_lint(val)
+            return 1 if any(l == "error" for l, _ in lint_dork(val)) else 0
+        if cmd == "--url":
+            if not analyze_url(val): err(f"Érvénytelen URL: {val}"); return 1
+            action_url(val); return 0
+        if val == "-":
+            data = sys.stdin.buffer.read()
+            for name, h in hash_bytes(data): print(f"{name:<8} {h}")
+            return 0
+        action_hash(val); return 0
     if cmd == "--ip":
         if len(args) < 2: err("A(z) --ip kapcsolóhoz cím vagy hálózat kell."); return 1
         if not ip_info(args[1]): err(f"Érvénytelen IP-cím vagy hálózat: {args[1]}"); return 1
@@ -2923,6 +3329,9 @@ MENU = [
     ("33", C.BLUE, "Dekódoló / kódoló / hash", action_codec),
     ("34", C.BLUE, "IOC-kinyerő (defang)", action_iocs),
     ("35", C.BLUE, "IP / CIDR", action_ip),
+    ("36", C.BLUE, "Dork-ellenőrző (linter)", action_lint),
+    ("37", C.BLUE, "URL-elemző (adathalászat)", action_url),
+    ("38", C.BLUE, "Hash-számító", action_hash),
 ]
 
 

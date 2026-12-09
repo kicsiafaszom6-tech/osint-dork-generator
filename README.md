@@ -43,6 +43,9 @@ python3 dork.py --help   # az összes kapcsoló
 | `--iocs <szöveg>` / `--iocs -` | 34 | IOC-k kinyerése szövegből vagy a standard bemenetről: URL, domain, IPv4/IPv6, e-mail, MD5/SHA-1/SHA-256/SHA-512, CVE; a defangolt bemenetet is felismeri |
 | `--defang <szöveg>` / `--refang <szöveg>` | 34 | indikátorok hatástalanítása (`hxxps://evil[.]com`) és visszaállítása |
 | `--ip <cím\|CIDR>` | 35 | cím típusa (publikus, privát, loopback …), hálózat-számítás (broadcast, maszk, hosztok száma), 8 recon-link publikus címhez |
+| `--lint <dork>` | 36 | lekérdezés ellenőrzése: páratlan idézőjel/zárójel, szóköz az operátor után, megszűnt (`cache:`, `related:`) és nem Google-operátorok (`filename:`, `hostname:`), kisbetűs `or`, 32 szavas korlát; a Builder is mutatja |
+| `--url <url>` | 37 | URL részekre bontása, paraméterek dekódolása, adathalászat-jelek (IP-cím hoszt, punycode/IDN, `@`, rövidítő, márkanév idegen domainen, átirányító paraméter …) és kockázati szint; a címet nem nyitja meg |
+| `--hash <fájl\|szöveg\|->` | 38 | MD5, SHA-1, SHA-256, SHA-512; a weben a fájl nem töltődik fel, a böngésző számolja |
 
 Példák:
 
@@ -74,8 +77,8 @@ python3 dork.py --serve                 # http://localhost:8080 — csak erről 
 python3 dork.py --serve --port 9000
 ```
 
-Fülek: Dorkok (cél domain + szűrés), Builder, Kedvencek, Domain recon, Felhasználónév, E-mail, IP / CIDR,
-IOC-kinyerő, Kódolás, Operátorok, Tudástár, Export. A **☆ Kedvenc** gombbal dorkokat menthetsz; ezek csak a böngésződben tárolódnak
+Fülek: Dorkok (cél domain + szűrés), Builder (beépített ellenőrzővel), Kedvencek, Domain recon, Felhasználónév,
+E-mail, IP / CIDR, IOC-kinyerő, URL-elemző, Hash, Kódolás, Operátorok, Tudástár, Export. A **☆ Kedvenc** gombbal dorkokat menthetsz; ezek csak a böngésződben tárolódnak
 (localStorage), és a Kedvencek fülön letölthetők.
 A **Tudástár** a terminálos menü összes referencia-anyagát tartalmazza (eszközök, MITRE, Threat Intelligence,
 tracking, forensics, jog, forráskönyv stb.), kereshetően.
