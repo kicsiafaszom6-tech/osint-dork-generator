@@ -3672,3 +3672,117 @@ class TestTier1Features(unittest.TestCase):
         data = json.loads(body)
         self.assertNotIn("error", data)
 
+
+class TestTier1Batch2(unittest.TestCase):
+    """Test TIER 1 Batch 2 features."""
+
+    def test_google_dork_generator_config(self):
+        """Test Google dork generator for config files."""
+        r = dork.google_dork_generator("example.com", "config")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["target"], "example.com")
+        self.assertGreater(len(r["dorks"]), 0)
+
+    def test_google_dork_generator_exposed(self):
+        """Test Google dork generator for exposed files."""
+        r = dork.google_dork_generator("example.com", "exposed")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["type"], "exposed")
+
+    def test_google_dork_generator_invalid(self):
+        """Test Google dork with invalid target."""
+        r = dork.google_dork_generator("", "config")
+        self.assertIn("error", r)
+
+    def test_cyberchef_recipes_decode(self):
+        """Test CyberChef recipe generation for decoding."""
+        r = dork.cyberchef_recipes("SGVsbG8gV29ybGQ=", "decode")
+        self.assertNotIn("error", r)
+        self.assertGreater(len(r["recipes"]), 0)
+        self.assertEqual(r["recipe"], "decode")
+
+    def test_cyberchef_recipes_encode(self):
+        """Test CyberChef recipe generation for encoding."""
+        r = dork.cyberchef_recipes("Hello", "encode")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["recipe"], "encode")
+
+    def test_cyberchef_recipes_empty(self):
+        """Test CyberChef with empty text."""
+        r = dork.cyberchef_recipes("", "decode")
+        self.assertIn("error", r)
+
+    def test_wayback_lookup_valid(self):
+        """Test Wayback Machine lookup."""
+        r = dork.wayback_lookup("example.com")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["domain"], "example.com")
+        self.assertIn("wayback_calendar", r)
+
+    def test_wayback_lookup_invalid(self):
+        """Test Wayback with invalid domain."""
+        r = dork.wayback_lookup("!!!invalid!!!")
+        self.assertIn("error", r)
+
+    def test_sherlock_fast_scan_valid(self):
+        """Test fast Sherlock scan."""
+        r = dork.sherlock_fast_scan("testuser")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["username"], "testuser")
+        self.assertEqual(r["timeout"], 3)
+
+    def test_sherlock_fast_scan_invalid(self):
+        """Test Sherlock with invalid username."""
+        r = dork.sherlock_fast_scan("x")
+        self.assertIn("error", r)
+
+    def test_additional_breach_check_valid(self):
+        """Test additional breach sources."""
+        r = dork.additional_breach_check("test@example.com")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["extra_sources"], 4)
+        self.assertGreater(len(r["links"]), 0)
+
+    def test_additional_breach_check_invalid(self):
+        """Test additional breach with invalid input."""
+        r = dork.additional_breach_check("x")
+        self.assertIn("error", r)
+
+    def test_web_route_google_dork(self):
+        """Test /api/google-dork endpoint."""
+        st, ct, body, _ = dork.web_route("/api/google-dork?target=example.com&type=config")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+        self.assertEqual(data["target"], "example.com")
+
+    def test_web_route_cyberchef(self):
+        """Test /api/cyberchef endpoint."""
+        st, ct, body, _ = dork.web_route("/api/cyberchef?text=test&recipe=decode")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_wayback(self):
+        """Test /api/wayback endpoint."""
+        st, ct, body, _ = dork.web_route("/api/wayback?q=example.com")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+        self.assertEqual(data["domain"], "example.com")
+
+    def test_web_route_sherlock_fast(self):
+        """Test /api/sherlock-fast endpoint."""
+        st, ct, body, _ = dork.web_route("/api/sherlock-fast?q=testuser")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+        self.assertEqual(data["username"], "testuser")
+
+    def test_web_route_breach_extra(self):
+        """Test /api/breach-extra endpoint."""
+        st, ct, body, _ = dork.web_route("/api/breach-extra?q=test@example.com")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
