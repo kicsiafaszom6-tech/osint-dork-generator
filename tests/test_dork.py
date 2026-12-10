@@ -3500,3 +3500,64 @@ class TestSunShadow(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestStripMetadata(unittest.TestCase):
+    def test_basic_png_strip(self):
+        """Test that stripMetadata works on a real PNG file"""
+        png_path = '/tmp/osint-test/test-text.png'
+        with open(png_path, 'rb') as f:
+            png_data = f.read()
+        r = dork.strip_metadata(png_data)
+        self.assertNotIn("error", r)
+        self.assertEqual(r["format"], "PNG")
+        self.assertLess(r["after"], r["before"], "PNG with text should be reduced")
+
+    def test_basic_jpeg_strip(self):
+        """Test that stripMetadata works on a real JPEG with EXIF"""
+        jpeg_path = '/tmp/osint-test/test-exif.jpg'
+        with open(jpeg_path, 'rb') as f:
+            jpeg_data = f.read()
+        r = dork.strip_metadata(jpeg_data)
+        self.assertNotIn("error", r)
+        self.assertEqual(r["format"], "JPEG")
+        self.assertLess(r["after"], r["before"], "JPEG with EXIF should be reduced")
+
+    def test_unsupported_format(self):
+        """Test that invalid formats return error"""
+        r = dork.strip_metadata(b"GIF89a" + b"\x00" * 100)
+        self.assertIn("error", r)
+
+    def test_cli_strip_command(self):
+        """Test --strip CLI command"""
+        import tempfile, os
+        with tempfile.NamedTemporaryFile(suffix='.jpg', delete=False) as tmp:
+            with open('/tmp/osint-test/test-exif.jpg', 'rb') as src:
+                tmp.write(src.read())
+            tmp_path = tmp.name
+        try:
+            out_path = tmp_path.replace('.jpg', '-clean.jpg')
+            with mock.patch.object(sys, "argv", ["dork.py", "--strip", tmp_path, out_path]):
+                try:
+                    dork.cli_main()
+                except SystemExit as e:
+                    self.assertIn(e.code, (0, None))
+            self.assertTrue(os.path.exists(out_path))
+            with open(out_path, 'rb') as f:
+                cleaned_size = len(f.read())
+            with open(tmp_path, 'rb') as f:
+                original_size = len(f.read())
+            self.assertLess(cleaned_size, original_size)
+        finally:
+            for f in [tmp_path, out_path]:
+                try:
+                    os.unlink(f)
+                except:
+                    pass
+
+    def test_page_has_strip_ui(self):
+        """Test that the page includes strip metadata UI elements"""
+        page = dork.web_route("/")[2].decode()
+        for s in ['id="exif-file"', 'image/png', 'image/webp', 'function stripMeta', 'function stripCard']:
+            self.assertIn(s, page, f"Page missing: {s}")
+

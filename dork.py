@@ -747,6 +747,7 @@ def action_help():
         ("--target <domain>", "célzott dork-csomag (--list/--category/--export mellé is)"),
         ("--recon <domain>", "passzív domain-recon linkek"),
         ("--username <név>", "profil-linkek 14 platformon"),
+        ("--strip <kép> [kimenet]", "metaadat (EXIF, GPS, XMP, IPTC) törlése JPEG/PNG/WebP képből, minőségvesztés nélkül"),
         ("--sun <lat,lon> <dátum> [óó:pp]", "nap állása és árnyékok egy helyen (mikor/hol készült a fotó)"),
         ("--userscan <név> [--cat k]", "létezik-e a fiók ~600 oldalon (WhatsMyName-lista, valódi ellenőrzés)"),
         ("--find <szó>", "keresés a dorkok és operátorok között"),
@@ -2290,6 +2291,72 @@ def _half_up(x: float, k: int) -> float:
 
 _fixed = lambda x, k: (f"{_half_up(x, k):.{k}f}".rstrip("0").rstrip(".") if k else str(int(_half_up(x, 0))))
 _WS = " \t\r\n\x0b\x0c"
+
+_JPEG_APP = {0xE1: "EXIF/XMP (APP1)", 0xED: "IPTC/Photoshop (APP13)", 0xFE: "megjegyzés (COM)"}
+_PNG_DROP = {b"tEXt": "szöveges adat (tEXt)", b"iTXt": "szöveges adat (iTXt)", b"zTXt": "tömörített szöveg (zTXt)",
+             b"eXIf": "EXIF (eXIf)", b"tIME": "módosítás ideje (tIME)"}
+
+
+def strip_metadata(data: bytes) -> dict:
+    """Remove metadata from a JPEG, PNG or WebP without re-encoding (lossless):
+    EXIF, GPS, XMP, IPTC, comments, text chunks and data appended after the image end.
+    Keeps what the picture needs to look the same (JFIF, ICC colour profile, Adobe colour transform).
+    Returns {'data', 'format', 'removed': [names], 'before', 'after'} or {'error'}.
+    The page's JavaScript stripMeta() does the same, byte for byte."""
+    removed = []
+
+    def note(name):
+        if name not in removed: removed.append(name)
+
+    if data[:3] == b"\xff\xd8\xff":
+        out, i, n = bytearray(b"\xff\xd8"), 2, len(data)
+        while i + 4 <= n:
+            if data[i] != 0xFF: return {"error": "Sérült JPEG (hibás szegmens)."}
+            m = data[i + 1]
+            if m == 0xFF: i += 1; continue
+            if m == 0xD9: break
+            ln = int.from_bytes(data[i + 2:i + 4], "big")
+            if ln < 2 or i + 2 + ln > n: return {"error": "Sérült JPEG (szegmenshossz)."}
+            seg = data[i:i + 2 + ln]
+            if m == 0xDA:                  # start of scan: copy the image data up to and including EOI
+                end = data.find(b"\xff\xd9", i + 2 + ln)
+                if end < 0: end = n - 2
+                out += data[i:end] + b"\xff\xd9"
+                if end + 2 < n: note("a kép vége után fűzött adat (pl. második kép, előnézet)")
+                return {"data": bytes(out), "format": "JPEG", "removed": removed, "before": n, "after": len(out)}
+            keep = m in (0xE0, 0xEE) or not (0xE0 <= m <= 0xEF or m == 0xFE) or (m == 0xE2 and seg[4:16] == b"ICC_PROFILE\x00")
+            if keep: out += seg
+            else: note(_JPEG_APP.get(m, f"APP{m - 0xE0} szegmens" if m != 0xE2 else "APP2 (MPF/FlashPix)"))
+            i += 2 + ln
+        return {"error": "Sérült vagy csonka JPEG (nincs képadat)."}
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        out, i, n = bytearray(data[:8]), 8, len(data)
+        while i + 12 <= n:
+            ln = int.from_bytes(data[i:i + 4], "big"); typ = data[i + 4:i + 8]
+            if i + 12 + ln > n: return {"error": "Sérült PNG (darabhossz)."}
+            if typ in _PNG_DROP: note(_PNG_DROP[typ])
+            else: out += data[i:i + 12 + ln]
+            i += 12 + ln
+            if typ == b"IEND":
+                if i < n: note("a kép vége után fűzött adat")
+                return {"data": bytes(out), "format": "PNG", "removed": removed, "before": n, "after": len(out)}
+        return {"error": "Sérült vagy csonka PNG (nincs IEND)."}
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        n = min(len(data), 8 + int.from_bytes(data[4:8], "little"))
+        out, i = bytearray(), 12
+        while i + 8 <= n:
+            fcc = data[i:i + 4]; ln = int.from_bytes(data[i + 4:i + 8], "little"); full = 8 + ln + (ln & 1)
+            if i + 8 + ln > n: return {"error": "Sérült WebP (darabhossz)."}
+            if fcc in (b"EXIF", b"XMP "): note("EXIF (WebP)" if fcc == b"EXIF" else "XMP (WebP)")
+            else:
+                ch = bytearray(data[i:i + full])
+                if fcc == b"VP8X": ch[8] &= ~0x0C & 0xFF     # clear the EXIF and XMP flags
+                out += ch
+            i += full
+        if len(data) > n: note("a kép vége után fűzött adat")
+        out = bytearray(b"RIFF") + (len(out) + 4).to_bytes(4, "little") + b"WEBP" + out
+        return {"data": bytes(out), "format": "WebP", "removed": removed, "before": len(data), "after": len(out)}
+    return {"error": "Csak JPEG, PNG és WebP képből tudok veszteségmentesen törölni."}
 
 
 def parse_exif(data: bytes) -> Optional[dict]:
@@ -7442,9 +7509,9 @@ nav.side button:hover{padding-left:16px}
 </section>
 
 <section id="tab-exif" hidden>
-  <div class="sec-head"><h2>EXIF-olvasó</h2>
-    <p>Kamera, objektív, dátum és GPS-koordináta JPEG/TIFF képekből. A kép nem töltődik fel: a böngésződ olvassa ki. A közösségi oldalak a feltöltött képekből általában törlik ezeket.</p></div>
-  <div class="panel"><label for="exif-file">Kép</label><input id="exif-file" type="file" accept="image/jpeg,image/tiff,.jpg,.jpeg,.tif,.tiff"></div>
+  <div class="sec-head"><h2>EXIF-olvasó és -törlő</h2>
+    <p>Kamera, objektív, dátum és GPS-koordináta JPEG/TIFF képekből, és megosztás előtt a metaadat (GPS, EXIF, XMP, IPTC) törlése JPEG, PNG és WebP képből, minőségvesztés nélkül. A kép nem töltődik fel: minden a böngésződben történik.</p></div>
+  <div class="panel"><label for="exif-file">Kép</label><input id="exif-file" type="file" accept="image/jpeg,image/tiff,image/png,image/webp,.jpg,.jpeg,.tif,.tiff,.png,.webp"></div>
   <p class="msg" id="exif-msg"></p>
   <div id="exif-out"></div>
 </section>
@@ -9098,13 +9165,89 @@ function parseExif(data) {
   }
   return {fields, gps: pos};
 }
+function stripMeta(d) {
+  const removed = [], note = (x) => { if (!removed.includes(x)) removed.push(x); };
+  const be16 = (i) => (d[i] << 8) | d[i + 1], be32 = (i) => ((d[i] << 24) >>> 0) + (d[i + 1] << 16) + (d[i + 2] << 8) + d[i + 3];
+  const le32 = (i) => (d[i] | (d[i + 1] << 8) | (d[i + 2] << 16)) + d[i + 3] * 16777216;
+  const asc = (i, n) => String.fromCharCode(...d.subarray(i, i + n));
+  const parts = [], done = (fmt) => { const len = parts.reduce((a, p) => a + p.length, 0), o = new Uint8Array(len); let k = 0;
+    for (const p of parts) { o.set(p, k); k += p.length; } return {data: o, format: fmt, removed, before: d.length, after: len}; };
+  const n = d.length;
+  if (d[0] === 0xFF && d[1] === 0xD8 && d[2] === 0xFF) {
+    const APP = {0xE1: "EXIF/XMP (APP1)", 0xED: "IPTC/Photoshop (APP13)", 0xFE: "megjegyzés (COM)"};
+    parts.push(d.subarray(0, 2)); let i = 2;
+    while (i + 4 <= n) {
+      if (d[i] !== 0xFF) return {error: "Sérült JPEG (hibás szegmens)."};
+      const m = d[i + 1];
+      if (m === 0xFF) { i += 1; continue; }
+      if (m === 0xD9) break;
+      const ln = be16(i + 2);
+      if (ln < 2 || i + 2 + ln > n) return {error: "Sérült JPEG (szegmenshossz)."};
+      if (m === 0xDA) {
+        let end = -1;
+        for (let j = i + 2 + ln; j + 1 < n; j++) if (d[j] === 0xFF && d[j + 1] === 0xD9) { end = j; break; }
+        if (end < 0) end = n - 2;
+        parts.push(d.subarray(i, end), new Uint8Array([0xFF, 0xD9]));
+        if (end + 2 < n) note("a kép vége után fűzött adat (pl. második kép, előnézet)");
+        return done("JPEG");
+      }
+      const keep = m === 0xE0 || m === 0xEE || !((m >= 0xE0 && m <= 0xEF) || m === 0xFE) || (m === 0xE2 && ln >= 14 && asc(i + 4, 12) === "ICC_PROFILE\0");
+      if (keep) parts.push(d.subarray(i, i + 2 + ln));
+      else note(APP[m] || (m !== 0xE2 ? `APP${m - 0xE0} szegmens` : "APP2 (MPF/FlashPix)"));
+      i += 2 + ln;
+    }
+    return {error: "Sérült vagy csonka JPEG (nincs képadat)."};
+  }
+  if (asc(0, 8) === "\x89PNG\r\n\x1a\n") {
+    const DROP = {tEXt: "szöveges adat (tEXt)", iTXt: "szöveges adat (iTXt)", zTXt: "tömörített szöveg (zTXt)", eXIf: "EXIF (eXIf)", tIME: "módosítás ideje (tIME)"};
+    parts.push(d.subarray(0, 8)); let i = 8;
+    while (i + 12 <= n) {
+      const ln = be32(i), typ = asc(i + 4, 4);
+      if (i + 12 + ln > n) return {error: "Sérült PNG (darabhossz)."};
+      if (Object.prototype.hasOwnProperty.call(DROP, typ)) note(DROP[typ]); else parts.push(d.subarray(i, i + 12 + ln));
+      i += 12 + ln;
+      if (typ === "IEND") { if (i < n) note("a kép vége után fűzött adat"); return done("PNG"); }
+    }
+    return {error: "Sérült vagy csonka PNG (nincs IEND)."};
+  }
+  if (asc(0, 4) === "RIFF" && asc(8, 4) === "WEBP") {
+    const lim = Math.min(n, 8 + le32(4)); let i = 12; parts.push(new Uint8Array(12));
+    while (i + 8 <= lim) {
+      const fcc = asc(i, 4), ln = le32(i + 4), full = 8 + ln + (ln & 1);
+      if (i + 8 + ln > lim) return {error: "Sérült WebP (darabhossz)."};
+      if (fcc === "EXIF" || fcc === "XMP ") note(fcc === "EXIF" ? "EXIF (WebP)" : "XMP (WebP)");
+      else { const ch = d.slice(i, i + full); if (fcc === "VP8X") ch[8] &= ~0x0C & 0xFF; parts.push(ch); }
+      i += full;
+    }
+    if (n > lim) note("a kép vége után fűzött adat");
+    const r = done("WebP"), sz = r.after - 8;
+    r.data.set([0x52, 0x49, 0x46, 0x46, sz & 255, (sz >> 8) & 255, (sz >> 16) & 255, (sz >>> 24) & 255, 0x57, 0x45, 0x42, 0x50], 0);
+    r.before = n; return r;
+  }
+  return {error: "Csak JPEG, PNG és WebP képből tudok veszteségmentesen törölni."};
+}
+function stripCard(f, bytes) {
+  const card = el("div", "card strip"), r = stripMeta(bytes);
+  card.appendChild(el("div", "cat", "Metaadat törlése (megosztás előtt)"));
+  if (r.error) { card.appendChild(el("p", "msg", r.error)); return card; }
+  card.appendChild(el("p", "", r.removed.length ? `Törölhető: ${r.removed.join(", ")}.` : "Ebben a képben nincs törölnivaló metaadat (EXIF, GPS, XMP, IPTC, megjegyzés)."));
+  card.appendChild(el("p", "note", `Minőségvesztés nélkül: a képpontok érintetlenek, csak a fájlba írt adatok tűnnek el. ${r.format}, ${fmtSize(r.before)} → ${fmtSize(r.after)}. A kép nem hagyja el a gépedet.`));
+  const dot = f.name.lastIndexOf("."), name = (dot > 0 ? f.name.slice(0, dot) : f.name) + "-tiszta" + (dot > 0 ? f.name.slice(dot) : "");
+  const a = el("a", "btn primary", "Tiszta kép letöltése");
+  a.href = URL.createObjectURL(new Blob([r.data], {type: f.type || "application/octet-stream"})); a.download = name;
+  const acts = el("div", "acts"); acts.appendChild(a); card.appendChild(acts);
+  return card;
+}
+function fmtSize(b) { return b < 1024 ? b + " B" : b < 1048576 ? (b / 1024).toFixed(1) + " KB" : (b / 1048576).toFixed(2) + " MB"; }
 async function readExifFile() {
   const f = $("exif-file").files[0], out = $("exif-out"), msg = $("exif-msg");
   out.replaceChildren(); msg.textContent = "";
   if (!f) return;
-  const ex = parseExif(new Uint8Array(await f.slice(0, 64 * 1024 * 1024).arrayBuffer()));
+  const bytes = new Uint8Array(await f.slice(0, 64 * 1024 * 1024).arrayBuffer());
+  const ex = parseExif(bytes);
   if (!ex || !ex.fields.length) {
     msg.className = "msg"; msg.textContent = "Nincs EXIF-metaadat a fájlban (vagy nem JPEG/TIFF; a közösségi oldalak általában törlik).";
+    out.appendChild(stripCard(f, bytes));
     return;
   }
   msg.className = "msg okmsg"; msg.textContent = `${f.name}: ${ex.fields.length} mező`;
@@ -9124,6 +9267,7 @@ async function readExifFile() {
   const a = el("div", "acts"), cp = copyBtn(ex.fields.map(([k, v]) => `${k}: ${v}`).join("\n"));
   a.append(cp, noteBtn(`EXIF ${f.name}: ` + ex.fields.map(([k, v]) => `${k}: ${v}`).join("; ")));
   out.appendChild(a);
+  out.appendChild(stripCard(f, bytes));
 }
 async function loadTypo() {
   const dom = $("typo-domain").value.trim(), out = $("typo-out"), msg = $("typo-msg"), acts = $("typo-acts"), t = ticket("typo");
@@ -11131,6 +11275,22 @@ def cli_main():
         if "error" in r: err(r["error"]); return 1
         action_webcheck(args[1], r)
         return 2 if any(f["level"] == "magas" for f in r["findings"]) else 0
+    if cmd == "--strip":
+        if len(args) < 2: err("Használat: --strip kep.jpg [tiszta.jpg]"); return 1
+        try:
+            with open(args[1], "rb") as fh: data = fh.read(64 * 1024 * 1024)
+        except OSError as e:
+            err(f"Nem olvasható: {e}"); return 1
+        r = strip_metadata(data)
+        if "error" in r: err(r["error"]); return 1
+        root, ext = os.path.splitext(args[1])
+        dest = args[2] if len(args) > 2 else f"{root}-tiszta{ext}"
+        if os.path.abspath(dest) == os.path.abspath(args[1]): err("A kimenet nem lehet ugyanaz a fájl."); return 1
+        with open(dest, "wb") as fh: fh.write(r["data"])
+        for x in r["removed"]: print(f"  {C.GREEN}✓{C.RESET} törölve: {x}")
+        if not r["removed"]: print("  Nem volt benne törölnivaló metaadat.")
+        ok(f"{dest} · {r['format']} · {r['before']} → {r['after']} bájt")
+        return 0
     if cmd == "--sun":
         if len(args) < 3: err("Használat: --sun 47.4979,19.0402 2024-06-21 [12:45] (budapesti idő)"); return 1
         try:
