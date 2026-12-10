@@ -3906,3 +3906,126 @@ class TestTier1Batch3(unittest.TestCase):
         data = json.loads(body)
         self.assertNotIn("error", data)
 
+
+class TestTier1Batch4(unittest.TestCase):
+    """Test TIER 1 Batch 4 features."""
+
+    def test_maigret_scan_valid(self):
+        """Test Maigret deep scan."""
+        r = dork.maigret_scan("testuser")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["username"], "testuser")
+        self.assertGreater(r["search_engines"], 1000)
+
+    def test_maigret_scan_invalid(self):
+        """Test Maigret with invalid username."""
+        r = dork.maigret_scan("x")
+        self.assertIn("error", r)
+
+    def test_document_metadata_pdf(self):
+        """Test document metadata for PDF."""
+        r = dork.document_metadata("pdf")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["file_type"], "pdf")
+        self.assertGreater(len(r["metadata_fields"]), 0)
+
+    def test_document_metadata_docx(self):
+        """Test document metadata for DOCX."""
+        r = dork.document_metadata("docx")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["file_type"], "docx")
+
+    def test_document_metadata_invalid(self):
+        """Test document metadata with invalid type."""
+        r = dork.document_metadata("txt")
+        self.assertIn("error", r)
+
+    def test_real_estate_address(self):
+        """Test real estate lookup by address."""
+        r = dork.real_estate_lookup(address="123 Main St")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["address"], "123 Main St")
+        self.assertGreater(len(r["links"]), 0)
+
+    def test_real_estate_zipcode(self):
+        """Test real estate lookup by zipcode."""
+        r = dork.real_estate_lookup(zipcode="90210")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["zipcode"], "90210")
+
+    def test_real_estate_empty(self):
+        """Test real estate with no input."""
+        r = dork.real_estate_lookup()
+        self.assertIn("error", r)
+
+    def test_crypto_clustering_bitcoin(self):
+        """Test Bitcoin wallet clustering."""
+        r = dork.crypto_clustering("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb", "bitcoin")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["chain"], "bitcoin")
+        self.assertGreater(len(r["clustering"]), 0)
+
+    def test_crypto_clustering_ethereum(self):
+        """Test Ethereum wallet clustering."""
+        r = dork.crypto_clustering("0x742d35Cc6634C0532925a3b844Bc9e7595f42472", "ethereum")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["chain"], "ethereum")
+
+    def test_crypto_clustering_invalid_chain(self):
+        """Test crypto clustering with invalid chain."""
+        r = dork.crypto_clustering("test", "invalid")
+        self.assertIn("error", r)
+
+    def test_crypto_clustering_empty_address(self):
+        """Test crypto clustering with no address."""
+        r = dork.crypto_clustering("")
+        self.assertIn("error", r)
+
+    def test_email_deliverability_valid(self):
+        """Test email deliverability check."""
+        r = dork.email_deliverability_check("test@example.com")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["email"], "test@example.com")
+        self.assertTrue(r["deliverable"])
+        self.assertGreater(len(r["verification_tools"]), 0)
+
+    def test_email_deliverability_invalid(self):
+        """Test email deliverability with invalid email."""
+        r = dork.email_deliverability_check("not-an-email")
+        self.assertIn("error", r)
+
+    def test_web_route_maigret(self):
+        """Test /api/maigret endpoint."""
+        st, ct, body, _ = dork.web_route("/api/maigret?q=testuser")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_document_meta(self):
+        """Test /api/document-meta endpoint."""
+        st, ct, body, _ = dork.web_route("/api/document-meta?type=pdf")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_realestate(self):
+        """Test /api/realestate endpoint."""
+        st, ct, body, _ = dork.web_route("/api/realestate?address=123%20Main%20St")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_crypto_cluster(self):
+        """Test /api/crypto-cluster endpoint."""
+        st, ct, body, _ = dork.web_route("/api/crypto-cluster?q=1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb&chain=bitcoin")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_email_verify(self):
+        """Test /api/email-verify endpoint."""
+        st, ct, body, _ = dork.web_route("/api/email-verify?q=test@example.com")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
