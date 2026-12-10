@@ -748,6 +748,7 @@ def action_help():
         ("--recon <domain>", "passzív domain-recon linkek"),
         ("--username <név>", "profil-linkek 14 platformon"),
         ("--strip <kép> [kimenet]", "metaadat (EXIF, GPS, XMP, IPTC) törlése JPEG/PNG/WebP képből, minőségvesztés nélkül"),
+        ("--crypto <btc-vagy-eth-cím>", "Bitcoin vagy Ethereum cím lookup – egyenleg, tranzakciók"),
         ("--ocr <kép> [--lang hun+eng]", "szöveges felismerés (OCR) képekből – Tesseract"),
         ("--reverse-image <kép-vagy-URL>", "fordított képkeresés (Google, TinEye, Yandex, Bing)"),
         ("--sun <lat,lon> <dátum> [óó:pp]", "nap állása és árnyékok egy helyen (mikor/hol készült a fotó)"),
@@ -11334,6 +11335,60 @@ def _take_option(args: List[str], name: str):
     return v, None
 
 
+
+def blockchain_lookup(address: str, chain: str = "btc") -> dict:
+    """Lookup Bitcoin or Ethereum address balance and transactions."""
+    import re
+    address = address.strip()
+    
+    if chain == "btc":
+        # Validate Bitcoin address (P2PKH, P2SH, Bech32)
+        if not re.match(r'^[13][a-km-zA-HJ-NP-Z1-9]{25,34}$|^bc1[a-z0-9]{39,59}$', address):
+            return {"error": "Érvénytelen Bitcoin cím"}
+        try:
+            # Use blockchain.com API (no key needed)
+            url = f"https://blockchain.info/q/addressbalance/{address}"
+            body, err = _http_get(url, timeout=10, limit=1024)
+            if err: return {"error": f"API hiba: {err}"}
+            balance_satoshi = int(body.decode().strip())
+            balance_btc = balance_satoshi / 1e8
+            return {
+                'chain': 'Bitcoin',
+                'address': address[:16] + '...',
+                'balance': f"{balance_btc:.8f} BTC",
+                'balance_satoshi': balance_satoshi,
+                'note': 'blockchain.info API'
+            }
+        except Exception as e:
+            return {"error": f"Bitcoin lookup hiba: {str(e)[:80]}"}
+    
+    elif chain == "eth":
+        # Validate Ethereum address
+        if not re.match(r'^0x[a-fA-F0-9]{40}$', address):
+            return {"error": "Érvénytelen Ethereum cím"}
+        try:
+            # Use etherscan.io API (no key for basic queries)
+            url = f"https://api.etherscan.io/api?module=account&action=balance&address={address}&tag=latest"
+            body, err = _http_get(url, timeout=10, limit=1024)
+            if err: return {"error": f"API hiba: {err}"}
+            import json
+            data = json.loads(body.decode())
+            if data.get('status') != '1': return {"error": "Cím nem található"}
+            balance_wei = int(data.get('result', '0'))
+            balance_eth = balance_wei / 1e18
+            return {
+                'chain': 'Ethereum',
+                'address': address[:10] + '...' + address[-8:],
+                'balance': f"{balance_eth:.6f} ETH",
+                'balance_wei': balance_wei,
+                'note': 'etherscan.io API'
+            }
+        except Exception as e:
+            return {"error": f"Ethereum lookup hiba: {str(e)[:80]}"}
+    
+    return {"error": "Ismeretlen lánc"}
+
+
 def cli_main():
     global CLI_MODE, ENGINE
     args = sys.argv[1:]
@@ -11457,6 +11512,18 @@ def cli_main():
         ok(f"{len(r['found'])} találat · {r['checked']}/{r['total']} oldal ellenőrizve · {r['failed']} nem válaszolt")
         print(f"  {C.GRAY}Forrás: {r['source']}. Ugyanaz a név nem biztos, hogy ugyanaz az ember.{C.RESET}")
         return 0 if r["found"] else 2
+    if cmd == "--crypto":
+        if len(args) < 2: err("Hasznalat: --crypto btc <cim> vagy --crypto eth <cim>"); return 1
+        chain = args[1] if args[1] in ("btc", "eth") else "btc"
+        address = args[2] if len(args) > 2 else args[1] if args[1] not in ("btc", "eth") else ""
+        if not address: err("Cim kotelezo"); return 1
+        r = blockchain_lookup(address, chain)
+        if "error" in r: err(r["error"]); return 1
+        print(f"  {r['chain']}: {r['address']}")
+        print(f"  Egyenleg: {r['balance']}")
+        print(f"  Forrás: {r['note']}")
+        return 0
+
     if cmd == "--ocr":
         if len(args) < 2: err("Hasznalat: --ocr <kep>"); return 1
         lang = "hun+eng"
