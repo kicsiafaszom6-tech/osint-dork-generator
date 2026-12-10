@@ -4398,3 +4398,121 @@ class TestTier3Batch1(unittest.TestCase):
         data = json.loads(body)
         self.assertNotIn("error", data)
 
+
+class TestTier3Batch2(unittest.TestCase):
+    """Test TIER 3 Batch 2 advanced features."""
+
+    def test_automated_report_html(self):
+        """Test automated report generation in HTML format."""
+        r = dork.automated_report_generation("findings data with investigations and results", "html")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["format"], "html")
+        self.assertGreater(len(r["section_list"]), 0)
+
+    def test_automated_report_pdf(self):
+        """Test automated report generation in PDF format."""
+        r = dork.automated_report_generation("investigation findings and analysis", "pdf")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["format"], "pdf")
+
+    def test_automated_report_invalid(self):
+        """Test automated report with invalid input."""
+        r = dork.automated_report_generation("x")
+        self.assertIn("error", r)
+
+    def test_integration_chains_valid(self):
+        """Test integration chains configuration."""
+        r = dork.integration_chains("TRIGGER: on_breach ACTION: send_alert")
+        self.assertNotIn("error", r)
+        self.assertGreater(len(r["trigger_list"]), 0)
+        self.assertGreater(len(r["action_list"]), 0)
+
+    def test_integration_chains_invalid(self):
+        """Test integration chains with invalid input."""
+        r = dork.integration_chains("x")
+        self.assertIn("error", r)
+
+    def test_ip_infrastructure_ip(self):
+        """Test IP infrastructure analysis with IP address."""
+        r = dork.ip_infrastructure_analysis("8.8.8.8")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["query"], "8.8.8.8")
+        self.assertGreater(len(r["points"]), 0)
+
+    def test_ip_infrastructure_asn(self):
+        """Test IP infrastructure analysis with ASN."""
+        r = dork.ip_infrastructure_analysis("AS15169")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["query"], "AS15169")
+
+    def test_ip_infrastructure_empty(self):
+        """Test IP infrastructure with no input."""
+        r = dork.ip_infrastructure_analysis("")
+        self.assertIn("error", r)
+
+    def test_company_aggregation_valid(self):
+        """Test company aggregation."""
+        r = dork.company_aggregation("Example Corp")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["company"], "Example Corp")
+        self.assertGreater(len(r["source_list"]), 5)
+
+    def test_company_aggregation_invalid(self):
+        """Test company aggregation with invalid input."""
+        r = dork.company_aggregation("x")
+        self.assertIn("error", r)
+
+    def test_threat_feed_all(self):
+        """Test threat feed integration with all feeds."""
+        r = dork.threat_feed_integration("all")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["threat_type"], "all")
+        self.assertGreater(len(r["feed_list"]), 5)
+
+    def test_threat_feed_malware(self):
+        """Test threat feed for malware."""
+        r = dork.threat_feed_integration("malware")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["threat_type"], "malware")
+
+    def test_threat_feed_ransomware(self):
+        """Test threat feed for ransomware."""
+        r = dork.threat_feed_integration("ransomware")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["threat_type"], "ransomware")
+
+    def test_web_route_report(self):
+        """Test /api/investigation-report endpoint."""
+        st, ct, body, _ = dork.web_route("/api/investigation-report?findings=investigation%20findings%20and%20results&format=html")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_integration_chains(self):
+        """Test /api/integration-chains endpoint."""
+        st, ct, body, _ = dork.web_route("/api/integration-chains?config=TRIGGER%20on_breach%20ACTION%20alert")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_ip_infra(self):
+        """Test /api/ip-infra endpoint."""
+        st, ct, body, _ = dork.web_route("/api/ip-infra?q=8.8.8.8")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_company(self):
+        """Test /api/company endpoint."""
+        st, ct, body, _ = dork.web_route("/api/company?q=Google")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_threat_feed(self):
+        """Test /api/threat-feed endpoint."""
+        st, ct, body, _ = dork.web_route("/api/threat-feed?type=malware")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
