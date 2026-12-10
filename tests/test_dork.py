@@ -3561,3 +3561,114 @@ class TestStripMetadata(unittest.TestCase):
         for s in ['id="exif-file"', 'image/png', 'image/webp', 'function stripMeta', 'function stripCard']:
             self.assertIn(s, page, f"Page missing: {s}")
 
+
+# ═══════════════════════════════════════════════════════════════
+# TIER 1 QUICK WINS: Email Reverse + Phone + DNS + CT + Breach
+# ═══════════════════════════════════════════════════════════════
+
+class TestTier1Features(unittest.TestCase):
+    """Test TIER 1 quick-win features."""
+
+    def test_email_reverse_lookup_valid(self):
+        """Test email reverse lookup with valid email."""
+        r = dork.email_reverse_lookup("test@example.com")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["address"], "test@example.com")
+        self.assertGreater(len(r["links"]), 0)
+
+    def test_email_reverse_lookup_invalid(self):
+        """Test email reverse lookup with invalid email."""
+        r = dork.email_reverse_lookup("not-an-email")
+        self.assertIn("error", r)
+
+    def test_phone_lookup_valid(self):
+        """Test phone lookup with valid Hungarian number."""
+        r = dork.phone_lookup_advanced("+36301234567")
+        self.assertNotIn("error", r)
+        self.assertIn("lookup_services", r)
+        self.assertGreater(len(r["lookup_services"]), 0)
+
+    def test_phone_lookup_invalid(self):
+        """Test phone lookup with invalid number."""
+        r = dork.phone_lookup_advanced("invalid")
+        self.assertIn("error", r)
+
+    def test_passive_dns_lookup_valid(self):
+        """Test passive DNS lookup with valid domain."""
+        r = dork.passive_dns_lookup("example.com")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["domain"], "example.com")
+        self.assertIn("links", r)
+
+    def test_passive_dns_lookup_invalid(self):
+        """Test passive DNS lookup with invalid domain."""
+        r = dork.passive_dns_lookup("!!!invalid!!!")
+        self.assertIn("error", r)
+
+    def test_ct_lookup_valid(self):
+        """Test certificate transparency lookup with valid domain."""
+        r = dork.ct_lookup("example.com")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["domain"], "example.com")
+        self.assertIn("crt_sh_url", r)
+
+    def test_ct_lookup_invalid(self):
+        """Test CT lookup with invalid domain."""
+        r = dork.ct_lookup("not..a.domain")
+        self.assertIn("error", r)
+
+    def test_breach_aggregator_email(self):
+        """Test breach aggregator with email."""
+        r = dork.breach_aggregator("test@example.com")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["query"], "test@example.com")
+        self.assertGreater(len(r["links"]), 0)
+
+    def test_breach_aggregator_username(self):
+        """Test breach aggregator with username."""
+        r = dork.breach_aggregator("testuser")
+        self.assertNotIn("error", r)
+
+    def test_breach_aggregator_invalid(self):
+        """Test breach aggregator with invalid input."""
+        r = dork.breach_aggregator("")
+        self.assertIn("error", r)
+
+    def test_web_route_email_reverse(self):
+        """Test /api/email-reverse endpoint."""
+        st, ct, body, _ = dork.web_route("/api/email-reverse?q=test@example.com")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+        self.assertEqual(data["address"], "test@example.com")
+
+    def test_web_route_phoneinfo(self):
+        """Test /api/phoneinfo endpoint."""
+        st, ct, body, _ = dork.web_route("/api/phoneinfo?q=%2B36301234567")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_passive_dns(self):
+        """Test /api/passive-dns endpoint."""
+        st, ct, body, _ = dork.web_route("/api/passive-dns?q=example.com")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+        self.assertEqual(data["domain"], "example.com")
+
+    def test_web_route_ct(self):
+        """Test /api/ct endpoint."""
+        st, ct, body, _ = dork.web_route("/api/ct?q=example.com")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+        self.assertEqual(data["domain"], "example.com")
+
+    def test_web_route_breach_check(self):
+        """Test /api/breach-check endpoint."""
+        st, ct, body, _ = dork.web_route("/api/breach-check?q=test@example.com")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
