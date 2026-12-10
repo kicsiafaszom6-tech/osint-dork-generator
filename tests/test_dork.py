@@ -4264,3 +4264,137 @@ class TestTier2Batch2(unittest.TestCase):
         data = json.loads(body)
         self.assertNotIn("error", data)
 
+
+class TestTier3Batch1(unittest.TestCase):
+    """Test TIER 3 Batch 1 advanced features."""
+
+    def test_ai_pattern_recognition_auto(self):
+        """Test AI pattern recognition with auto detection."""
+        r = dork.ai_pattern_recognition("test@example.com contact info analysis", "auto")
+        self.assertNotIn("error", r)
+        self.assertGreater(len(r["analysis"]), 0)
+        self.assertEqual(r["entity_type"], "auto")
+
+    def test_ai_pattern_recognition_email(self):
+        """Test AI pattern recognition for email."""
+        r = dork.ai_pattern_recognition("user@domain.com with breach history", "email")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["entity_type"], "email")
+
+    def test_ai_pattern_recognition_invalid(self):
+        """Test AI pattern with invalid input."""
+        r = dork.ai_pattern_recognition("x")
+        self.assertIn("error", r)
+
+    def test_custom_rule_engine_basic(self):
+        """Test custom rule engine."""
+        r = dork.custom_rule_engine("IF email=X THEN find_breaches()")
+        self.assertNotIn("error", r)
+        self.assertGreater(len(r["operators"]), 0)
+
+    def test_custom_rule_engine_complex(self):
+        """Test complex rule definition."""
+        r = dork.custom_rule_engine("IF username=X AND domain=Y OR email=Z THEN verify_all()")
+        self.assertNotIn("error", r)
+        self.assertIn("output_format", r)
+
+    def test_custom_rule_engine_invalid(self):
+        """Test custom rule with invalid input."""
+        r = dork.custom_rule_engine("x")
+        self.assertIn("error", r)
+
+    def test_linkedin_scraper_url(self):
+        """Test LinkedIn scraper with profile URL."""
+        r = dork.linkedin_scraper("https://linkedin.com/in/example")
+        self.assertNotIn("error", r)
+        self.assertGreater(len(r["extractable_data"]), 0)
+
+    def test_linkedin_scraper_name(self):
+        """Test LinkedIn scraper with name."""
+        r = dork.linkedin_scraper("John Doe")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["query"], "John Doe")
+
+    def test_linkedin_scraper_empty(self):
+        """Test LinkedIn scraper with no input."""
+        r = dork.linkedin_scraper("")
+        self.assertIn("error", r)
+
+    def test_social_network_analysis_depth1(self):
+        """Test social network analysis with depth 1."""
+        r = dork.social_network_analysis("testuser", 1)
+        self.assertNotIn("error", r)
+        self.assertEqual(r["analysis_depth"], 1)
+        self.assertGreater(len(r["graph_metrics"]), 0)
+
+    def test_social_network_analysis_depth3(self):
+        """Test social network analysis with depth 3."""
+        r = dork.social_network_analysis("testuser", 3)
+        self.assertNotIn("error", r)
+        self.assertEqual(r["analysis_depth"], 3)
+
+    def test_social_network_analysis_depth_overflow(self):
+        """Test social network analysis with depth > 5 (should clamp)."""
+        r = dork.social_network_analysis("testuser", 10)
+        self.assertNotIn("error", r)
+        self.assertEqual(r["analysis_depth"], 5)
+
+    def test_social_network_analysis_empty(self):
+        """Test social network analysis with no input."""
+        r = dork.social_network_analysis("")
+        self.assertIn("error", r)
+
+    def test_sentiment_threat_analysis_text(self):
+        """Test sentiment & threat analysis with text."""
+        r = dork.sentiment_threat_analysis("suspicious activity detected online")
+        self.assertNotIn("error", r)
+        self.assertIn("threat_level", r)
+        self.assertGreater(len(r["indicators"]), 0)
+
+    def test_sentiment_threat_analysis_username(self):
+        """Test sentiment & threat analysis with username."""
+        r = dork.sentiment_threat_analysis("suspicious_account123")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["query"], "suspicious_account123")
+
+    def test_sentiment_threat_analysis_invalid(self):
+        """Test sentiment analysis with invalid input."""
+        r = dork.sentiment_threat_analysis("hi")
+        self.assertIn("error", r)
+
+    def test_web_route_ai_pattern(self):
+        """Test /api/ai-pattern endpoint."""
+        st, ct, body, _ = dork.web_route("/api/ai-pattern?data=test%20email%20analysis&type=email")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_custom_rules(self):
+        """Test /api/custom-rules endpoint."""
+        st, ct, body, _ = dork.web_route("/api/custom-rules?rule=IF%20email%3DX%20THEN%20check_breach")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_linkedin(self):
+        """Test /api/linkedin endpoint."""
+        st, ct, body, _ = dork.web_route("/api/linkedin?q=https://linkedin.com/in/example")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_social_graph(self):
+        """Test /api/social-graph endpoint."""
+        st, ct, body, _ = dork.web_route("/api/social-graph?q=testuser&depth=2")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+        self.assertEqual(data["analysis_depth"], 2)
+
+    def test_web_route_sentiment_threat(self):
+        """Test /api/sentiment-threat endpoint."""
+        st, ct, body, _ = dork.web_route("/api/sentiment-threat?q=suspicious%20activity%20detected")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
