@@ -1674,6 +1674,7 @@ def extract_iocs(text: str) -> dict:
     for m in _iter_domains(t):
         d = m.group(0).lower()
         if d.rsplit(".", 1)[1] in _NOT_TLD: continue
+        if t[m.end():m.end() + 1] == "@": continue        # "kiss.janos@…": the e-mail's local part, not a domain
         add("domain", d)
     for m in _RE_HASH.finditer(t):
         v = m.group(0).lower()
@@ -6568,6 +6569,22 @@ main{padding:22px 28px 48px;min-width:0}
 .meter i{display:block;height:100%;border-radius:99px}
 .meter i.magas{background:var(--err)}.meter i.közepes{background:var(--warn)}.meter i.alacsony{background:var(--ok)}
 figure.shot{margin:0 0 12px}
+.g-wrap{position:relative;border:1px solid var(--line);border-radius:var(--radius);background:
+  radial-gradient(circle at 1px 1px,var(--line) 1px,transparent 0) 0 0/22px 22px,var(--surface);overflow:hidden;margin-bottom:12px}
+#g-svg{display:block;width:100%;height:auto;min-height:320px;max-height:78vh;touch-action:none;user-select:none;-webkit-user-select:none}
+#g-svg .gn{cursor:grab}#g-svg .gn:active{cursor:grabbing}
+#g-svg .gn circle{transition:r .15s,stroke-width .15s}
+#g-svg .gn.sel circle{stroke-width:4}
+@media (hover:hover){#g-svg .gn:hover circle{stroke-width:4}}
+#g-svg .gn.new{animation:popIn .4s cubic-bezier(.3,1.5,.5,1) both}
+.g-empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:var(--mute);font-size:14px;pointer-events:none}
+.g-extract{margin-top:10px}.g-extract textarea{margin-top:8px}
+.card.g-tl{border-left:2px solid var(--line-strong);margin:6px 0 10px 8px;padding-left:22px}
+.g-tl .ev{position:relative;padding:4px 0 10px}
+.g-tl .ev::before{content:"";position:absolute;left:-30px;top:9px;width:12px;height:12px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px var(--bg)}
+.g-tl .ev b{font-variant-numeric:tabular-nums;margin-right:8px}
+.g-chip{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:99px;font-size:12.5px;border:1px solid var(--line-strong)}
+.g-chip i{width:9px;height:9px;border-radius:50%;display:inline-block}
 .card.solved{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,var(--surface));box-shadow:var(--shadow),0 0 0 1px var(--accent) inset}
 .card.solved .cat{margin-top:0;color:var(--accent)}
 .card.solved pre{font-size:16px;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -6848,6 +6865,7 @@ nav.side button:hover{padding-left:16px}
   <symbol id="i-puzzle" viewBox="0 0 24 24"><path d="M10 3h4v3a2 2 0 1 0 4 0V3h3v7h-3a2 2 0 1 0 0 4h3v7h-7v-3a2 2 0 1 0-4 0v3H3v-7h3a2 2 0 1 0 0-4H3V3z"/></symbol>
   <symbol id="i-rune" viewBox="0 0 24 24"><path d="M8 3v18M8 7l8-4M8 12l8-4"/></symbol>
   <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 2-6h6"/></symbol>
+  <symbol id="i-graph" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.3 6.4l7.3.5M7.3 8.1l3.6 7.7M16.9 9.2l-3.6 6.7"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
   <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
@@ -6917,6 +6935,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="pgp" data-desc="Ki írta alá, mikor, melyik kulccsal"><svg class="i"><use href="#i-key"/></svg>PGP-elemző</button>
   <button data-tab="stg" data-desc="Rejtett adat képben: a vége után, metaadatban, biteken"><svg class="i"><use href="#i-eye"/></svg>Szteganográfia</button>
   <div class="nav-group" data-desc="Jegyzetek, háttértudás, mentés">Munka</div>
+  <button data-tab="graph" data-desc="Személyek, címek, domainek kapcsolatai egy ábrán, idővonallal, riporttal"><svg class="i"><use href="#i-graph"/></svg>Kapcsolati ábra</button>
   <button data-tab="notes" data-desc="Időbélyeges nyomozási jegyzetek"><svg class="i"><use href="#i-note"/></svg>Napló</button>
   <button data-tab="ref" data-desc="Módszertan, eszközök, jogi háttér"><svg class="i"><use href="#i-book"/></svg>Tudástár</button>
   <button data-tab="export" data-desc="Dorkok letöltése txt / md / csv / json"><svg class="i"><use href="#i-down"/></svg>Export</button>
@@ -7396,6 +7415,44 @@ nav.side button:hover{padding-left:16px}
   <div class="panel"><label for="time-q">Érték</label><input id="time-q" placeholder="1700000000 · 2024-03-31 14:30 · Tue, 14 Nov 2023 22:13:20 +0000 · most" autocomplete="off" spellcheck="false"></div>
   <p class="msg" id="time-msg"></p>
   <div id="time-out"></div>
+</section>
+
+<section id="tab-graph" hidden>
+  <div class="sec-head"><h2>Kapcsolati ábra</h2>
+    <p>Ki kivel, mi mivel függ össze: személyek, e-mailek, telefonszámok, domainek, IP-címek egy húzható ábrán (mint az i2 vagy a Maltego, ingyen). A kapcsolatokhoz dátum és forrás írható, ezekből idővonal készül; az egész letölthető képként, fájlként és nyomtatható ügyriportként. Csak ebben a böngészőben tárolódik.</p></div>
+  <div class="panel">
+    <div class="row">
+      <div><label for="g-type">Típus</label><select id="g-type">
+          <option value="person">Személy</option>
+          <option value="org">Szervezet</option>
+          <option value="email">E-mail</option>
+          <option value="phone">Telefon</option>
+          <option value="domain">Domain</option>
+          <option value="ip">IP-cím</option>
+          <option value="user">Felhasználónév</option>
+          <option value="place">Hely / cím</option>
+          <option value="url">URL</option>
+          <option value="crypto">Kriptó-cím</option>
+          <option value="other">Egyéb</option>
+        </select></div>
+      <div><label for="g-label">Megnevezés</label><input id="g-label" autocomplete="off" placeholder="pl. Kiss János · kiss@pelda.hu · pelda.hu"></div>
+      <div><label for="g-note">Megjegyzés (nem kötelező)</label><input id="g-note" autocomplete="off" placeholder="honnan tudod, mi a szerepe"></div>
+    </div>
+    <div class="acts"><button type="button" class="btn primary" id="g-add">Elem hozzáadása</button>
+      <button type="button" class="btn" id="g-layout">Automatikus elrendezés</button>
+      <button type="button" class="btn" id="g-fit">Középre</button></div>
+    <details class="g-extract"><summary>Elemek kinyerése szövegből <small>e-mailek, telefonszámok, domainek, IP-k, URL-ek, kriptó-címek</small></summary>
+      <textarea id="g-text" rows="4" placeholder="Illessz be egy bejegyzést, profilt, e-mailt, riportot …"></textarea>
+      <div class="acts"><button type="button" class="btn" id="g-extract">Kinyerés az ábrára</button></div>
+    </details>
+  </div>
+  <p class="msg" id="g-msg"></p>
+  <div class="g-wrap"><svg id="g-svg" viewBox="0 0 1000 600" role="img" aria-label="Kapcsolati ábra"></svg>
+    <div class="g-empty" id="g-empty">Az ábra üres. Adj hozzá egy elemet fent, vagy nyerd ki őket egy szövegből.<br>Koppints két elemre egymás után az összekötésükhöz.</div></div>
+  <div class="panel" id="g-sel" hidden></div>
+  <div class="acts" id="g-acts"></div>
+  <div id="g-timeline"></div>
+  <div id="g-lists"></div>
 </section>
 
 <section id="tab-notes" hidden>
@@ -8998,6 +9055,7 @@ function show(tab) {
   if (tab === "export") renderExport();
   if (tab === "fav") renderFavs();
   if (tab === "notes") renderNotes();
+  if (tab === "graph") gRender();
   if (tab === "ref" && !$("ref-list").childElementCount) loadRef();
 }
 function tile(tab) {
@@ -9053,6 +9111,342 @@ function filterHome() {
   const msg = $("home-msg"); msg.className = "msg";
   msg.textContent = shown ? "" : "Nincs ilyen funkció. Próbáld: domain, kép, link, telefon, hash, idő.";
 }
+// ── link chart (Kapcsolati ábra): nodes + dated links, saved in this browser only ──
+const G_KEY = "osint-graph", G_W = 1000, G_H = 600;
+const G_TYPES = {person: ["Személy", "#38bdf8", "\u{1F464}"], org: ["Szervezet", "#a78bfa", "\u{1F3E2}"], email: ["E-mail", "#f472b6", "✉"],
+  phone: ["Telefon", "#4ade80", "☎"], domain: ["Domain", "#fb923c", "\u{1F310}"], ip: ["IP-cím", "#facc15", "#"],
+  user: ["Felhasználónév", "#22d3ee", "@"], place: ["Hely / cím", "#f87171", "\u{1F4CD}"], url: ["URL", "#94a3b8", "\u{1F517}"],
+  crypto: ["Kriptó-cím", "#eab308", "₿"], other: ["Egyéb", "#cbd5e1", "•"]};
+const G_PIVOT = {domain: ["recon", "recon-domain"], email: ["emc", "emc-q", "emc-form"], phone: ["phone", "phone-q"], ip: ["ip", "ip-q"],
+  user: ["user", "uname"], url: ["url", "url-q"], crypto: ["crypto", "crypto-q"], place: ["geo", "geo-q"]};
+let gSel = [], gDrag = null;
+function gLoad() {
+  try {
+    const v = JSON.parse(localStorage.getItem(G_KEY) || "{}");
+    const nodes = (Array.isArray(v.nodes) ? v.nodes : []).filter((n) => n && typeof n.id === "string" && typeof n.label === "string").slice(0, 400)
+      .map((n) => ({id: n.id.slice(0, 40), type: G_TYPES[n.type] ? n.type : "other", label: n.label.slice(0, 200), note: String(n.note || "").slice(0, 500),
+        x: Math.min(G_W - 30, Math.max(30, Number(n.x) || G_W / 2)), y: Math.min(G_H - 30, Math.max(30, Number(n.y) || G_H / 2))}));
+    const ids = new Set(nodes.map((n) => n.id));
+    const edges = (Array.isArray(v.edges) ? v.edges : []).filter((e) => e && ids.has(e.a) && ids.has(e.b) && e.a !== e.b).slice(0, 1000)
+      .map((e) => ({id: String(e.id || gId()).slice(0, 40), a: e.a, b: e.b, label: String(e.label || "").slice(0, 120),
+        date: /^\d{4}-\d{2}-\d{2}$/.test(e.date || "") ? e.date : "", source: String(e.source || "").slice(0, 300)}));
+    return {nodes, edges};
+  } catch (_) { return {nodes: [], edges: []}; }
+}
+function gSave(g) { try { localStorage.setItem(G_KEY, JSON.stringify(g)); return true; } catch (_) { return false; } }
+function gId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+function gMsg(t, ok = true) { const m = $("g-msg"); m.className = ok ? "msg okmsg" : "msg"; m.textContent = t; }
+function gAddNode(g, type, label, note, near) {
+  label = String(label || "").replace(/\s+/g, " ").trim().slice(0, 200);
+  if (!label) return null;
+  const dup = g.nodes.find((n) => n.type === type && n.label.toLowerCase() === label.toLowerCase());
+  if (dup) return dup;
+  const base = near || {x: G_W / 2, y: G_H / 2}, a = Math.random() * Math.PI * 2, r = near ? 110 : 60 + Math.random() * 160;
+  const n = {id: gId(), type, label, note: String(note || "").trim().slice(0, 500),
+    x: Math.min(G_W - 40, Math.max(40, base.x + Math.cos(a) * r)), y: Math.min(G_H - 70, Math.max(70, base.y + Math.sin(a) * r)), fresh: true};
+  g.nodes.push(n); return n;
+}
+function gLink(g, a, b, label, date, source) {
+  if (!a || !b || a === b) return null;
+  const ex = g.edges.find((e) => (e.a === a && e.b === b) || (e.a === b && e.b === a));
+  if (ex) { if (label) ex.label = label; if (date) ex.date = date; if (source) ex.source = source; return ex; }
+  const e = {id: gId(), a, b, label: label || "", date: date || "", source: source || ""}; g.edges.push(e); return e;
+}
+function gLayout(g, steps = 260) {
+  const N = g.nodes, idx = new Map(N.map((n, i) => [n.id, i]));
+  if (N.length < 2) return;
+  const k = Math.sqrt((G_W * G_H) / N.length) * 0.55;
+  for (let s = 0; s < steps; s++) {
+    const t = 18 * (1 - s / steps) + 0.5, d = N.map(() => [0, 0]);
+    for (let i = 0; i < N.length; i++) for (let j = i + 1; j < N.length; j++) {
+      let dx = N[i].x - N[j].x, dy = N[i].y - N[j].y, l = Math.hypot(dx, dy) || 0.01;
+      const f = (k * k) / l / l; d[i][0] += dx * f; d[i][1] += dy * f; d[j][0] -= dx * f; d[j][1] -= dy * f;
+    }
+    for (const e of g.edges) {
+      const i = idx.get(e.a), j = idx.get(e.b), dx = N[i].x - N[j].x, dy = N[i].y - N[j].y, l = Math.hypot(dx, dy) || 0.01, f = l / k;
+      d[i][0] -= dx * f; d[i][1] -= dy * f; d[j][0] += dx * f; d[j][1] += dy * f;
+    }
+    N.forEach((n, i) => {
+      d[i][0] += (G_W / 2 - n.x) * 0.02; d[i][1] += (G_H / 2 - n.y) * 0.02;
+      const l = Math.hypot(d[i][0], d[i][1]) || 1;
+      n.x = Math.min(G_W - 40, Math.max(40, n.x + (d[i][0] / l) * Math.min(l, t)));
+      n.y = Math.min(G_H - 70, Math.max(70, n.y + (d[i][1] / l) * Math.min(l, t)));
+    });
+  }
+}
+function gSvgEl(tag, attrs, text) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  return e;
+}
+function gShort(t, n = 26) { return t.length > n ? t.slice(0, n - 1) + "…" : t; }
+function gDraw(g, svg, forExport) {
+  const v = forExport ? {swap: false, k: 1} : gView(svg), P = (n) => (v.swap ? [n.y, n.x] : [n.x, n.y]), k = v.k;
+  if (!forExport) { svg.setAttribute("viewBox", v.swap ? `0 0 ${G_H} ${G_W}` : `0 0 ${G_W} ${G_H}`); svg.dataset.swap = v.swap ? "1" : ""; }
+  const css = getComputedStyle(document.documentElement), col = (v, d) => (css.getPropertyValue(v).trim() || d);
+  const text = col("--text", "#e6edf5"), mute = col("--mute", "#8a9bb0"), line = col("--line-strong", "#2d4157"), bg = col("--surface", "#111821");
+  svg.replaceChildren();
+  if (forExport) svg.appendChild(gSvgEl("rect", {x: 0, y: 0, width: G_W, height: G_H, fill: bg}));
+  const pos = new Map(g.nodes.map((n) => [n.id, n]));
+  for (const e of g.edges) {
+    const [ax, ay] = P(pos.get(e.a)), [bx, by] = P(pos.get(e.b)), grp = gSvgEl("g", {"data-edge": e.id});
+    grp.appendChild(gSvgEl("line", {x1: ax, y1: ay, x2: bx, y2: by, stroke: line, "stroke-width": 2 * k}));
+    const cap = [e.label, e.date].filter(Boolean).join(" · ");
+    if (cap) {
+      const mx = (ax + bx) / 2, my = (ay + by) / 2;
+      grp.appendChild(gSvgEl("text", {x: mx, y: my - 6 * k, "text-anchor": "middle", "font-size": 12 * k, fill: mute, stroke: bg, "stroke-width": 4,
+        "paint-order": "stroke", "font-family": "system-ui,sans-serif"}, gShort(cap, 34)));
+    }
+    svg.appendChild(grp);
+  }
+  for (const n of g.nodes) {
+    const [, c, ic] = G_TYPES[n.type], sel = gSel.includes(n.id);
+    const grp = gSvgEl("g", {class: "gn" + (sel ? " sel" : "") + (n.fresh && !forExport ? " new" : ""), "data-id": n.id,
+      transform: `translate(${P(n)[0].toFixed(1)},${P(n)[1].toFixed(1)})`, tabindex: forExport ? null : 0, role: forExport ? null : "button",
+      "aria-label": `${G_TYPES[n.type][0]}: ${n.label}`});
+    if (forExport) { grp.removeAttribute("tabindex"); grp.removeAttribute("role"); }
+    grp.appendChild(gSvgEl("circle", {r: 20 * k, fill: bg, stroke: c, "stroke-width": (sel ? 4 : 2.5) * k}));
+    grp.appendChild(gSvgEl("text", {"text-anchor": "middle", y: 6 * k, "font-size": 16 * k, fill: c, "font-family": "system-ui,sans-serif"}, ic));
+    grp.appendChild(gSvgEl("text", {"text-anchor": "middle", y: 38 * k, "font-size": 13 * k, "font-weight": 600, fill: text, stroke: bg, "stroke-width": 4,
+      "paint-order": "stroke", "font-family": "system-ui,sans-serif"}, gShort(n.label)));
+    svg.appendChild(grp);
+    delete n.fresh;
+  }
+}
+function gView(svg) {     // narrow (phone) screens: portrait canvas (axes swapped) and bigger nodes, so they stay tappable
+  const w = svg && svg.clientWidth || 1000;
+  return w < 640 ? {swap: true, k: 1.5} : {swap: false, k: 1};
+}
+function gPoint(svg, ev) {
+  const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+  const m = svg.getScreenCTM(); const q = m ? pt.matrixTransform(m.inverse()) : {x: 0, y: 0};
+  return svg.dataset.swap === "1" ? {x: q.y, y: q.x} : q;
+}
+function gRender() {
+  const g = gLoad(), svg = $("g-svg");
+  gSel = gSel.filter((id) => g.nodes.some((n) => n.id === id));
+  gDraw(g, svg, false);
+  $("g-empty").hidden = g.nodes.length > 0;
+  gRenderSel(g); gRenderActs(g); gRenderTimeline(g); gRenderLists(g);
+}
+function gSelect(id) {
+  if (gSel[gSel.length - 1] === id) gSel = gSel.filter((x) => x !== id);
+  else gSel = gSel.concat(id).slice(-2);
+  gRender();
+}
+function gRenderSel(g) {
+  const box = $("g-sel"); box.replaceChildren();
+  const sel = gSel.map((id) => g.nodes.find((n) => n.id === id)).filter(Boolean);
+  box.hidden = !sel.length;
+  if (!sel.length) return;
+  if (sel.length === 1) {
+    const n = sel[0], [tn, c] = G_TYPES[n.type];
+    const head = el("div", "cat"); head.textContent = tn; head.style.color = c;
+    const lab = el("input"); lab.value = n.label; lab.setAttribute("aria-label", "Megnevezés");
+    const note = el("textarea"); note.rows = 2; note.value = n.note; note.placeholder = "Megjegyzés"; note.setAttribute("aria-label", "Megjegyzés");
+    const save = () => { const g2 = gLoad(), m = g2.nodes.find((x) => x.id === n.id); if (!m) return;
+      m.label = lab.value.replace(/\s+/g, " ").trim().slice(0, 200) || m.label; m.note = note.value.trim().slice(0, 500); gSave(g2); gDraw(g2, $("g-svg"), false); gRenderLists(g2); };
+    lab.addEventListener("change", save); note.addEventListener("change", save);
+    const a = el("div", "acts");
+    const pv = G_PIVOT[n.type];
+    if (pv) {
+      const b = el("button", "btn small primary", "Vizsgálat ezzel →"); b.type = "button";
+      b.addEventListener("click", () => {
+        go(pv[0]);
+        setTimeout(() => { const i = $(pv[1]); if (!i) return; i.value = n.label; i.dispatchEvent(new Event("input", {bubbles: true}));
+          if (pv[2] && $(pv[2]).requestSubmit) $(pv[2]).requestSubmit(); }, 60);
+      });
+      a.appendChild(b);
+    }
+    const del = el("button", "btn small", "Törlés"); del.type = "button";
+    del.addEventListener("click", () => { const g2 = gLoad(); g2.nodes = g2.nodes.filter((x) => x.id !== n.id);
+      g2.edges = g2.edges.filter((e) => e.a !== n.id && e.b !== n.id); gSave(g2); gSel = []; gRender(); });
+    a.append(copyBtn(n.label), noteBtn(`${tn}: ${n.label}${n.note ? " — " + n.note : ""}`), del);
+    box.append(head, lab, note, el("p", "note", "Koppints egy másik elemre az összekötéshez."), a);
+    return;
+  }
+  const [x, y] = sel;
+  box.append(el("div", "cat", "Kapcsolat"), el("p", "desc", `${x.label}  ↔  ${y.label}`));
+  const row = el("div", "row");
+  const mk = (id, lbl, type, ph) => { const d = el("div"), l = el("label", "", lbl), i = el("input"); l.htmlFor = id; i.id = id; i.type = type; if (ph) i.placeholder = ph; i.autocomplete = "off"; d.append(l, i); row.appendChild(d); return i; };
+  const ex = gLoad().edges.find((e) => (e.a === x.id && e.b === y.id) || (e.a === y.id && e.b === x.id));
+  const lab = mk("g-elabel", "Kapcsolat", "text", "pl. tulajdonos, ugyanaz a jelszó, munkatárs");
+  const date = mk("g-edate", "Dátum (nem kötelező)", "date");
+  const src = mk("g-esrc", "Forrás (link vagy leírás)", "text", "https://…");
+  if (ex) { lab.value = ex.label; date.value = ex.date; src.value = ex.source; }
+  const a = el("div", "acts"), ok = el("button", "btn small primary", ex ? "Kapcsolat mentése" : "Összekötés"); ok.type = "button";
+  ok.addEventListener("click", () => { const g2 = gLoad(); gLink(g2, x.id, y.id, lab.value.trim().slice(0, 120), /^\d{4}-\d{2}-\d{2}$/.test(date.value) ? date.value : "", src.value.trim().slice(0, 300));
+    gSave(g2); gSel = []; gRender(); gMsg("Összekötve."); });
+  a.appendChild(ok);
+  if (ex) { const rm = el("button", "btn small", "Kapcsolat törlése"); rm.type = "button";
+    rm.addEventListener("click", () => { const g2 = gLoad(); g2.edges = g2.edges.filter((e) => e.id !== ex.id); gSave(g2); gSel = []; gRender(); }); a.appendChild(rm); }
+  const cancel = el("button", "btn small", "Mégse"); cancel.type = "button"; cancel.addEventListener("click", () => { gSel = []; gRender(); });
+  a.appendChild(cancel);
+  box.append(row, a);
+}
+function gDownload(name, mime, data) {
+  const a = el("a"); a.href = `data:${mime};charset=utf-8,` + encodeURIComponent(data); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+function gSvgString(g) {
+  const svg = gSvgEl("svg", {xmlns: "http://www.w3.org/2000/svg", viewBox: `0 0 ${G_W} ${G_H}`, width: G_W, height: G_H});
+  gDraw(g, svg, true);
+  return new XMLSerializer().serializeToString(svg);
+}
+function gRedact(t) {
+  return t.replace(/([\w.+-])[\w.+-]*@([\w-]+(?:\.[\w-]+)+)/g, "$1***@$2")
+          .replace(/(\+?\d[\d\s().-]{5,}\d)/g, (m) => m.replace(/\d(?=(?:\D*\d){2})/g, "•"));
+}
+function gReport(g, redact) {
+  const R = (t) => (redact ? gRedact(t) : t);
+  const r = {nodes: g.nodes.map((n) => Object.assign({}, n, {label: R(n.label), note: R(n.note)})), edges: g.edges.map((e) => Object.assign({}, e, {label: R(e.label), source: R(e.source)}))};
+  const doc = document.implementation.createHTMLDocument("OSINT ügyriport");
+  const st = doc.createElement("style");
+  st.textContent = "body{font:15px/1.5 system-ui,sans-serif;max-width:960px;margin:24px auto;padding:0 16px;color:#0f1a26}h1{margin:0}h2{margin:28px 0 8px;border-bottom:1px solid #ccd;padding-bottom:4px}" +
+    "table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccd;padding:6px 8px;text-align:left;vertical-align:top;font-size:13.5px}th{background:#f0f4f8}svg{width:100%;height:auto;border:1px solid #ccd;border-radius:8px}.m{color:#566577}";
+  doc.head.appendChild(st);
+  const add = (tag, text, parent = doc.body) => { const e = doc.createElement(tag); if (text != null) e.textContent = text; parent.appendChild(e); return e; };
+  add("h1", "OSINT ügyriport");
+  add("p", `Készült: ${stamp(new Date())} · The OSINT Vault` + (redact ? " · személyes adatok kitakarva" : "")).className = "m";
+  add("h2", "Kapcsolati ábra");
+  add("div").appendChild(doc.importNode(new DOMParser().parseFromString(gSvgString(r), "image/svg+xml").documentElement, true));
+  add("h2", `Elemek (${r.nodes.length})`);
+  const t1 = add("table"), h1 = add("tr", null, t1); ["Típus", "Megnevezés", "Megjegyzés", "Kapcsolatok"].forEach((x) => add("th", x, h1));
+  for (const n of r.nodes) { const tr = add("tr", null, t1); add("td", G_TYPES[n.type][0], tr); add("td", n.label, tr); add("td", n.note, tr);
+    add("td", String(r.edges.filter((e) => e.a === n.id || e.b === n.id).length), tr); }
+  const lbl = (id) => (r.nodes.find((n) => n.id === id) || {label: "?"}).label;
+  add("h2", `Kapcsolatok és idővonal (${r.edges.length})`);
+  const t2 = add("table"), h2 = add("tr", null, t2); ["Dátum", "Kitől", "Kapcsolat", "Kihez", "Forrás"].forEach((x) => add("th", x, h2));
+  for (const e of r.edges.slice().sort((p, q) => (p.date || "9999").localeCompare(q.date || "9999"))) {
+    const tr = add("tr", null, t2); [e.date || "–", lbl(e.a), e.label || "–", lbl(e.b), e.source || "–"].forEach((x) => add("td", x, tr)); }
+  const nn = notes();
+  if (nn.length) { add("h2", `Nyomozási napló (${nn.length})`); const ul = add("ul"); nn.forEach((n) => add("li", `${n.t} — ${R(n.text)}`, ul)); }
+  add("p", "Nyomtatás vagy PDF: a böngésző Nyomtatás menüje (Ctrl+P → Mentés PDF-ként).").className = "m";
+  return "<!DOCTYPE html>\n" + doc.documentElement.outerHTML;
+}
+function gRenderActs(g) {
+  const box = $("g-acts"); box.replaceChildren();
+  if (!g.nodes.length) {
+    const imp = el("label", "btn small", "Betöltés fájlból (.json)"); const f = el("input"); f.type = "file"; f.accept = ".json,application/json"; f.hidden = true;
+    f.addEventListener("change", gImport); imp.appendChild(f); box.appendChild(imp); return;
+  }
+  const btn = (t, fn) => { const b = el("button", "btn small", t); b.type = "button"; b.addEventListener("click", fn); box.appendChild(b); return b; };
+  btn("Ügyriport (.html)", () => gDownload("osint-ugyriport.html", "text/html", gReport(gLoad(), false)));
+  btn("Ügyriport kitakarva", () => gDownload("osint-ugyriport-kitakart.html", "text/html", gReport(gLoad(), true)));
+  btn("Kép (.svg)", () => gDownload("kapcsolati-abra.svg", "image/svg+xml", gSvgString(gLoad())));
+  btn("Kép (.png)", () => {
+    const img = new Image(); img.onload = () => { const c = document.createElement("canvas"); c.width = G_W * 2; c.height = G_H * 2;
+      const x = c.getContext("2d"); x.scale(2, 2); x.drawImage(img, 0, 0); const a = el("a"); a.href = c.toDataURL("image/png"); a.download = "kapcsolati-abra.png"; document.body.appendChild(a); a.click(); a.remove(); };
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(gSvgString(gLoad()));
+  });
+  btn("Mentés (.json)", () => gDownload("kapcsolati-abra.json", "application/json", JSON.stringify(gLoad(), null, 1)));
+  const imp = el("label", "btn small", "Betöltés (.json)"); const f = el("input"); f.type = "file"; f.accept = ".json,application/json"; f.hidden = true;
+  f.addEventListener("change", gImport); imp.appendChild(f); box.appendChild(imp);
+  const clr = btn("Ábra törlése", () => {
+    if (clr.dataset.sure) { gSave({nodes: [], edges: []}); gSel = []; gRender(); return; }
+    clr.dataset.sure = "1"; clr.textContent = "Biztosan? Kattints újra";
+    setTimeout(() => { delete clr.dataset.sure; clr.textContent = "Ábra törlése"; }, 3000);
+  });
+}
+function gImport(ev) {
+  const file = ev.target.files && ev.target.files[0]; if (!file) return;
+  if (file.size > 2000000) { gMsg("Túl nagy fájl (legfeljebb 2 MB).", false); return; }
+  file.text().then((t) => {
+    let v; try { v = JSON.parse(t); } catch (_) { gMsg("Ez nem kapcsolati ábra (.json) fájl.", false); return; }
+    localStorage.setItem(G_KEY, JSON.stringify(v)); const g = gLoad(); gSave(g); gSel = []; gRender();
+    gMsg(`Betöltve: ${g.nodes.length} elem, ${g.edges.length} kapcsolat.`);
+  });
+}
+function gRenderTimeline(g) {
+  const box = $("g-timeline"); box.replaceChildren();
+  const ev = g.edges.filter((e) => e.date).sort((p, q) => p.date.localeCompare(q.date));
+  if (!ev.length) return;
+  const lbl = (id) => (g.nodes.find((n) => n.id === id) || {label: "?"}).label;
+  box.appendChild(el("div", "cat", "Idővonal"));
+  const tl = el("div", "card g-tl");
+  for (const e of ev) { const r = el("div", "ev"); r.append(el("b", "", e.date), document.createTextNode(`${lbl(e.a)} — ${e.label || "kapcsolat"} — ${lbl(e.b)}`));
+    if (e.source) { const h = safeHref(e.source); r.append(document.createTextNode(" · "), h ? extLink(h, "forrás", "") : el("span", "desc", e.source)); }
+    tl.appendChild(r); }
+  box.appendChild(tl);
+}
+function gRenderLists(g) {
+  const box = $("g-lists"); box.replaceChildren();
+  if (!g.nodes.length) return;
+  box.appendChild(el("div", "cat", `Elemek (${g.nodes.length}) · kapcsolatok (${g.edges.length})`));
+  const c = el("div", "card"), wrap = el("div", "chips");
+  for (const n of g.nodes.slice().sort((p, q) => p.type.localeCompare(q.type) || p.label.localeCompare(q.label))) {
+    const b = el("button", "g-chip"); b.type = "button"; const dot = el("i"); dot.style.background = G_TYPES[n.type][1];
+    b.append(dot, document.createTextNode(gShort(n.label, 40))); b.title = G_TYPES[n.type][0];
+    b.addEventListener("click", () => { gSel = [n.id]; gRender(); $("g-sel").scrollIntoView({behavior: "smooth", block: "nearest"}); });
+    wrap.appendChild(b);
+  }
+  c.appendChild(wrap); box.appendChild(c);
+}
+async function gExtract() {
+  const text = $("g-text").value.slice(0, 15000);
+  if (!text.trim()) { gMsg("Illessz be egy szöveget.", false); return; }
+  const g = gLoad(), anchor = gSel.length ? g.nodes.find((n) => n.id === gSel[gSel.length - 1]) : null;
+  let added = 0;
+  const put = (type, v) => { const before = g.nodes.length; const n = gAddNode(g, type, v, "", anchor); if (n && g.nodes.length > before) added++;
+    if (n && anchor) gLink(g, anchor.id, n.id, "", "", ""); };
+  try {
+    const d = await api(`/api/iocs?text=${enc(text)}`);
+    (d.iocs.email || []).forEach((v) => put("email", v));
+    (d.iocs.url || []).forEach((v) => put("url", v));
+    (d.iocs.domain || []).filter((v) => !(d.iocs.email || []).some((m) => m.endsWith("@" + v))).forEach((v) => put("domain", v));
+    (d.iocs.ipv4 || []).concat(d.iocs.ipv6 || []).forEach((v) => put("ip", v));
+  } catch (e) { gMsg(e.message, false); return; }
+  (text.match(/(?:\+|00)\d[\d\s().-]{7,16}\d|\b06[\s-]?\d{1,2}[\s/-]?\d{3}[\s-]?\d{3,4}\b/g) || []).forEach((v) => put("phone", v.replace(/\s+/g, " ").trim()));
+  (text.match(/\b(?:bc1[ac-hj-np-z02-9]{20,80}|[13][a-km-zA-HJ-NP-Z1-9]{25,34}|0x[a-fA-F0-9]{40}|T[1-9A-HJ-NP-Za-km-z]{33})\b/g) || []).forEach((v) => put("crypto", v));
+  (text.match(/(?:^|\s)@([A-Za-z0-9_.]{3,30})\b/g) || []).forEach((v) => put("user", v.trim().slice(1)));
+  if (added > 60) gLayout(g, 120);
+  gSave(g); gRender();
+  gMsg(added ? `${added} új elem az ábrán` + (anchor ? `, összekötve ezzel: ${anchor.label}.` : ". Tipp: ha előbb kijelölsz egy elemet, az újakat hozzá köti.") : "Nem találtam új elemet a szövegben.", added > 0);
+}
+function gInit() {
+  const svg = $("g-svg");
+  $("g-add").addEventListener("click", () => {
+    const g = gLoad(), anchor = gSel.length === 1 ? g.nodes.find((n) => n.id === gSel[0]) : null;
+    const n = gAddNode(g, $("g-type").value, $("g-label").value, $("g-note").value, anchor);
+    if (!n) { gMsg("Adj meg egy megnevezést.", false); return; }
+    if (anchor && anchor.id !== n.id) gLink(g, anchor.id, n.id, "", "", "");
+    gSave(g); $("g-label").value = ""; $("g-note").value = ""; gSel = [n.id]; gRender();
+    gMsg(anchor ? `Hozzáadva és összekötve ezzel: ${anchor.label}` : "Hozzáadva."); $("g-label").focus();
+  });
+  $("g-label").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("g-add").click(); } });
+  $("g-layout").addEventListener("click", () => { const g = gLoad(); gLayout(g); gSave(g); gRender(); });
+  $("g-fit").addEventListener("click", () => {
+    const g = gLoad(); if (!g.nodes.length) return;
+    const xs = g.nodes.map((n) => n.x), ys = g.nodes.map((n) => n.y), cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+    g.nodes.forEach((n) => { n.x = Math.min(G_W - 40, Math.max(40, n.x + G_W / 2 - cx)); n.y = Math.min(G_H - 70, Math.max(70, n.y + G_H / 2 - cy)); });
+    gSave(g); gRender();
+  });
+  $("g-extract").addEventListener("click", gExtract);
+  svg.addEventListener("pointerdown", (ev) => {
+    const grp = ev.target.closest && ev.target.closest(".gn"); if (!grp) return;
+    const p = gPoint(svg, ev), g = gLoad(), n = g.nodes.find((x) => x.id === grp.dataset.id); if (!n) return;
+    gDrag = {id: n.id, dx: n.x - p.x, dy: n.y - p.y, sx: ev.clientX, sy: ev.clientY, moved: false, g, grp};
+    svg.setPointerCapture(ev.pointerId); ev.preventDefault();
+  });
+  svg.addEventListener("pointermove", (ev) => {
+    if (!gDrag) return;
+    if (Math.hypot(ev.clientX - gDrag.sx, ev.clientY - gDrag.sy) > 4) gDrag.moved = true;
+    if (!gDrag.moved) return;
+    const p = gPoint(svg, ev), n = gDrag.g.nodes.find((x) => x.id === gDrag.id);
+    n.x = Math.min(G_W - 30, Math.max(30, p.x + gDrag.dx)); n.y = Math.min(G_H - 60, Math.max(60, p.y + gDrag.dy));
+    gDraw(gDrag.g, svg, false);
+  });
+  const end = () => {
+    if (!gDrag) return;
+    const d = gDrag; gDrag = null;
+    if (d.moved) { gSave(d.g); gRender(); } else gSelect(d.id);
+  };
+  svg.addEventListener("pointerup", end); svg.addEventListener("pointercancel", end);
+  svg.addEventListener("keydown", (ev) => { const grp = ev.target.closest && ev.target.closest(".gn");
+    if (grp && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); gSelect(grp.dataset.id); } });
+}
+
 // ── appearance settings (uiLoad / uiApply live in <head>) ──
 function uiSave(ui) { try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch (_) {} uiApply(ui); uiSync(ui); }
 function uiSet(k, v) { const ui = uiLoad(); ui[k] = v; uiSave(ui); }
@@ -9159,6 +9553,7 @@ async function init() {
   $("pgp-form").addEventListener("submit", pgpParse);
   $("stg-file").addEventListener("change", stegoFile);
   uiInit();
+  gInit();
   $("health-go").addEventListener("click", () => healthCheck(false));
   $("health-fix").addEventListener("click", () => healthCheck(true));
   $("evid-file").addEventListener("change", evidenceFile);

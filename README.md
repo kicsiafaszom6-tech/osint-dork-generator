@@ -129,6 +129,17 @@ A kapcsolós mód nem törli a képernyőt és nem vár Enterre, így a kimenet 
 
 A beállítás a böngészőben marad meg, a szerverre nem kerül.
 
+**Kapcsolati ábra (Munka → Kapcsolati ábra):** az i2 Analyst's Notebook és a Maltego ingyenes pótlása a böngészőben:
+
+- 11 elemtípus: személy, szervezet, e-mail, telefon, domain, IP, felhasználónév, hely, URL, kriptó-cím, egyéb;
+- az elemek húzhatók, és a kapcsolatokhoz címke, dátum és forrás írható; automatikus elrendezés;
+- e-mailek, telefonszámok, domainek, IP-k, URL-ek és kriptó-címek **kinyerése szövegből**, a kijelölt elemhez kötve;
+- idővonal a dátumos kapcsolatokból;
+- „Vizsgálat ezzel →”: egy kattintással átvált a megfelelő eszközre (domain → recon, e-mail → cím-vizsgálat stb.);
+- letölthető ügyriport (HTML, nyomtatható PDF-be), **kitakart személyes adatokkal** is, valamint SVG/PNG kép és JSON mentés/betöltés.
+
+Minden csak a böngészőben tárolódik. Telefonon álló, nagyobb elemekkel rajzol.
+
 **Weboldal-ellenőrző:** megmutatja a **sebezhetőség százalékát** (100 − pontszám, kitöltődő sávval), és **képernyőképet** készít a vizsgált oldalról. A képet egy ingyenes külső szolgáltatás készíti (WordPress.com mShots, tartalék: thum.io); csak publikus címről, és a cím hozzájuk kerül. Parancssorból: `python3 dork.py --screenshot example.com [fájl.jpg]`.
 
 **Mindig friss:** a nyitva hagyott oldal 5 percenként (és amikor visszaváltasz a lapra) megnézi, van-e új verzió a szerveren. Ha van, alul megjelenik az „Új verzió érhető el – Frissítés” sáv; ha a lap a háttérben volt, magától újratölt. A kedvencek és a napló megmaradnak.

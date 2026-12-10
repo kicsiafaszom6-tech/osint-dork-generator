@@ -3340,5 +3340,30 @@ class TestExactTimestamps(unittest.TestCase):
             self.assertEqual(self.rows(r["Unix (s)"])["Unix (s)"], r["Unix (s)"])
 
 
+class TestLinkChart(unittest.TestCase):
+    """Kapcsolati ábra: nodes, dated links, timeline, report; the e-mail local part is not a domain."""
+    page = dork.WEB_PAGE
+
+    def test_email_local_part_is_not_a_domain(self):
+        d = dork.extract_iocs("Írj: kiss.janos@pelda.hu, web: www.x.hu")["domain"]
+        self.assertNotIn("kiss.janos", d)
+        self.assertIn("www.x.hu", d)
+
+    def test_tab_and_controls(self):
+        self.assertIn('data-tab="graph"', self.page)
+        self.assertIn('<section id="tab-graph" hidden>', self.page)
+        for i in ("g-type", "g-label", "g-note", "g-add", "g-layout", "g-fit", "g-text", "g-extract", "g-svg", "g-sel", "g-acts", "g-timeline"):
+            self.assertIn(f'id="{i}"', self.page)
+        for t in ("person", "org", "email", "phone", "domain", "ip", "user", "place", "url", "crypto", "other"):
+            self.assertIn(f'<option value="{t}">', self.page)
+
+    def test_safe_rendering_and_exports(self):
+        js = self.page.split("// ── link chart", 1)[1].split("// ── appearance settings", 1)[0]
+        self.assertNotIn("innerHTML", js)                    # labels only ever go in through textContent
+        for k in ("gReport", "gRedact", "gSvgString", "gLayout", "gImport", "image/png", "Ügyriport kitakarva"):
+            self.assertIn(k, js)
+        self.assertIn("slice(0, 400)", js)                   # imported files are capped and re-validated
+
+
 if __name__ == "__main__":
     unittest.main()
