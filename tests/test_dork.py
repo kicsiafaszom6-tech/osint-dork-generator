@@ -3786,3 +3786,123 @@ class TestTier1Batch2(unittest.TestCase):
         data = json.loads(body)
         self.assertNotIn("error", data)
 
+
+class TestTier1Batch3(unittest.TestCase):
+    """Test TIER 1 Batch 3 features."""
+
+    def test_github_recon_user(self):
+        """Test GitHub reconnaissance for user."""
+        r = dork.github_recon(username="torvalds")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["username"], "torvalds")
+        self.assertEqual(r["type"], "user")
+        self.assertGreater(len(r["links"]), 0)
+
+    def test_github_recon_org(self):
+        """Test GitHub reconnaissance for organization."""
+        r = dork.github_recon(org="django")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["organization"], "django")
+        self.assertEqual(r["type"], "org")
+
+    def test_github_recon_empty(self):
+        """Test GitHub recon with no input."""
+        r = dork.github_recon()
+        self.assertIn("error", r)
+
+    def test_wifi_geolocation_bssid(self):
+        """Test WiFi geolocation with BSSID."""
+        r = dork.wifi_geolocation(bssid="00:11:22:33:44:55")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["bssid"], "00:11:22:33:44:55")
+        self.assertGreater(len(r["links"]), 0)
+
+    def test_wifi_geolocation_ssid(self):
+        """Test WiFi geolocation with SSID."""
+        r = dork.wifi_geolocation(ssid="NetworkName")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["ssid"], "NetworkName")
+
+    def test_wifi_geolocation_empty(self):
+        """Test WiFi geolocation with no input."""
+        r = dork.wifi_geolocation()
+        self.assertIn("error", r)
+
+    def test_deepfake_detection_valid(self):
+        """Test deepfake detection."""
+        r = dork.deepfake_detection("https://example.com/image.jpg")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["url"], "https://example.com/image.jpg")
+        self.assertGreater(len(r["links"]), 0)
+
+    def test_deepfake_detection_invalid(self):
+        """Test deepfake with invalid URL."""
+        r = dork.deepfake_detection("not-a-url")
+        self.assertIn("error", r)
+
+    def test_face_recognition_search(self):
+        """Test face recognition search."""
+        r = dork.face_recognition_search("https://example.com/photo.jpg")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["image_url"], "https://example.com/photo.jpg")
+        self.assertGreater(len(r["links"]), 0)
+
+    def test_face_recognition_invalid(self):
+        """Test face recognition with invalid URL."""
+        r = dork.face_recognition_search("invalid")
+        self.assertIn("error", r)
+
+    def test_business_lookup_domain(self):
+        """Test business lookup by domain."""
+        r = dork.business_lookup(domain="example.com")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["domain"], "example.com")
+        self.assertGreater(len(r["links"]), 0)
+
+    def test_business_lookup_company(self):
+        """Test business lookup by company name."""
+        r = dork.business_lookup(company_name="Example Corp")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["company"], "Example Corp")
+        self.assertGreater(len(r["links"]), 0)
+
+    def test_business_lookup_empty(self):
+        """Test business lookup with no input."""
+        r = dork.business_lookup()
+        self.assertIn("error", r)
+
+    def test_web_route_github_recon(self):
+        """Test /api/github-recon endpoint."""
+        st, ct, body, _ = dork.web_route("/api/github-recon?user=linus")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_wifi_geo(self):
+        """Test /api/wifi-geo endpoint."""
+        st, ct, body, _ = dork.web_route("/api/wifi-geo?bssid=AA:BB:CC:DD:EE:FF")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_deepfake(self):
+        """Test /api/deepfake endpoint."""
+        st, ct, body, _ = dork.web_route("/api/deepfake?url=https://example.com/image.jpg")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_face_search(self):
+        """Test /api/face-search endpoint."""
+        st, ct, body, _ = dork.web_route("/api/face-search?url=https://example.com/photo.jpg")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_business(self):
+        """Test /api/business endpoint."""
+        st, ct, body, _ = dork.web_route("/api/business?domain=example.com")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+

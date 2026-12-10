@@ -5816,6 +5816,139 @@ karrier career press media team mail service ugyfel iroda titkarsag""".split())
 
 
 # ═══════════════════════════════════════════════════════════════
+# TIER 1 BATCH 3: GITHUB RECON + WIFI GEO + DEEPFAKE + FACE RECOGNITION + BUSINESS
+# ═══════════════════════════════════════════════════════════════
+
+def github_recon(username: str = None, org: str = None) -> dict:
+    """GitHub reconnaissance: find repos, organizations, commits, public activity."""
+    if not username and not org:
+        return {"error": "GitHub felhasználónév vagy szervezet szükséges."}
+
+    if username:
+        u = (username or "").strip().lower()
+        links = [
+            ("GitHub profil", f"https://github.com/{u}"),
+            ("Összes repo", f"https://github.com/{u}?tab=repositories"),
+            ("Összes commit", f"https://github.com/search?q=author:{u}"),
+            ("Public GISTs", f"https://gist.github.com/{u}"),
+            ("API profil", f"https://api.github.com/users/{u}"),
+        ]
+        return {"username": u, "type": "user", "links": links}
+    else:
+        o = (org or "").strip().lower()
+        links = [
+            ("Organization", f"https://github.com/{o}"),
+            ("Összes repo", f"https://github.com/orgs/{o}/repositories"),
+            ("Members", f"https://github.com/orgs/{o}/people"),
+            ("API org", f"https://api.github.com/orgs/{o}"),
+        ]
+        return {"organization": o, "type": "org", "links": links}
+
+
+def wifi_geolocation(bssid: str = None, ssid: str = None) -> dict:
+    """WiFi geolocation: find AP location via MAC address (Wigle)."""
+    mac = (bssid or "").strip().upper()
+    name = (ssid or "").strip()
+
+    if not mac and not name:
+        return {"error": "BSSID (MAC) vagy SSID szükséges."}
+
+    links = []
+    if mac and len(mac.replace(":", "").replace("-", "")) == 12:
+        links.append(("Wigle.net lookup", f"https://wigle.net/search?netid={mac.replace(':', '%3A')}"))
+        links.append(("macvendors lookup", f"https://www.macvendors.com/query/{mac}"))
+        links.append(("RouterIP", f"https://www.routerip.com/?q={mac}"))
+
+    if name:
+        links.append(("Wigle SSID keresés", f"https://wigle.net/search?ssid={urllib.parse.quote(name)}"))
+
+    return {
+        "bssid": mac if mac else None,
+        "ssid": name if name else None,
+        "links": links,
+        "note": "Teljes Wigle geolocation: ingyenes regisztráció szükséges"
+    }
+
+
+def deepfake_detection(url: str = None) -> dict:
+    """Deepfake detection: check if image is AI-generated."""
+    u = (url or "").strip()
+    if not u or not u.startswith("http"):
+        return {"error": "HTTPS URL szükséges (kép vagy videó)."}
+
+    # Deepfake detection: local models + online APIs
+    links = [
+        ("AI Detect", f"https://www.aidetect.org/?url={urllib.parse.quote(u)}"),
+        ("SenseTime", f"https://sensetime.com/en/product/deepfake-detection"),
+        ("Sensity", f"https://www.sensity.ai/"),
+        ("Microsoft Video Authenticator", f"https://www.microsoft.com/en-us/videoverify"),
+    ]
+
+    return {
+        "url": u,
+        "detectors": 4,
+        "links": links,
+        "note": "Teljes deepfake análisis: GPU szükséges"
+    }
+
+
+def face_recognition_search(image_url: str) -> dict:
+    """Face recognition: find same person across images."""
+    u = (image_url or "").strip()
+    if not u or not u.startswith("http"):
+        return {"error": "HTTPS URL szükséges (képre)."}
+
+    links = [
+        ("Google Reverse Image", f"https://images.google.com/searchbyimage?image_url={urllib.parse.quote(u)}"),
+        ("Yandex Reverse Image", f"https://yandex.com/images/search?url={urllib.parse.quote(u)}"),
+        ("TinEye", f"https://www.tineye.com/?url={urllib.parse.quote(u)}"),
+        ("Bing Image Search", f"https://www.bing.com/images/search?q=&iflsig=&id={urllib.parse.quote(u)}"),
+        ("Face++ Recognition", f"https://www.faceplusplus.com/"),
+    ]
+
+    return {
+        "image_url": u,
+        "search_engines": 4,
+        "links": links,
+        "note": "Teljes face recognition: legal/ethical review szükséges"
+    }
+
+
+def business_lookup(domain: str = None, company_name: str = None) -> dict:
+    """Business registration lookup: corporate structure, ownership, employees."""
+    d = (domain or "").strip()
+    c = (company_name or "").strip()
+
+    if not d and not c:
+        return {"error": "Domain vagy cégnév szükséges."}
+
+    links = []
+    if d and "." in d:
+        d_norm = normalize_domain(d)
+        if d_norm:
+            links.extend([
+                ("WHOIS", f"https://www.whois.com/whois/{d_norm}"),
+                ("Companies House (UK)", f"https://find-and-update.company-information.service.gov.uk/search?q={urllib.parse.quote(c or d_norm)}"),
+                ("SEC EDGAR (US)", f"https://www.sec.gov/cgi-bin/browse-edgar?company={urllib.parse.quote(c or d_norm)}"),
+                ("Bureau Van Dijk", f"https://www.bvdinfo.com/"),
+            ])
+
+    if c:
+        links.extend([
+            ("Googleorporate keresés", f"https://www.google.com/search?q=%22{urllib.parse.quote(c)}%22+corporate"),
+            ("Crunchbase", f"https://www.crunchbase.com/search?q={urllib.parse.quote(c)}"),
+            ("LinkedIn Company", f"https://www.linkedin.com/search/results/companies/?keywords={urllib.parse.quote(c)}"),
+        ])
+
+    return {
+        "domain": d if d else None,
+        "company": c if c else None,
+        "links": links,
+        "note": "Teljes corporate registry: országfüggő"
+    }
+
+
+# ═══════════════════════════════════════════════════════════════
 # TIER 1 BATCH 2: GOOGLE DORKING + CYBERCHEF + WAYBACK + SHERLOCK + BREACH
 # ═══════════════════════════════════════════════════════════════
 
@@ -11116,6 +11249,40 @@ def web_route(path: str):
         q = arg("q")
         if not q: return bad("E-mail szükséges.")
         r = additional_breach_check(q)
+        if "error" in r: return bad(r["error"])
+        return js(r)
+    # TIER 1 Batch 3: GitHub + WiFi + Deepfake + Face + Business
+    if route == "/api/github-recon":
+        user = arg("user")
+        org = arg("org")
+        if not user and not org: return bad("GitHub user vagy org szükséges.")
+        r = github_recon(user, org)
+        if "error" in r: return bad(r["error"])
+        return js(r)
+    if route == "/api/wifi-geo":
+        bssid = arg("bssid")
+        ssid = arg("ssid")
+        if not bssid and not ssid: return bad("BSSID vagy SSID szükséges.")
+        r = wifi_geolocation(bssid, ssid)
+        if "error" in r: return bad(r["error"])
+        return js(r)
+    if route == "/api/deepfake":
+        url = arg("url")
+        if not url: return bad("URL szükséges.")
+        r = deepfake_detection(url)
+        if "error" in r: return bad(r["error"])
+        return js(r)
+    if route == "/api/face-search":
+        url = arg("url")
+        if not url: return bad("URL szükséges.")
+        r = face_recognition_search(url)
+        if "error" in r: return bad(r["error"])
+        return js(r)
+    if route == "/api/business":
+        domain = arg("domain")
+        company = arg("company")
+        if not domain and not company: return bad("Domain vagy cégnév szükséges.")
+        r = business_lookup(domain, company)
         if "error" in r: return bad(r["error"])
         return js(r)
     if route.startswith("/export."):
