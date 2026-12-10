@@ -6568,6 +6568,9 @@ main{padding:22px 28px 48px;min-width:0}
 .meter i{display:block;height:100%;border-radius:99px}
 .meter i.magas{background:var(--err)}.meter i.közepes{background:var(--warn)}.meter i.alacsony{background:var(--ok)}
 figure.shot{margin:0 0 12px}
+.card.solved{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,var(--surface));box-shadow:var(--shadow),0 0 0 1px var(--accent) inset}
+.card.solved .cat{margin-top:0;color:var(--accent)}
+.card.solved pre{font-size:16px;white-space:pre-wrap;overflow-wrap:anywhere}
 figure.shot img{display:block;width:100%;height:auto;border-radius:10px;border:1px solid var(--line);margin:6px 0 8px;background:var(--surface-2)}
 .grade .g{width:54px;height:54px;flex:none;border-radius:14px;display:grid;place-items:center;font-size:28px;font-weight:700}
 .grade .g.A,.grade .g.B{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
@@ -8306,6 +8309,12 @@ async function pzSolve(ev) {
     const d = await api(`/api/puzzle?text=${enc(q.slice(0, 20000))}&key=${enc($("pz-key").value.trim())}`);
     if (stale("pz", t)) return;
     const s = d.stats, st = el("div", "stats");
+    if (d.best && d.best.text) {     // the answer first, highlighted; the analysis follows
+      const c = el("div", "card solved");
+      c.append(el("div", "cat", "Megfejtés"), el("div", "desc", d.best.method + (d.best.key ? ` · kulcs: ${d.best.key}` : "")), el("pre", "", d.best.text));
+      const a = el("div", "acts"); a.append(copyBtn(d.best.text), noteBtn(`Megfejtés (${d.best.method}${d.best.key ? ", kulcs " + d.best.key : ""}): ${d.best.text.slice(0, 300)}`));
+      c.appendChild(a); out.appendChild(c);
+    }
     st.append(stat(s.letters, "betű"), stat(s.ioc, "egyezési index"), stat(s.entropy, "entrópia (bit)"));
     out.appendChild(st);
     if (d.hint) out.appendChild(el("p", "note", d.hint));

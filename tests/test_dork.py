@@ -3308,6 +3308,10 @@ class TestAnimations(unittest.TestCase):
         self.assertIn("@media (prefers-reduced-motion: reduce){*,*::before,*::after{transition:none!important;animation:none!important}}", page)
         self.assertIn("html[data-motion=reduce] *", page)
 
+    def test_puzzle_answer_is_shown_first(self):
+        js = dork.WEB_PAGE.split("async function pzSolve", 1)[1].split("async function runeSolve", 1)[0]
+        self.assertLess(js.index('"card solved"'), js.index("Betűgyakoriság"))
+
 
 class TestExactTimestamps(unittest.TestCase):
     """Long FILETIME / WebKit / ms values must round-trip digit for digit (no float rounding)."""
