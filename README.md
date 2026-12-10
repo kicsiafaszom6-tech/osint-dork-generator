@@ -33,6 +33,7 @@ python3 dork.py --help   # az összes kapcsoló
 | `--target <domain>` | 25 | mind a 28 dorkot egy domainre szabja; a `--list`, `--category` és `--export` mellé is megadható |
 | `--recon <domain>` | 26 | 12 passzív recon-link (Wayback, crt.sh, Shodan, Censys, VirusTotal, WHOIS …) |
 | `--username <név>` | 27 | profil-linkek 14 platformon (GitHub, X, Instagram, TikTok, Reddit …); nem ellenőrzi, hogy a profil létezik-e |
+| `--userscan <név> [--cat k]` | – | **valódi ellenőrzés kb. 600 oldalon**: létezik-e a fiók (a WhatsMyName nyílt lista alapján, CC BY-SA 4.0); a webes felületen a Felhasználónév oldalon |
 | `--find <szó>` | 28 | keresés a dorkok, leírások és operátorok között |
 | `--export <fájl>` | 29 | mentés `.txt`, `.md`, `.csv` vagy `.json` fájlba (a CSV/JSON a kész keresési linket is tartalmazza) |
 | `--engine <név>` | 30 | keresőmotor: `google` (alapértelmezett), `bing`, `ddg`, `yandex` |

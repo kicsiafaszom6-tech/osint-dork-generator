@@ -3365,5 +3365,57 @@ class TestLinkChart(unittest.TestCase):
         self.assertIn("slice(0, 400)", js)                   # imported files are capped and re-validated
 
 
+class TestUserScan(unittest.TestCase):
+    """~600-site username check on the WhatsMyName list (network mocked)."""
+    WMN = {"sites": [
+        {"name": "GitHub", "uri_check": "https://github.com/{account}", "e_code": 200, "e_string": "p-nickname", "m_code": 404, "m_string": "Not Found", "cat": "coding"},
+        {"name": "Social1", "uri_check": "https://s1.example/u/{account}", "uri_pretty": "https://s1.example/@{account}", "e_code": 200, "e_string": "profile-card", "m_code": 200, "m_string": "no user", "cat": "social"},
+        {"name": "Adult", "uri_check": "https://x.example/{account}", "e_code": 200, "e_string": "a", "m_code": 404, "m_string": "b", "cat": "xx NSFW xx"},
+        {"name": "Walled", "uri_check": "https://w.example/{account}", "e_code": 200, "e_string": "a", "m_code": 404, "m_string": "b", "cat": "social", "protection": ["cloudflare"]},
+        {"name": "Post", "uri_check": "https://p.example/api", "post_body": "{account}", "e_code": 200, "e_string": "a", "m_code": 404, "m_string": "b", "cat": "social"},
+        {"name": "Slow", "uri_check": "https://slow.example/{account}", "e_code": 200, "e_string": "x", "m_code": 404, "m_string": "y", "cat": "misc"},
+    ]}
+
+    def setUp(self):
+        dork._WMN.update(t=0.0, sites=None)
+        self.get = lambda url, **kw: (json.dumps(self.WMN).encode(), None)
+
+    def probe(self, url, headers, timeout):
+        if "github.com/torvalds" in url: return 200, "<span class='p-nickname'>torvalds</span>"
+        if "s1.example" in url: return 200, "no user"
+        if "slow.example" in url: return None, "timeout"
+        return 404, "Not Found"
+
+    def test_filters_and_finds(self):
+        r = dork.username_scan("torvalds", _probe=self.probe, _get=self.get)
+        self.assertEqual(r["total"], 3)                       # adult, bot-walled and POST sites are skipped
+        self.assertEqual([f["site"] for f in r["found"]], ["GitHub"])
+        self.assertEqual(r["found"][0]["url"], "https://github.com/torvalds")
+        self.assertEqual((r["checked"], r["failed"]), (3, 1))
+        self.assertIn("CC BY-SA", r["source"])
+
+    def test_pretty_url_and_category(self):
+        probe = lambda url, h, t: (200, "profile-card") if "s1.example" in url else (404, "")
+        r = dork.username_scan("@jani_1", "social", _probe=probe, _get=self.get)
+        self.assertEqual(r["found"][0]["url"], "https://s1.example/@jani_1")
+        self.assertEqual(r["total"], 1)
+
+    def test_bad_input(self):
+        for bad in ("", "a", "x" * 41, "név szóközzel", "../etc", "<script>"):
+            self.assertIn("error", dork.username_scan(bad, _probe=self.probe, _get=self.get), bad)
+        self.assertIn("error", dork.username_scan("ok_name", _probe=self.probe, _get=lambda u, **k: (None, "offline")))
+
+    def test_route_and_ui(self):
+        self.assertEqual(dork.web_route("/api/userscan?q=")[0], 400)
+        self.assertEqual(dork.web_route("/api/userscan?q=abc&cat=nincs")[0], 400)
+        self.assertIn("/api/userscan", dork._HEAVY_ROUTES)
+        page = dork.WEB_PAGE
+        for i in ("us-cat", "us-go", "us-out"): self.assertIn(f'id="{i}"', page)
+
+    def test_no_redirect_following(self):
+        self.assertTrue(issubclass(dork._NoRedirect, dork.urllib.request.HTTPRedirectHandler))
+        self.assertIsNone(dork._NoRedirect().redirect_request(None, None, 302, "", {}, "http://x/"))
+
+
 if __name__ == "__main__":
     unittest.main()

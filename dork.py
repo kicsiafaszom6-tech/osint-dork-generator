@@ -747,6 +747,7 @@ def action_help():
         ("--target <domain>", "célzott dork-csomag (--list/--category/--export mellé is)"),
         ("--recon <domain>", "passzív domain-recon linkek"),
         ("--username <név>", "profil-linkek 14 platformon"),
+        ("--userscan <név> [--cat k]", "létezik-e a fiók ~600 oldalon (WhatsMyName-lista, valódi ellenőrzés)"),
         ("--find <szó>", "keresés a dorkok és operátorok között"),
         ("--export <fájl>", "mentés .txt/.md/.csv/.json fájlba"),
         ("--engine <név>", "google / bing / ddg / yandex"),
@@ -3572,6 +3573,111 @@ def site_screenshot(raw: str, width: int = 1280, wait: float = 24.0, _sleep=None
     return {"image": shot[0], "type": shot[1], "source": src, "url": u}
 
 
+# ── username scan on ~600 sites (WhatsMyName open dataset, CC BY-SA 4.0, fetched fresh, no key) ──
+WMN_URL = "https://raw.githubusercontent.com/WebBreacher/WhatsMyName/main/wmn-data.json"
+WMN_SKIP_CATS = {"xx NSFW xx", "archived"}
+WMN_CATS = {"social": "közösségi", "coding": "programozás", "tech": "technológia", "gaming": "játék", "hobby": "hobbi",
+            "finance": "pénzügy", "business": "üzlet", "music": "zene", "shopping": "vásárlás", "images": "képek",
+            "blog": "blog", "art": "művészet", "dating": "társkereső", "video": "videó", "political": "politika",
+            "news": "hírek", "health": "egészség", "misc": "egyéb"}
+_WMN: dict = {"t": 0.0, "sites": None}
+
+
+def _wmn_sites(_get=None) -> Tuple[Optional[list], Optional[str]]:
+    """The WhatsMyName site list (cached 12 h): only GET checks, no adult/archived sites, none behind bot walls."""
+    import time
+    if _WMN["sites"] is not None and time.time() - _WMN["t"] < 43200: return _WMN["sites"], None
+    body, e = (_get or _http_get)(WMN_URL, timeout=25, limit=4000000, cache=False)
+    if e or not body:
+        return (_WMN["sites"], None) if _WMN["sites"] else (None, e or "Nem érem el a WhatsMyName listát.")
+    try:
+        raw = json.loads(body.decode("utf-8"))["sites"]
+    except Exception:
+        return (_WMN["sites"], None) if _WMN["sites"] else (None, "Hibás WhatsMyName lista.")
+    sites = []
+    for x in raw:
+        try:
+            u = str(x["uri_check"])
+            if x.get("post_body") or x.get("valid") is False or x.get("cat") in WMN_SKIP_CATS: continue
+            if x.get("protection") and set(x["protection"]) & {"cloudflare", "ddos-guard", "captcha", "anubis", "cloudfront"}: continue
+            if "{account}" not in u or not re.match(r"https?://[^/{}]+/", u): continue
+            sites.append({"name": str(x["name"])[:60], "uri": u, "pretty": str(x.get("uri_pretty") or u),
+                          "e_code": int(x["e_code"]), "e_string": str(x["e_string"]), "m_code": int(x["m_code"]),
+                          "m_string": str(x["m_string"]), "cat": str(x.get("cat") or "misc"),
+                          "headers": {str(k)[:60]: str(v)[:300] for k, v in (x.get("headers") or {}).items()
+                                      if str(k).lower() not in ("host", "cookie", "authorization")}})
+        except (KeyError, TypeError, ValueError):
+            continue
+    _WMN.update(t=time.time(), sites=sites)
+    return sites, None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k): return None
+
+
+def _wmn_probe(url: str, headers: dict, timeout: float) -> Tuple[Optional[int], str]:
+    """One GET without following redirects -> (status, first 400 kB of the body); (None, reason) on failure."""
+    host = (urllib.parse.urlsplit(url).hostname or "").rstrip(".")
+    why = _wc_check_host(host)[1]
+    if why: return None, why
+    req = urllib.request.Request(url, headers=dict({"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                                                    "Chrome/131.0 Safari/537.36", "Accept": "text/html,application/json,*/*;q=0.8",
+                                                    "Accept-Language": "en-US,en;q=0.8"}, **headers))
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=_wc_tls()))
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            return r.status, r.read(400000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        try: body = e.read(400000).decode("utf-8", "replace")
+        except Exception: body = ""
+        return e.code, body
+    except Exception as e:
+        return None, type(e).__name__
+
+
+def username_scan(name: str, cat: str = "", deadline: float = 55.0, _probe=None, _get=None) -> dict:
+    """Is there an account called `name` on ~600 sites? Uses each site's own published 'found' marker
+    (status code + text), so a hit is a real profile page, not a guess. Same name != same person."""
+    import concurrent.futures
+    import time
+    name = (name or "").strip().lstrip("@")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{2,40}", name):
+        return {"error": "Érvénytelen felhasználónév (2–40 karakter: betű, szám, pont, kötőjel, aláhúzás)."}
+    sites, e = _wmn_sites(_get)
+    if not sites: return {"error": e or "Nem érem el a WhatsMyName listát."}
+    if cat: sites = [x for x in sites if x["cat"] == cat]
+    if not sites: return {"error": "Ebben a kategóriában nincs oldal."}
+    probe = _probe or _wmn_probe
+    q = urllib.parse.quote(name, safe="")
+
+    def check(site):
+        url = site["uri"].replace("{account}", q)
+        st, body = probe(url, site["headers"], 8.0)
+        if st is None: return site, url, "hiba"
+        if st == site["e_code"] and site["e_string"] in body: return site, url, "van"
+        return site, url, "nincs"
+    found, failed, checked = [], 0, 0
+    t_end = time.time() + deadline
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=24)
+    futs = [ex.submit(check, x) for x in sites]
+    try:
+        for f in concurrent.futures.as_completed(futs, timeout=max(1.0, t_end - time.time())):
+            site, url, res = f.result()
+            checked += 1
+            if res == "van":
+                found.append({"site": site["name"], "url": site["pretty"].replace("{account}", q), "cat": site["cat"],
+                              "cat_hu": WMN_CATS.get(site["cat"], site["cat"])})
+            elif res == "hiba": failed += 1
+    except concurrent.futures.TimeoutError:
+        pass
+    for f in futs: f.cancel()
+    ex.shutdown(wait=False)
+    found.sort(key=lambda x: (x["cat"] != "social", x["site"].lower()))
+    return {"username": name, "found": found, "checked": checked, "failed": failed, "total": len(sites),
+            "timed_out": checked < len(sites), "source": "WhatsMyName (CC BY-SA 4.0, Micah Hoffman és közreműködők)"}
+
+
 def risk_percent(score: int) -> int:
     """Webcheck score (100 = no verified problem) -> vulnerability percentage."""
     return max(0, min(100, 100 - int(score)))
@@ -3697,6 +3803,7 @@ def detect_tech(headers, body: bytes) -> List[dict]:
 # ── external OSINT sources: fixed public services, the user's input is only a query parameter ──
 import threading as _threading
 _EXT_SLOTS = _threading.BoundedSemaphore(4)    # at most 4 outgoing lookups at a time
+_USERSCAN_SLOTS = _threading.BoundedSemaphore(1)  # one ~600-site username scan at a time
 _EXT_CACHE: dict = {}                            # url -> (time, body); 10 minutes, kind to the free services
 _EXT_TTL = 600
 
@@ -6585,6 +6692,9 @@ figure.shot{margin:0 0 12px}
 .g-tl .ev b{font-variant-numeric:tabular-nums;margin-right:8px}
 .g-chip{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:99px;font-size:12.5px;border:1px solid var(--line-strong)}
 .g-chip i{width:9px;height:9px;border-radius:50%;display:inline-block}
+.us-row{margin-top:12px;align-items:end}.us-go{display:flex;align-items:flex-end}
+.us-prog{height:6px;border-radius:99px;background:var(--surface-2);overflow:hidden;margin:4px 0 12px}
+.us-prog i{display:block;height:100%;width:30%;background:linear-gradient(90deg,transparent,var(--accent),transparent);animation:busy 1.2s ease-in-out infinite}
 .card.solved{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,var(--surface));box-shadow:var(--shadow),0 0 0 1px var(--accent) inset}
 .card.solved .cat{margin-top:0;color:var(--accent)}
 .card.solved pre{font-size:16px;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -6901,7 +7011,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="dns" data-desc="A, MX, NS, TXT, CAA rekordok, DNSSEC"><svg class="i"><use href="#i-dns"/></svg>DNS-rekordok</button>
   <button data-tab="mailsec" data-desc="Hamisítható-e a feladó? SPF, DMARC, DKIM"><svg class="i"><use href="#i-mailsec"/></svg>E-mail-biztonság</button>
   <button data-tab="typo" data-desc="Megtévesztő, elgépelt domainváltozatok"><svg class="i"><use href="#i-typo"/></svg>Typosquatting</button>
-  <button data-tab="user" data-desc="Ugyanaz a név 15 platformon"><svg class="i"><use href="#i-user"/></svg>Felhasználónév</button>
+  <button data-tab="user" data-desc="Létezik-e a fiók ~600 oldalon? Valódi ellenőrzés"><svg class="i"><use href="#i-user"/></svg>Felhasználónév</button>
   <button data-tab="email" data-desc="Céges címformátumok egy névből"><svg class="i"><use href="#i-mail"/></svg>E-mail</button>
   <button data-tab="phone" data-desc="Ország, szolgáltató, írásmódok, keresések"><svg class="i"><use href="#i-phone"/></svg>Telefonszám</button>
   <button data-tab="ip" data-desc="Címtípus, hálózat-számítás, recon-linkek"><svg class="i"><use href="#i-net"/></svg>IP / CIDR</button>
@@ -6999,8 +7109,34 @@ nav.side button:hover{padding-left:16px}
 
 <section id="tab-user" hidden>
   <div class="sec-head"><h2>Felhasználónév</h2>
-    <p>Profil-linkek 14 platformon. Csak linkeket készít, nem ellenőrzi, hogy a profil létezik-e.</p></div>
-  <div class="panel"><label for="uname">Felhasználónév</label><input id="uname" placeholder="john_doe" autocomplete="off" autocapitalize="off"></div>
+    <p>Valódi ellenőrzés kb. 600 oldalon (létezik-e a fiók), és gyors profil-linkek 14 nagy platformra.</p></div>
+  <div class="panel"><label for="uname">Felhasználónév</label><input id="uname" placeholder="john_doe" autocomplete="off" autocapitalize="off">
+    <div class="row us-row">
+      <div><label for="us-cat">Valódi ellenőrzés: létezik-e a fiók?</label><select id="us-cat">
+          <option value="">Minden kategória (~600 oldal)</option>
+          <option value="social">Közösségi</option>
+          <option value="coding">Programozás</option>
+          <option value="tech">Technológia</option>
+          <option value="gaming">Játék</option>
+          <option value="hobby">Hobbi</option>
+          <option value="music">Zene</option>
+          <option value="images">Képek</option>
+          <option value="video">Videó</option>
+          <option value="art">Művészet</option>
+          <option value="blog">Blog</option>
+          <option value="business">Üzlet</option>
+          <option value="finance">Pénzügy</option>
+          <option value="shopping">Vásárlás</option>
+          <option value="dating">Társkereső</option>
+          <option value="news">Hírek</option>
+          <option value="political">Politika</option>
+          <option value="health">Egészség</option>
+          <option value="misc">Egyéb</option>
+        </select></div>
+      <div class="us-go"><button type="button" class="btn primary" id="us-go">Ellenőrzés</button></div>
+    </div>
+    <p class="note">Az oldalak saját, nyilvános „van ilyen profil” jelét nézi (WhatsMyName-lista), ezért a találat valódi profiloldal. Ugyanaz a név nem biztos, hogy ugyanaz az ember. 20–60 másodperc.</p></div>
+  <p class="msg" id="us-msg"></p><div id="us-out"></div>
   <p class="msg" id="user-msg"></p><div class="list" id="user-list"></div>
 </section>
 
@@ -9111,6 +9247,47 @@ function filterHome() {
   const msg = $("home-msg"); msg.className = "msg";
   msg.textContent = shown ? "" : "Nincs ilyen funkció. Próbáld: domain, kép, link, telefon, hash, idő.";
 }
+// ── username scan on ~600 sites ──
+async function userScan() {
+  const q = $("uname").value.trim().replace(/^@/, ""), out = $("us-out"), msg = $("us-msg"), go = $("us-go"), t = ticket("us");
+  out.replaceChildren();
+  if (!q) { msg.className = "msg"; msg.textContent = "Írj be egy felhasználónevet."; return; }
+  msg.className = "msg okmsg"; msg.textContent = "Ellenőrzés folyamatban… (20–60 másodperc)";
+  const prog = el("div", "us-prog"); prog.appendChild(el("i")); out.appendChild(prog);
+  go.disabled = true;
+  try {
+    const d = await api(`/api/userscan?q=${enc(q)}&cat=${enc($("us-cat").value)}`);
+    if (stale("us", t)) return;
+    out.replaceChildren();
+    msg.textContent = d.found.length ? `${d.found.length} oldalon van „${d.username}” nevű profil` : `Nem találtam „${d.username}” nevű profilt.`;
+    const st = el("div", "stats");
+    st.append(stat(d.found.length, "találat"), stat(d.checked, "ellenőrzött oldal"), stat(d.failed, "nem válaszolt"));
+    out.appendChild(st);
+    if (d.timed_out) out.appendChild(el("p", "note", `Időkorlát: ${d.total} oldalból ${d.checked} lett ellenőrizve. Szűkíts kategóriára a teljes eredményhez.`));
+    if (d.found.length) {
+      const all = d.found.map((f) => f.url).join("\n");
+      const a = el("div", "acts"); const cp = copyBtn(all); cp.textContent = "Összes link másolása";
+      const gb = el("button", "btn small", "Kapcsolati ábrára"); gb.type = "button";
+      gb.addEventListener("click", () => {
+        const g = gLoad(), u = gAddNode(g, "user", d.username, `${d.found.length} oldalon (${stamp(new Date())})`);
+        d.found.forEach((f) => { const n = gAddNode(g, "url", f.url, f.site, u); if (n) gLink(g, u.id, n.id, f.site, "", f.url); });
+        gLayout(g, 120); gSave(g); gb.textContent = "Ábrán ✓";
+      });
+      a.append(cp, gb, noteBtn(`Felhasználónév „${d.username}”: ${d.found.length} oldalon – ` + d.found.map((f) => f.site).join(", ")));
+      out.appendChild(a);
+      const list = el("div", "card"), box = el("div", "links");
+      for (const f of d.found) {
+        const r = el("div", "lrow"), h = safeHref(f.url);
+        r.append(h ? extLink(h, f.site, "") : el("b", "", f.site), el("span", "meta", f.cat_hu));
+        box.appendChild(r);
+      }
+      list.appendChild(box); out.appendChild(list);
+    }
+    out.appendChild(el("p", "note", "Forrás: " + d.source + ". Egy név egyezése nem bizonyítja, hogy ugyanaz a személy – nézd meg a profilokat."));
+  } catch (e) { if (!stale("us", t)) { out.replaceChildren(); msg.className = "msg"; msg.textContent = e.message; } }
+  finally { if (!stale("us", t)) go.disabled = false; }
+}
+
 // ── link chart (Kapcsolati ábra): nodes + dated links, saved in this browser only ──
 const G_KEY = "osint-graph", G_W = 1000, G_H = 600;
 const G_TYPES = {person: ["Személy", "#38bdf8", "\u{1F464}"], org: ["Szervezet", "#a78bfa", "\u{1F3E2}"], email: ["E-mail", "#f472b6", "✉"],
@@ -9516,6 +9693,8 @@ async function init() {
   $("build-form").addEventListener("input", () => debounce("build", loadBuild));
   $("recon-domain").addEventListener("input", () => debounce("recon", () => loadLinks("recon")));
   $("uname").addEventListener("input", () => debounce("user", () => loadLinks("user")));
+  $("us-go").addEventListener("click", userScan);
+  $("uname").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); userScan(); } });
   $("ref-q").addEventListener("input", () => debounce("ref", loadRef));
   $("em-name").addEventListener("input", () => debounce("email", loadEmails));
   $("em-domain").addEventListener("input", () => debounce("email", loadEmails));
@@ -9737,7 +9916,7 @@ HEAVY_MAX, HEAVY_WINDOW = 40, 600                # lookups that reach other serv
 CONN_PER_IP, CONN_TOTAL = 32, 256                # open connections per IP / in total (connection floods, slowloris)
 _HEAVY_ROUTES = {"/api/webcheck", "/api/report", "/api/subdomains", "/api/wayback", "/api/robots", "/api/dns",
                  "/api/mailsec", "/api/whois", "/api/pwned", "/api/takeover", "/api/tls", "/api/favicon", "/api/emailcheck",
-                 "/api/health", "/api/screenshot"}
+                 "/api/health", "/api/screenshot", "/api/userscan"}
 
 
 def _host_ok(host_header: str, allowed: Optional[set]) -> bool:
@@ -9899,6 +10078,19 @@ def web_route(path: str):
             return js(system_health(network=arg("net") != "0", fix=arg("fix") == "1"))
         finally:
             _EXT_SLOTS.release()
+    if route == "/api/userscan":
+        q = arg("q")
+        if not q: return bad("Adj meg egy felhasználónevet.")
+        cat = arg("cat")
+        if cat and cat not in WMN_CATS: return bad("Ismeretlen kategória.")
+        if not _USERSCAN_SLOTS.acquire(blocking=False):
+            return bad("Már fut egy felhasználónév-keresés, várj fél percet.", 429)
+        try:
+            r = username_scan(q, cat)
+        finally:
+            _USERSCAN_SLOTS.release()
+        if "error" in r: return bad(r["error"], 400 if "Érvénytelen" in r["error"] or "kategóri" in r["error"] else 502)
+        return js(r)
     if route == "/api/screenshot":
         q = arg("u")
         if not q: return bad("Adj meg egy címet.")
@@ -10635,6 +10827,16 @@ def cli_main():
         if "error" in r: err(r["error"]); return 1
         action_webcheck(args[1], r)
         return 2 if any(f["level"] == "magas" for f in r["findings"]) else 0
+    if cmd == "--userscan":
+        if len(args) < 2: err("A(z) --userscan kapcsolóhoz felhasználónév kell."); return 1
+        cat = args[args.index("--cat") + 1] if "--cat" in args and args.index("--cat") + 1 < len(args) else ""
+        print(f"  {C.GRAY}Ellenőrzés kb. 600 oldalon… (20–60 s){C.RESET}")
+        r = username_scan(args[1], cat)
+        if "error" in r: err(r["error"]); return 1
+        for f in r["found"]: print(f"  {C.GREEN}✓{C.RESET} {f['site']:<24} {C.GRAY}{f['cat_hu']:<12}{C.RESET} {f['url']}")
+        ok(f"{len(r['found'])} találat · {r['checked']}/{r['total']} oldal ellenőrizve · {r['failed']} nem válaszolt")
+        print(f"  {C.GRAY}Forrás: {r['source']}. Ugyanaz a név nem biztos, hogy ugyanaz az ember.{C.RESET}")
+        return 0 if r["found"] else 2
     if cmd == "--screenshot":
         if len(args) < 2: err("A(z) --screenshot kapcsolóhoz cím kell."); return 1
         r = site_screenshot(args[1])
