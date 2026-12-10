@@ -13172,6 +13172,11 @@ def cli_main():
         chain = args[1] if args[1] in ("btc", "eth") else "btc"
         address = args[2] if len(args) > 2 else args[1] if args[1] not in ("btc", "eth") else ""
         if not address: err("Cim kotelezo"); return 1
+        # Validate offline first (checksum check)
+        v = crypto_address(address)
+        if not v: err(f"Ervenytelen kriptó-cím: {address}"); return 2
+        if not v.get("valid"): err(f"Ervenytelen {chain.upper()} cím (checksum hiba)"); return 2
+        # Only then do online lookup (non-fatal if network fails)
         r = blockchain_lookup(address, chain)
         if "error" in r: err(r["error"]); return 1
         print(f"  {r['chain']}: {r['address']}")
