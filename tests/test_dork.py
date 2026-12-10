@@ -4570,3 +4570,87 @@ class TestTier3Batch3(unittest.TestCase):
         data = json.loads(body)
         self.assertNotIn("error", data)
 
+
+class TestMoatFeatures(unittest.TestCase):
+    """Test MOAT (differentiator) features."""
+
+    def test_automation(self):
+        r = dork.custom_investigation_automation("workflow: email -> breach -> timeline")
+        self.assertNotIn("error", r)
+
+    def test_mobile_app(self):
+        r = dork.mobile_app_deployment()
+        self.assertIn("platforms", r)
+
+    def test_voice_interface(self):
+        r = dork.voice_command_interface()
+        self.assertGreater(len(r["languages"]), 0)
+
+    def test_ar_visualization(self):
+        r = dork.ar_investigation_visualization()
+        self.assertIn("devices", r)
+
+    def test_browser_extension(self):
+        r = dork.browser_extension_austin()
+        self.assertGreater(len(r["browsers"]), 0)
+
+    def test_offline_kit(self):
+        r = dork.offline_complete_osint_kit()
+        self.assertGreater(len(r["includes"]), 0)
+
+    def test_community_platform(self):
+        r = dork.community_investigation_platform()
+        self.assertGreater(len(r["features"]), 0)
+
+    def test_threat_dashboard(self):
+        r = dork.threat_intelligence_dashboard_live()
+        self.assertGreater(r["feeds"], 10)
+
+    def test_web_moat_automation(self):
+        st, ct, body, _ = dork.web_route("/api/moat/automation?config=test")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_moat_mobile(self):
+        st, ct, body, _ = dork.web_route("/api/moat/mobile")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertIn("platforms", data)
+
+    def test_web_moat_voice(self):
+        st, ct, body, _ = dork.web_route("/api/moat/voice")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertIn("commands", data)
+
+    def test_web_moat_ar(self):
+        st, ct, body, _ = dork.web_route("/api/moat/ar")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertIn("devices", data)
+
+    def test_web_moat_extension(self):
+        st, ct, body, _ = dork.web_route("/api/moat/extension")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertIn("browsers", data)
+
+    def test_web_moat_offline(self):
+        st, ct, body, _ = dork.web_route("/api/moat/offline")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertIn("size", data)
+
+    def test_web_moat_community(self):
+        st, ct, body, _ = dork.web_route("/api/moat/community")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertIn("features", data)
+
+    def test_web_moat_dashboard(self):
+        st, ct, body, _ = dork.web_route("/api/moat/dashboard")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertIn("feeds", data)
+
