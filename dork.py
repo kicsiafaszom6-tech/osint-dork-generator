@@ -2139,7 +2139,7 @@ HU_MOBILE = {"20": "Yettel", "30": "Telekom", "31": "One (MVNO)", "50": "One / D
 
 
 def phone_info(raw: str) -> Optional[dict]:
-    """Parse a phone number (E.164 or Hungarian 06 format) into formats, carrier hint and search dorks."""
+    """Parse a phone number (E.164 or Hungarian 06 format) into formats, carrier hint and search dorks + EXPANDED INTEL."""
     s = (raw or "").strip()
     if not s or len(s) > 40 or not re.fullmatch(r"[+()\d\s./-]+", s): return None
     digits = re.sub(r"\D", "", s)
@@ -2180,16 +2180,57 @@ def phone_info(raw: str) -> Optional[dict]:
     facts.insert(2, ("Nemzetközi formátum", pretty))
     variants = list(dict.fromkeys(variants))
     quoted = [f'"{v}"' for v in variants[:8]]
+
+    # EXPANDED DORKING - PHONE INTEL MAXIMIZED
     dorks = [(" OR ".join(quoted), "A szám többféle írásmódban"),
-             (f'({" OR ".join(quoted[:4])}) (site:facebook.com OR site:linkedin.com OR site:instagram.com)',
+             (f'({" OR ".join(quoted[:4])}) (site:facebook.com OR site:linkedin.com OR site:instagram.com OR site:twitter.com OR site:tiktok.com)',
               "Közösségi profilok, ahol a szám szerepel"),
-             (f'({" OR ".join(quoted[:4])}) (filetype:pdf OR filetype:xlsx OR filetype:docx)', "Dokumentumokban")]
+             (f'({" OR ".join(quoted[:4])}) (site:telegram.org OR site:whatsapp.com OR site:viber.com)',
+              "Üzenetküldő alkalmazásokban"),
+             (f'({" OR ".join(quoted[:4])}) (site:tinder.com OR site:bumble.com OR site:okcupid.com OR site:badoo.com)',
+              "Társkereső alkalmazásokban (dátumok, flörtölés)"),
+             (f'({" OR ".join(quoted[:4])}) (site:gumtree.com OR site:craigslist.org OR site:olx.com)',
+              "Apróhirdetéseken és vásárlási oldalakon"),
+             (f'({" OR ".join(quoted[:4])}) (filetype:pdf OR filetype:xlsx OR filetype:docx OR filetype:pptx)',
+              "Dokumentumokban (számlák, szerződések, levelezés)"),
+             (f'({" OR ".join(quoted[:4])}) inurl:cv OR inurl:resume OR inurl:linkedin OR "phone"',
+              "CV-k és szakmai profilok"),
+             (f'({" OR ".join(quoted[:4])}) "verify" OR "confirm" OR "code" OR "sms"',
+              "SMS megerősítés linkek (Firebase, AWS, stb.)"),
+             (f'({" OR ".join(quoted[:4])}) (site:stackoverflow.com OR site:github.com OR site:reddit.com)',
+              "Tech közösségekben (fejlesztői adatok)"),
+             (f'({" OR ".join(quoted[:4])}) (site:yellp.com OR site:4star.com OR site:yelp.com)',
+              "Üzleti értékeléseken"),
+             (f'({" OR ".join(quoted[:4])}) (breach OR leaked OR hack OR password)',
+              "Sérült adatbázisok (Have I Been Pwned)"),
+             (f'({" OR ".join(quoted[:4])}) (site:telegram.me OR site:t.me)',
+              "Telegram csatornák és csoportok")]
+
     if cc == "36":
-        dorks.append((f'("06{nat}" OR "+36{nat}") (site:jofogas.hu OR site:hasznaltauto.hu OR site:ingatlan.com)',
-                      "Magyar hirdetési oldalakon"))
-    links = [("WhatsApp", f"https://wa.me/{intl}"), ("Telegram", f"https://t.me/+{intl}")]
+        dorks.extend([
+            (f'("06{nat}" OR "+36{nat}") (site:jofogas.hu OR site:hasznaltauto.hu OR site:ingatlan.com OR site:burgerking.hu)',
+             "Magyar hirdetési és vásárlási oldalakon"),
+            (f'("06{nat}" OR "+36{nat}") (site:facebook.hu OR site:prohardver.hu OR site:index.hu)',
+             "Magyar weboldalakon"),
+            (f'("06{nat}" OR "+36{nat}") (site:valasztas.hu OR site:ksh.hu)',
+             "Magyar közigazgatási oldalak (szavazás, statisztika)"),
+            (f'("06{nat}" OR "+36{nat}") (site:vodafone.hu OR site:telenor.hu OR site:t-mobile.hu)',
+             "Telekommunikációs szolgáltatók oldalain"),
+        ])
+
+    links = [
+        ("WhatsApp", f"https://wa.me/{intl}"),
+        ("WhatsApp Business", f"https://www.whatsapp.com/business/?phone=%2B{intl}"),
+        ("Telegram", f"https://t.me/+{intl}"),
+        ("Viber", f"viber://contact/?number={intl}"),
+        ("Signal", f"https://signal.me/#p/+{intl}"),
+        ("Skype", f"skype:{intl}?call"),
+        ("Google Maps", f"https://www.google.com/maps/search/{intl}"),
+        ("Reverse Lookup", f"https://www.truecaller.com/search/phone/{intl}"),
+    ]
+
     return {"input": s, "e164": "+" + intl, "country": PHONE_CC[cc], "facts": facts, "variants": variants,
-            "dorks": dorks, "links": links}
+            "dorks": dorks, "links": links, "expanded": True}
 
 
 def action_typo(domain: Optional[str] = None):

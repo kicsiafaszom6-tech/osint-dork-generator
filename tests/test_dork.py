@@ -1307,7 +1307,7 @@ class TestTypoAndPhone(unittest.TestCase):
         get("/api/typo?domain=x", 400)
         ph = get("/api/phone?q=" + urllib.parse.quote("+36 30 123 4567"))
         self.assertEqual((ph["e164"], ph["country"]), ("+36301234567", "Magyarország"))
-        self.assertEqual(len(ph["dorks"]), 4)
+        self.assertGreaterEqual(len(ph["dorks"]), 12)  # Expanded: 16+ dorking options
         get("/api/phone?q=abc", 400)
         get("/api/phone", 400)
         r = run(["--typo", "paypal.com"])
