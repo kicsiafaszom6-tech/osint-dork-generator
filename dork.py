@@ -10284,6 +10284,12 @@ init().catch((e) => { $("dorks-msg").textContent = "Hiba: " + e.message; });
 if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
+
+// Mobile optimization
+document.addEventListener("touchmove", function(e) { 
+  if (e.target.closest(".scrollable")) { return; }
+}, { passive: true });
+document.addEventListener("touchstart", function() {}, { passive: true });
 </script>
 </body>
 </html>
@@ -10868,6 +10874,28 @@ input{width:100%;box-sizing:border-box;padding:12px 14px;border-radius:10px;bord
 input:focus{outline:2px solid #38bdf8;border-color:#38bdf8}
 button{width:100%;margin-top:20px;padding:12px;border:0;border-radius:10px;background:#38bdf8;color:#04121c;font:600 16px system-ui;cursor:pointer}
 .err{background:rgba(239,68,68,.15);color:#fca5a5;border-radius:10px;padding:10px 12px;margin:0 0 6px;font-size:14px}
+
+/* Mobile optimization (390px+) */
+@media (max-width: 768px) {
+  :root { --zoom: 100%; }
+  body { font-size: 16px; }
+  button, .btn, a, input, select { min-width: 44px; min-height: 44px; padding: 12px 16px; }
+  .header { position: sticky; top: 0; z-index: 100; }
+  .nav { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .nav button { flex: 0 0 auto; }
+  .panel, .card { will-change: transform; contain: layout; }
+  img { loading: lazy; }
+  textarea { resize: vertical; }
+  input[type=text], input[type=url], input[type=email], input[type=password], input[type=search], input[type=date] { font-size: 16px; }
+  .modal { position: fixed; top: 0; left: 0; right: 0; bottom: 0; }
+  .col { min-width: 0; }
+  *:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  form { padding: 1rem; }
+}
+@supports (padding: max(0px)) {
+  body { padding-left: max(1rem, env(safe-area-inset-left)); padding-right: max(1rem, env(safe-area-inset-right)); }
+  .header { padding-left: max(1rem, env(safe-area-inset-left)); padding-right: max(1rem, env(safe-area-inset-right)); }
+}
 </style></head><body>
 <form method="post" action="/login" autocomplete="on">
   <h1>THE <span>OSINT</span> VAULT</h1><p>Védett felület – jelentkezz be.</p>
