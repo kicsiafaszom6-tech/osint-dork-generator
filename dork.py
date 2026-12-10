@@ -748,6 +748,7 @@ def action_help():
         ("--recon <domain>", "passzív domain-recon linkek"),
         ("--username <név>", "profil-linkek 14 platformon"),
         ("--strip <kép> [kimenet]", "metaadat (EXIF, GPS, XMP, IPTC) törlése JPEG/PNG/WebP képből, minőségvesztés nélkül"),
+        ("--ocr <kép> [--lang hun+eng]", "szöveges felismerés (OCR) képekből – Tesseract"),
         ("--reverse-image <kép-vagy-URL>", "fordított képkeresés (Google, TinEye, Yandex, Bing)"),
         ("--sun <lat,lon> <dátum> [óó:pp]", "nap állása és árnyékok egy helyen (mikor/hol készült a fotó)"),
         ("--userscan <név> [--cat k]", "létezik-e a fiók ~600 oldalon (WhatsMyName-lista, valódi ellenőrzés)"),
@@ -2395,6 +2396,33 @@ def reverse_image_search(image_data: bytes = None, image_url: str = "") -> dict:
         "services": services,
         "note": "Kattints a linkre, vagy feltöltsd a képet az oldalakon"
     }
+
+def ocr_image(image_data: bytes, lang: str = "hun+eng") -> dict:
+    """Extract text from image using Tesseract OCR."""
+    try:
+        import pytesseract
+        from PIL import Image
+        import io
+    except ImportError:
+        return {"error": "Tesseract nincs telepítve. Telepítés: apt-get install tesseract-ocr hunspell-hu"}
+    
+    try:
+        img = Image.open(io.BytesIO(image_data))
+        if img.mode != 'RGB':
+            img = img.convert('RGB')
+        text = pytesseract.image_to_string(img, lang=lang)
+        data = pytesseract.image_to_data(img, lang=lang, output_type=pytesseract.Output.DICT)
+        confidence = sum(int(c) for c in data['confidence'] if c != '-1') / max(len([c for c in data['confidence'] if c != '-1']), 1) / 100
+        return {
+            'text': text.strip(),
+            'lang': lang,
+            'confidence': round(confidence, 2),
+            'chars': len(text),
+            'words': len(text.split())
+        }
+    except Exception as e:
+        return {"error": f"OCR hiba: {str(e)[:100]}"}
+
 
 def parse_exif(data: bytes) -> Optional[dict]:
     """EXIF from JPEG (APP1) or raw TIFF bytes: {'fields': [(name, value)], 'gps': (lat, lon) | None}.
@@ -11429,6 +11457,25 @@ def cli_main():
         ok(f"{len(r['found'])} találat · {r['checked']}/{r['total']} oldal ellenőrizve · {r['failed']} nem válaszolt")
         print(f"  {C.GRAY}Forrás: {r['source']}. Ugyanaz a név nem biztos, hogy ugyanaz az ember.{C.RESET}")
         return 0 if r["found"] else 2
+    if cmd == "--ocr":
+        if len(args) < 2: err("Hasznalat: --ocr <kep>"); return 1
+        lang = "hun+eng"
+        if "--lang" in args and args.index("--lang") + 1 < len(args):
+            lang = args[args.index("--lang") + 1]
+        try:
+            with open(args[1], "rb") as f:
+                data = f.read(64 * 1024 * 1024)
+            r = ocr_image(data, lang)
+        except OSError as e:
+            err(str(e)); return 1
+        if "error" in r: err(r["error"]); return 1
+        print(f"  OCR: {args[1]}")
+        print(f"  Szoveg: {r['chars']} karakter, {r['words']} szo")
+        txt_lines = r['text'].split('\n')[:10]
+        for line in txt_lines:
+            if line.strip(): print(f"    {line[:100]}")
+        return 0
+
     if cmd == "--reverse-image":
         if len(args) < 2: err("Használat: --reverse-image <kép-vagy-URL>"); return 1
         # Try as URL first
