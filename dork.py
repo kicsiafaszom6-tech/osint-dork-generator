@@ -8289,6 +8289,65 @@ table code{margin:0;padding:2px 6px;background:var(--code-bg);font-size:12px}
 .btn:focus-visible{box-shadow:0 0 0 3px var(--accent-soft)}
 input:focus-visible,select:focus-visible,textarea:focus-visible{box-shadow:0 0 0 3px var(--accent-soft)}
 
+/* ── collapsible details with animations ── */
+details{margin:8px 0;animation:slideUp .4s ease-out}
+details summary{cursor:pointer;user-select:none;padding:8px;margin:-8px;border-radius:6px;transition:all .2s}
+details summary:hover{background:var(--surface-2);color:var(--accent)}
+details[open] summary{margin-bottom:8px}
+details > *:not(summary){animation:slideDown .3s ease-out}
+
+/* ── improved checkboxes and radios ── */
+input[type=checkbox],input[type=radio]{accent-color:var(--accent);cursor:pointer;transition:transform .15s}
+input[type=checkbox]:hover,input[type=radio]:hover{transform:scale(1.1)}
+input[type=checkbox]:checked,input[type=radio]:checked{animation:popIn .3s ease-out}
+
+/* ── range slider improvements ── */
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:6px;border-radius:3px;background:var(--surface-2);outline:none;transition:box-shadow .2s}
+input[type=range]:hover{box-shadow:0 0 10px rgba(56,189,248,.3)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:16px;height:16px;border-radius:50%;background:var(--accent);cursor:pointer;transition:all .2s;box-shadow:0 0 8px rgba(56,189,248,.4)}
+input[type=range]::-webkit-slider-thumb:hover{transform:scale(1.2);box-shadow:0 0 12px rgba(56,189,248,.6)}
+input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:var(--accent);cursor:pointer;border:none;transition:all .2s;box-shadow:0 0 8px rgba(56,189,248,.4)}
+input[type=range]::-moz-range-thumb:hover{transform:scale(1.2);box-shadow:0 0 12px rgba(56,189,248,.6)}
+input[type=range]::-moz-range-track{background:transparent;border:none}
+
+/* ── select dropdown improvements ── */
+select{appearance:none;-webkit-appearance:none;padding-right:28px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath fill='%238a9bb0' d='M1 1l5 5 5-5'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center;background-size:12px 8px;padding-right:30px}
+select:hover{border-color:var(--accent);transform:translateY(-1px);box-shadow:0 2px 8px rgba(0,0,0,.08)}
+
+/* ── textarea improvements ── */
+textarea{font-size:14px;line-height:1.5}
+textarea:hover{box-shadow:0 2px 8px rgba(0,0,0,.08);transition:all .2s}
+
+/* ── success and error state animations ── */
+.msg{animation:slideUp .3s ease-out}
+.msg.okmsg{color:var(--ok);font-weight:500}
+.msg:not(:empty){padding:8px 10px;border-radius:6px;background:color-mix(in srgb,var(--err) 8%,transparent)}
+.msg.okmsg:not(:empty){background:color-mix(in srgb,var(--ok) 8%,transparent)}
+
+/* ── loading and progress states ── */
+.loading{pointer-events:none;opacity:.6}
+.loading::after{content:"";display:inline-block;width:14px;height:14px;border:2px solid var(--accent-soft);border-top-color:var(--accent);border-radius:50%;animation:spin 1s linear infinite;margin-left:6px;vertical-align:text-bottom}
+
+/* ── modal / dialog improvements ── */
+dialog{animation:scaleIn .3s cubic-bezier(.34,1.56,.64,1);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 20px 60px rgba(0,0,0,.3)}
+dialog::backdrop{animation:fadeIn .2s ease-out;background:color-mix(in srgb,var(--bg) 70%,transparent)}
+
+/* ── accessibility: strong focus indicators ── */
+*:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+button:focus-visible,a:focus-visible{outline-offset:4px}
+
+/* ── smooth scrolling ── */
+html{scroll-behavior:smooth}
+
+/* ── highlight on selection ── */
+::selection{background:var(--accent);color:var(--accent-ink);text-decoration:none}
+
+/* ── scrollbar styling (webkit browsers) ── */
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:4px}
+::-webkit-scrollbar-thumb:hover{background:var(--mute)}
+
 /* ── top bar ── */
 .top{position:sticky;top:0;z-index:20;
   padding:12px 20px;padding-top:max(12px,env(safe-area-inset-top));
