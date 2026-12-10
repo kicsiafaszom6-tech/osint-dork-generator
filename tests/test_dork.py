@@ -4516,3 +4516,57 @@ class TestTier3Batch2(unittest.TestCase):
         data = json.loads(body)
         self.assertNotIn("error", data)
 
+
+class TestTier3Batch3(unittest.TestCase):
+    """Test TIER 3 Batch 3 forensics features."""
+
+    def test_digital_forensics(self):
+        r = dork.digital_forensics_analysis("5d41402abc4b2a76b9719d911017c592")
+        self.assertNotIn("error", r)
+
+    def test_timeline_reconstruction(self):
+        r = dork.timeline_reconstruction("2024-01-01 10:00:00 login attempt from IP")
+        self.assertNotIn("error", r)
+
+    def test_blockchain_deanon(self):
+        r = dork.blockchain_wallet_deanonymize("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb")
+        self.assertNotIn("error", r)
+
+    def test_iot_search(self):
+        r = dork.iot_device_search("camera")
+        self.assertNotIn("error", r)
+
+    def test_api_marketplace(self):
+        r = dork.api_marketplace_integration("VirusTotal")
+        self.assertNotIn("error", r)
+
+    def test_web_route_forensics(self):
+        st, ct, body, _ = dork.web_route("/api/forensics?q=5d41402abc4b2a76b9719d911017c592")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_timeline(self):
+        st, ct, body, _ = dork.web_route("/api/timeline?events=2024-01-01%20login")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_blockchain_deanon(self):
+        st, ct, body, _ = dork.web_route("/api/blockchain-deanon?q=1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_iot_search(self):
+        st, ct, body, _ = dork.web_route("/api/iot-search?q=camera")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_api_marketplace(self):
+        st, ct, body, _ = dork.web_route("/api/api-marketplace?service=Shodan")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
