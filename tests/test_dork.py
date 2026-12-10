@@ -4029,3 +4029,114 @@ class TestTier1Batch4(unittest.TestCase):
         data = json.loads(body)
         self.assertNotIn("error", data)
 
+
+class TestTier2Batch1(unittest.TestCase):
+    """Test TIER 2 Batch 1 features."""
+
+    def test_sherlock_turbo_valid(self):
+        """Test Sherlock TURBO mode."""
+        r = dork.sherlock_turbo("testuser")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["username"], "testuser")
+        self.assertEqual(r["mode"], "turbo")
+        self.assertEqual(r["concurrent"], 20)
+        self.assertEqual(r["timeout"], 1)
+
+    def test_sherlock_turbo_invalid(self):
+        """Test Sherlock TURBO with invalid input."""
+        r = dork.sherlock_turbo("x")
+        self.assertIn("error", r)
+
+    def test_theharvester_scan(self):
+        """Test theHarvester email enumeration."""
+        r = dork.theharvester_scan("example.com")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["domain"], "example.com")
+        self.assertGreater(len(r["source_list"]), 0)
+
+    def test_theharvester_invalid(self):
+        """Test theHarvester with invalid domain."""
+        r = dork.theharvester_scan("!!!invalid!!!")
+        self.assertIn("error", r)
+
+    def test_amass_passive(self):
+        """Test AMASS passive mode."""
+        r = dork.amass_scan("example.com", "passive")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["domain"], "example.com")
+        self.assertEqual(r["mode"], "passive")
+        self.assertGreater(len(r["data_sources"]), 0)
+
+    def test_amass_modes(self):
+        """Test AMASS different modes."""
+        for mode in ("passive", "active", "aggressive"):
+            r = dork.amass_scan("example.com", mode)
+            self.assertNotIn("error", r)
+            self.assertEqual(r["mode"], mode)
+
+    def test_reconng_framework(self):
+        """Test Recon-ng framework."""
+        r = dork.reconng_framework("example.com")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["domain"], "example.com")
+        self.assertGreater(r["total_modules"], 50)
+        self.assertGreater(len(r["workflow"]), 0)
+
+    def test_reconng_invalid(self):
+        """Test Recon-ng with invalid domain."""
+        r = dork.reconng_framework("not..a.domain")
+        self.assertIn("error", r)
+
+    def test_auto_investigation_chain(self):
+        """Test auto investigation chain."""
+        r = dork.auto_investigation_chain("test@example.com")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["email"], "test@example.com")
+        self.assertGreater(len(r["chain"]), 0)
+        self.assertIn("output_format", r)
+
+    def test_auto_investigation_invalid(self):
+        """Test auto chain with invalid email."""
+        r = dork.auto_investigation_chain("notanemail")
+        self.assertIn("error", r)
+
+    def test_web_route_sherlock_turbo(self):
+        """Test /api/sherlock-turbo endpoint."""
+        st, ct, body, _ = dork.web_route("/api/sherlock-turbo?q=testuser")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+        self.assertEqual(data["mode"], "turbo")
+
+    def test_web_route_harvester(self):
+        """Test /api/harvester endpoint."""
+        st, ct, body, _ = dork.web_route("/api/harvester?q=example.com")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+        self.assertEqual(data["domain"], "example.com")
+
+    def test_web_route_amass(self):
+        """Test /api/amass endpoint."""
+        st, ct, body, _ = dork.web_route("/api/amass?q=example.com&mode=passive")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+        self.assertEqual(data["mode"], "passive")
+
+    def test_web_route_reconng(self):
+        """Test /api/reconng endpoint."""
+        st, ct, body, _ = dork.web_route("/api/reconng?q=example.com")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+        self.assertEqual(data["domain"], "example.com")
+
+    def test_web_route_auto_chain(self):
+        """Test /api/auto-chain endpoint."""
+        st, ct, body, _ = dork.web_route("/api/auto-chain?q=test@example.com")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+        self.assertEqual(data["email"], "test@example.com")
+
