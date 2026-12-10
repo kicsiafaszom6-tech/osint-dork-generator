@@ -4140,3 +4140,127 @@ class TestTier2Batch1(unittest.TestCase):
         self.assertNotIn("error", data)
         self.assertEqual(data["email"], "test@example.com")
 
+
+class TestTier2Batch2(unittest.TestCase):
+    """Test TIER 2 Batch 2 features."""
+
+    def test_gitfive_scan_email(self):
+        """Test GitFive with email."""
+        r = dork.gitfive_scan("user@example.com")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["query"], "user@example.com")
+        self.assertGreater(len(r["workflow"]), 0)
+
+    def test_gitfive_scan_username(self):
+        """Test GitFive with GitHub username."""
+        r = dork.gitfive_scan("torvalds")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["query"], "torvalds")
+
+    def test_gitfive_empty(self):
+        """Test GitFive with no input."""
+        r = dork.gitfive_scan("")
+        self.assertIn("error", r)
+
+    def test_deepfake_video_valid(self):
+        """Test deepfake video detection."""
+        r = dork.deepfake_video_detection("https://example.com/video.mp4")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["video_url"], "https://example.com/video.mp4")
+        self.assertGreater(len(r["techniques"]), 0)
+
+    def test_deepfake_video_invalid(self):
+        """Test deepfake video with invalid URL."""
+        r = dork.deepfake_video_detection("not-a-url")
+        self.assertIn("error", r)
+
+    def test_wigle_bssid(self):
+        """Test WiGLE with BSSID."""
+        r = dork.wigle_advanced(bssid="AA:BB:CC:DD:EE:FF")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["bssid"], "AA:BB:CC:DD:EE:FF")
+        self.assertGreater(len(r["features"]), 0)
+
+    def test_wigle_ssid(self):
+        """Test WiGLE with SSID."""
+        r = dork.wigle_advanced(ssid="NetworkName")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["ssid"], "NetworkName")
+
+    def test_wigle_location(self):
+        """Test WiGLE with location."""
+        r = dork.wigle_advanced(location="Budapest, Hungary")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["search_location"], "Budapest, Hungary")
+
+    def test_wigle_empty(self):
+        """Test WiGLE with no input."""
+        r = dork.wigle_advanced()
+        self.assertIn("error", r)
+
+    def test_breach_database_advanced_email(self):
+        """Test advanced breach database with email."""
+        r = dork.breach_database_advanced("test@example.com")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["query"], "test@example.com")
+        self.assertGreater(r["total_sources"], 10)
+
+    def test_breach_database_advanced_username(self):
+        """Test advanced breach database with username."""
+        r = dork.breach_database_advanced("testuser")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["query"], "testuser")
+
+    def test_breach_database_advanced_invalid(self):
+        """Test advanced breach database with invalid input."""
+        r = dork.breach_database_advanced("x")
+        self.assertIn("error", r)
+
+    def test_darkweb_monitoring_keyword(self):
+        """Test dark web monitoring with keyword."""
+        r = dork.darkweb_monitoring("ransomware")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["keyword"], "ransomware")
+        self.assertGreater(len(r["platform_list"]), 0)
+
+    def test_darkweb_monitoring_default(self):
+        """Test dark web monitoring with default."""
+        r = dork.darkweb_monitoring()
+        self.assertNotIn("error", r)
+        self.assertEqual(r["keyword"], "general")
+
+    def test_web_route_gitfive(self):
+        """Test /api/gitfive endpoint."""
+        st, ct, body, _ = dork.web_route("/api/gitfive?q=linus")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_deepfake_video(self):
+        """Test /api/deepfake-video endpoint."""
+        st, ct, body, _ = dork.web_route("/api/deepfake-video?url=https://example.com/video.mp4")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_wigle(self):
+        """Test /api/wigle endpoint."""
+        st, ct, body, _ = dork.web_route("/api/wigle?bssid=AA:BB:CC:DD:EE:FF")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_breach_agg(self):
+        """Test /api/breach-agg endpoint."""
+        st, ct, body, _ = dork.web_route("/api/breach-agg?q=test@example.com")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+
+    def test_web_route_darkweb_monitor(self):
+        """Test /api/darkweb-monitor endpoint."""
+        st, ct, body, _ = dork.web_route("/api/darkweb-monitor?keyword=breach")
+        self.assertEqual(st, 200)
+        data = json.loads(body)
+        self.assertNotIn("error", data)
+

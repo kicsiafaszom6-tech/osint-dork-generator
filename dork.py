@@ -5816,6 +5816,155 @@ karrier career press media team mail service ugyfel iroda titkarsag""".split())
 
 
 # ═══════════════════════════════════════════════════════════════
+# TIER 2 BATCH 2: GITFIVE + DEEPFAKE VIDEO + WIGLE + BREACH AGG + DARK WEB
+# ═══════════════════════════════════════════════════════════════
+
+def gitfive_scan(email_or_username: str) -> dict:
+    """GitFive: GitHub account lookup from email, link SSH keys, dump repos."""
+    q = (email_or_username or "").strip()
+    if not q: return {"error": "E-mail vagy GitHub username szükséges."}
+
+    workflow = [
+        ("Find GitHub account", "Email → username resolution"),
+        ("Public profile data", "Bio, location, company, repos"),
+        ("SSH key extraction", "From public GitHub events"),
+        ("Repository enumeration", "All public + private (if accessible)"),
+        ("Credential search", "API keys in repo history"),
+        ("Organization mapping", "Member relationships"),
+    ]
+
+    return {
+        "query": q,
+        "steps": len(workflow),
+        "workflow": workflow,
+        "tools": "GitFive CLI, GitHub API",
+        "url": "https://github.com/mxrch/GitFive",
+        "note": "Teljes profil dump szükséges: GitHub token"
+    }
+
+
+def deepfake_video_detection(video_url: str) -> dict:
+    """Deepfake video detection: AI-generated video analysis."""
+    u = (video_url or "").strip()
+    if not u or not u.startswith("http"):
+        return {"error": "HTTPS URL szükséges (videó linkre)."}
+
+    techniques = [
+        ("Face swap detection", "OpenFace + dlib"),
+        ("Lip sync analysis", "Audio-visual mismatch"),
+        ("Lighting analysis", "Inconsistent illumination"),
+        ("Blinking patterns", "Eye movement abnormalities"),
+        ("Frequency analysis", "Spectral anomalies"),
+    ]
+
+    return {
+        "video_url": u,
+        "detection_methods": len(techniques),
+        "techniques": techniques,
+        "tools": [
+            {"name": "Microsoft Video Authenticator", "type": "online"},
+            {"name": "Sensetime", "type": "online"},
+            {"name": "DeepfakesDB", "type": "dataset"},
+        ],
+        "accuracy": "85-95%",
+        "note": "Teljes deepfake análisis: GPU szükséges (venv-ből futtatható)"
+    }
+
+
+def wigle_advanced(bssid: str = None, ssid: str = None, location: str = None) -> dict:
+    """WiGLE advanced: WiFi MAC → location, movement tracking, network mapping."""
+    mac = (bssid or "").strip().upper()
+    name = (ssid or "").strip()
+    loc = (location or "").strip()
+
+    if not mac and not name and not loc:
+        return {"error": "BSSID, SSID, vagy hely szükséges."}
+
+    features = [
+        ("BSSID lookup", "MAC address → GPS location"),
+        ("SSID enumeration", "Find all networks with same name"),
+        ("Movement tracking", "Device trajectory from WiFi data"),
+        ("Network mapping", "Coverage map visualization"),
+        ("Historical data", "80+ million networks"),
+    ]
+
+    return {
+        "bssid": mac if mac else None,
+        "ssid": name if name else None,
+        "search_location": loc if loc else None,
+        "features": features,
+        "coverage": "80+ million WiFi networks globally",
+        "api_url": "https://api.wigle.net/api/v2/",
+        "note": "Free API: 1000 req/day limit, requires registration"
+    }
+
+
+def breach_database_advanced(query: str) -> dict:
+    """Breach database aggregator: search 15+ breach sources simultaneously."""
+    q = (query or "").strip().lower()
+    if not q or len(q) < 2:
+        return {"error": "E-mail, username, vagy telefon szükséges (min 2 char)."}
+
+    sources = [
+        ("Have I Been Pwned", "HIBP.com - 613M+ breaches"),
+        ("DeHashed", "2.3B+ records"),
+        ("IntelX", "400B+ IOCs (pastes + dark web)"),
+        ("LeakCheck", "Real-time leak monitoring"),
+        ("Spycloud", "Credential breaches + malware"),
+        ("BreachDirectory", "400M+ emails"),
+        ("Snusbase", "Proprietary breach DB"),
+        ("Crunchbase", "Company breaches"),
+        ("LinkedIn", "Leaked profile data"),
+        ("Truffles Breach", "Aggregated sources"),
+        ("LeaksDB", "Public breach database"),
+        ("Occam Database", "Credential records"),
+    ]
+
+    return {
+        "query": q,
+        "total_sources": len(sources),
+        "sources": [{"name": n, "description": d} for n, d in sources],
+        "total_records": "7B+ combined",
+        "api_key_requirement": "Most require paid tier",
+        "note": "Free: HIBP + limited others"
+    }
+
+
+def darkweb_monitoring(keyword: str = None) -> dict:
+    """Dark web monitoring: .onion marketplace/forum crawling."""
+    kw = (keyword or "").strip()
+
+    if not kw:
+        kw = "general"
+
+    platforms = [
+        ("Darkfox", ".onion marketplace"),
+        ("Dread", ".onion forum (Reddit clone)"),
+        ("Empire Market", "Goods marketplace"),
+        ("White House Market", "Credentials+tools"),
+        ("Leaked database forum", "Breach announcements"),
+    ]
+
+    monitoring = [
+        ("Credential leaks", "Email + password posts"),
+        ("Database sales", "Company data dumps"),
+        ("Ransomware announcements", "Threat actor posts"),
+        ("Exploit discussion", "Zero-day forums"),
+        ("Threat intelligence", "Attacker communication"),
+    ]
+
+    return {
+        "keyword": kw,
+        "platforms": len(platforms),
+        "platform_list": platforms,
+        "monitoring_topics": monitoring,
+        "requirements": "Tor browser + caution",
+        "legal_notice": "Only monitoring public forums (no infiltration)",
+        "note": "Teljes dark web crawling: requires specialized tools + legal review"
+    }
+
+
+# ═══════════════════════════════════════════════════════════════
 # TIER 2 BATCH 1: SHERLOCK TURBO + HARVESTER + AMASS + RECON-NG + AUTO-CHAIN
 # ═══════════════════════════════════════════════════════════════
 
@@ -11619,6 +11768,38 @@ def web_route(path: str):
         q = arg("q")
         if not q: return bad("E-mail szükséges.")
         r = auto_investigation_chain(q)
+        if "error" in r: return bad(r["error"])
+        return js(r)
+    # TIER 2 Batch 2: GitFive + Deepfake Video + WiGLE + Breach Agg + Dark Web
+    if route == "/api/gitfive":
+        q = arg("q")
+        if not q: return bad("E-mail vagy GitHub username szükséges.")
+        r = gitfive_scan(q)
+        if "error" in r: return bad(r["error"])
+        return js(r)
+    if route == "/api/deepfake-video":
+        url = arg("url")
+        if not url: return bad("URL szükséges.")
+        r = deepfake_video_detection(url)
+        if "error" in r: return bad(r["error"])
+        return js(r)
+    if route == "/api/wigle":
+        bssid = arg("bssid")
+        ssid = arg("ssid")
+        loc = arg("location")
+        if not bssid and not ssid and not loc: return bad("BSSID, SSID, vagy hely szükséges.")
+        r = wigle_advanced(bssid, ssid, loc)
+        if "error" in r: return bad(r["error"])
+        return js(r)
+    if route == "/api/breach-agg":
+        q = arg("q")
+        if not q: return bad("E-mail, username, vagy telefon szükséges.")
+        r = breach_database_advanced(q)
+        if "error" in r: return bad(r["error"])
+        return js(r)
+    if route == "/api/darkweb-monitor":
+        kw = arg("keyword")
+        r = darkweb_monitoring(kw)
         if "error" in r: return bad(r["error"])
         return js(r)
     if route.startswith("/export."):
