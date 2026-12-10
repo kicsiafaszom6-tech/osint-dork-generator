@@ -3417,5 +3417,86 @@ class TestUserScan(unittest.TestCase):
         self.assertIsNone(dork._NoRedirect().redirect_request(None, None, 302, "", {}, "http://x/"))
 
 
+class TestSunShadow(unittest.TestCase):
+    def mins(self, hhmm):
+        h, m = hhmm.split(":"); return int(h) * 60 + int(m)
+
+    def near(self, got, want, tol=2):
+        self.assertLessEqual(abs(self.mins(got) - self.mins(want)), tol, (got, want))
+
+    def test_budapest_summer_solstice(self):
+        d = dork.sun_report(47.4979, 19.0402, "2024-06-21", tz="eu")
+        self.near(d["sunrise"], "04:46"); self.near(d["sunset"], "20:45")
+        self.assertAlmostEqual(d["max_altitude"], 66.0, delta=0.5)
+        self.assertEqual(d["utc_offset_min"], 120)
+        self.assertIsNone(d["polar"])
+        self.assertEqual(len(d["curve"]), 145)
+
+    def test_winter_and_other_cities(self):
+        d = dork.sun_report(47.4979, 19.0402, "2024-12-21", tz="eu")
+        self.near(d["sunrise"], "07:30"); self.near(d["sunset"], "15:55")
+        self.assertEqual(d["utc_offset_min"], 60)
+        d = dork.sun_report(40.7128, -74.006, "2024-12-21", tz="us")
+        self.near(d["sunrise"], "07:17"); self.near(d["sunset"], "16:32")
+        d = dork.sun_report(51.5074, -0.1278, "2024-06-21", tz="0")
+        self.near(d["sunrise"], "03:43"); self.near(d["sunset"], "20:21")
+
+    def test_polar(self):
+        night = dork.sun_report(78.22, 15.65, "2024-12-21", tz="utc")
+        day = dork.sun_report(78.22, 15.65, "2024-06-21", tz="utc")
+        self.assertIsNone(night["sunrise"]); self.assertTrue(night["polar"])
+        self.assertIsNone(day["sunset"]); self.assertTrue(day["polar"])
+        self.assertNotEqual(night["polar"], day["polar"])
+
+    def test_time_and_shadow(self):
+        d = dork.sun_report(47.4979, 19.0402, "2024-06-21", "14:30", "eu", 2, 1)
+        a = d["at"]
+        self.assertEqual(a["compass"], "DNy"); self.assertEqual(a["shadow_compass"], "ÉK")
+        self.assertAlmostEqual(a["shadow_ratio"], 1 / __import__("math").tan(__import__("math").radians(a["altitude"])), places=2)
+        times = [t["time"] for t in d["shadow"]["times"]]
+        self.assertEqual(len(times), 2)
+        self.near(times[0], "11:50"); self.near(times[1], "13:43")
+        for t in d["shadow"]["times"]:
+            self.assertAlmostEqual((t["shadow_azimuth"] - t["sun_azimuth"]) % 360, 180, delta=0.2)
+        # a shadow too short for that day: the sun never gets that high
+        d = dork.sun_report(47.4979, 19.0402, "2024-12-21", "", "eu", 10, 1)
+        self.assertEqual(d["shadow"]["times"], [])
+        self.assertTrue(d["shadow"]["note"])
+
+    def test_compass(self):
+        self.assertEqual(dork.compass_hu(0), "É"); self.assertEqual(dork.compass_hu(359), "É")
+        self.assertEqual(dork.compass_hu(90), "K"); self.assertEqual(dork.compass_hu(180), "D")
+        self.assertEqual(dork.compass_hu(270), "Ny")
+
+    def test_bad_input(self):
+        for args in ((91, 0, "2024-01-01"), (0, 181, "2024-01-01"), (0, 0, "2024-13-01"), (0, 0, "x"),
+                     (float("nan"), 0, "2024-01-01")):
+            self.assertIn("error", dork.sun_report(*args), args)
+        for q in ("", "lat=1", "lat=a&lon=1&date=2024-01-01", "lat=1&lon=1&date=2024-01-01&time=25:99",
+                  "lat=1&lon=1&date=2024-01-01&h=-1&s=1", "lat=1&lon=1&date=2024-01-01&tz=xyz"):
+            st, ct, body = dork.web_route("/api/sun?" + q)[:3]
+            self.assertEqual(st, 400, q); self.assertIn(b"error", body)
+
+    def test_route_and_cli(self):
+        st, ct, body = dork.web_route("/api/sun?lat=47.5&lon=19.04&date=2024-06-21&time=10:00&tz=eu&h=1.8&s=2")[:3]
+        self.assertEqual(st, 200)
+        d = json.loads(body)
+        self.assertEqual(d["at"]["time"], "10:00"); self.assertEqual(d["shadow"]["height"], 1.8)
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["dork.py", "--sun", "47.4979,19.0402", "2024-06-21", "14:30"]), redirect_stdout(out):
+            try:
+                dork.cli_main()
+            except SystemExit as e:
+                self.assertIn(e.code, (0, None))
+        self.assertIn("20:44", out.getvalue())
+
+    def test_page_has_ui(self):
+        page = dork.web_route("/")[2].decode()
+        for i in ("tab-sun", "sun-ll", "sun-date", "sun-time", "sun-tz", "sun-h", "sun-s", "sun-go", "sun-here", "sun-out"):
+            self.assertIn(f'id="{i}"', page)
+        self.assertIn('data-tab="sun"', page)
+        self.assertIn("function sunCalc", page)
+
+
 if __name__ == "__main__":
     unittest.main()

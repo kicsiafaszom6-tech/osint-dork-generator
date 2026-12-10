@@ -747,6 +747,7 @@ def action_help():
         ("--target <domain>", "célzott dork-csomag (--list/--category/--export mellé is)"),
         ("--recon <domain>", "passzív domain-recon linkek"),
         ("--username <név>", "profil-linkek 14 platformon"),
+        ("--sun <lat,lon> <dátum> [óó:pp]", "nap állása és árnyékok egy helyen (mikor/hol készült a fotó)"),
         ("--userscan <név> [--cat k]", "létezik-e a fiók ~600 oldalon (WhatsMyName-lista, valódi ellenőrzés)"),
         ("--find <szó>", "keresés a dorkok és operátorok között"),
         ("--export <fájl>", "mentés .txt/.md/.csv/.json fájlba"),
@@ -3676,6 +3677,154 @@ def username_scan(name: str, cat: str = "", deadline: float = 55.0, _probe=None,
     found.sort(key=lambda x: (x["cat"] != "social", x["site"].lower()))
     return {"username": name, "found": found, "checked": checked, "failed": failed, "total": len(sites),
             "timed_out": checked < len(sites), "source": "WhatsMyName (CC BY-SA 4.0, Micah Hoffman és közreműködők)"}
+
+
+# ── sun & shadow (chronolocation): NOAA solar position, no network ──
+_COMPASS_HU = ("É", "ÉÉK", "ÉK", "KÉK", "K", "KDK", "DK", "DDK", "D", "DDNy", "DNy", "NyDNy", "Ny", "NyÉNy", "ÉNy", "ÉÉNy")
+
+
+def compass_hu(deg: float) -> str:
+    return _COMPASS_HU[int(((deg % 360) + 11.25) // 22.5) % 16]
+
+
+def sun_position(when, lat: float, lon: float) -> dict:
+    """Sun altitude/azimuth (degrees; azimuth clockwise from north) at a UTC datetime, NOAA algorithm
+    with atmospheric refraction. Accurate to about 0.1 degree for 1900-2100."""
+    import math
+    rad, deg = math.radians, math.degrees
+    jd = when.timestamp() / 86400.0 + 2440587.5
+    jc = (jd - 2451545.0) / 36525.0
+    l0 = (280.46646 + jc * (36000.76983 + jc * 0.0003032)) % 360
+    m = 357.52911 + jc * (35999.05029 - 0.0001537 * jc)
+    e = 0.016708634 - jc * (0.000042037 + 0.0000001267 * jc)
+    c = (math.sin(rad(m)) * (1.914602 - jc * (0.004817 + 0.000014 * jc)) + math.sin(rad(2 * m)) * (0.019993 - 0.000101 * jc)
+         + math.sin(rad(3 * m)) * 0.000289)
+    omega = 125.04 - 1934.136 * jc
+    app_long = l0 + c - 0.00569 - 0.00478 * math.sin(rad(omega))
+    eps0 = 23 + (26 + (21.448 - jc * (46.815 + jc * (0.00059 - jc * 0.001813))) / 60) / 60
+    eps = eps0 + 0.00256 * math.cos(rad(omega))
+    decl = math.asin(math.sin(rad(eps)) * math.sin(rad(app_long)))
+    y = math.tan(rad(eps / 2)) ** 2
+    eqt = 4 * deg(y * math.sin(2 * rad(l0)) - 2 * e * math.sin(rad(m)) + 4 * e * y * math.sin(rad(m)) * math.cos(2 * rad(l0))
+                  - 0.5 * y * y * math.sin(4 * rad(l0)) - 1.25 * e * e * math.sin(2 * rad(m)))
+    minutes = when.hour * 60 + when.minute + when.second / 60 + when.microsecond / 6e7
+    ha = ((minutes + eqt + 4 * lon) % 1440) / 4 - 180
+    la = rad(lat)
+    cz = max(-1.0, min(1.0, math.sin(la) * math.sin(decl) + math.cos(la) * math.cos(decl) * math.cos(rad(ha))))
+    alt = 90 - deg(math.acos(cz))
+    az = (deg(math.atan2(math.sin(rad(ha)), math.cos(rad(ha)) * math.sin(la) - math.tan(decl) * math.cos(la))) + 180) % 360
+    if alt > 85: refr = 0.0
+    elif alt > 5: t = math.tan(rad(alt)); refr = 58.1 / t - 0.07 / t ** 3 + 0.000086 / t ** 5
+    elif alt > -0.575: refr = 1735 + alt * (-518.2 + alt * (103.4 + alt * (-12.79 + alt * 0.711)))
+    else: refr = -20.774 / math.tan(rad(alt))
+    alt += refr / 3600
+    return {"altitude": round(alt, 2), "azimuth": round(az, 2), "declination": round(deg(decl), 2), "eq_time_min": round(eqt, 2)}
+
+
+def _tz_minutes(tz: str, utc) -> int:
+    if tz == "eu": return _zone_offset("eu", utc)[0] * 60
+    if tz == "us": return _zone_offset("us", utc)[0] * 60
+    if tz in ("", "utc"): return 0
+    return max(-14 * 60, min(14 * 60, int(tz)))
+
+
+def _local_to_utc(naive, tz: str):
+    import datetime
+    utc = datetime.timezone.utc
+    if tz in ("eu", "us"):    # try both offsets of the zone, keep the consistent one (like parse_time)
+        for h in ((2, 1) if tz == "eu" else (-4, -5)):
+            cand = (naive - datetime.timedelta(hours=h)).replace(tzinfo=utc)
+            if _tz_minutes(tz, cand) == h * 60: return cand
+        return (naive - datetime.timedelta(hours=h)).replace(tzinfo=utc)
+    return (naive - datetime.timedelta(minutes=_tz_minutes(tz, None))).replace(tzinfo=utc)
+
+
+def sun_report(lat: float, lon: float, date: str, time_s: str = "", tz: str = "eu",
+               height: Optional[float] = None, shadow: Optional[float] = None) -> dict:
+    """Sun and shadows for a place and day: position at a moment, sunrise/sunset/noon, golden hours,
+    the altitude curve, and (from an object height + shadow length) the times a photo could have been taken."""
+    import datetime
+    import math
+    try:
+        lat, lon = float(lat), float(lon)
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180) or math.isnan(lat) or math.isnan(lon): raise ValueError
+    except (TypeError, ValueError):
+        return {"error": "Érvénytelen koordináta (szélesség −90…90, hosszúság −180…180)."}
+    try:
+        day = datetime.date.fromisoformat((date or "").strip()[:10])
+        if not 1900 <= day.year <= 2100: raise ValueError
+    except ValueError:
+        return {"error": "Érvénytelen dátum (ÉÉÉÉ-HH-NN, 1900–2100)."}
+    if tz not in ("eu", "us", "utc", "") and not re.fullmatch(r"[+-]?\d{1,4}", tz or ""):
+        return {"error": "Érvénytelen időzóna."}
+    mid = _local_to_utc(datetime.datetime(day.year, day.month, day.day), tz)
+    curve, prev = [], None
+    events = {"sunrise": None, "sunset": None, "dawn": None, "dusk": None}
+    best = (-99.0, None)
+    golden = []
+    for i in range(0, 1441, 2):            # every 2 minutes of the local day
+        t = mid + datetime.timedelta(minutes=i)
+        sp = sun_position(t, lat, lon)
+        a = sp["altitude"]
+        if i % 10 == 0: curve.append([i, round(a, 2), round(sp["azimuth"], 1)])
+        if a > best[0]: best = (a, i, sp["azimuth"])
+        if prev is not None:
+            # the altitude already includes refraction, so sunrise/sunset is the upper limb at -0.27 (semi-diameter)
+            for key, lim, rising in (("sunrise", -0.27, True), ("sunset", -0.27, False), ("dawn", -6, True), ("dusk", -6, False)):
+                if events[key] is None and ((prev < lim <= a) if rising else (prev >= lim > a)):
+                    events[key] = int(round(i - 2 + 2 * (lim - prev) / ((a - prev) or 1e-9)))   # interpolate the crossing
+        if -4 <= a <= 6: golden.append(i)
+        prev = a
+    hm = lambda i: None if i is None else f"{i // 60 % 24:02d}:{i % 60:02d}"
+    gold = []
+    for i in golden:
+        if gold and i - gold[-1][1] <= 2: gold[-1][1] = i
+        else: gold.append([i, i])
+    out = {"lat": lat, "lon": lon, "date": day.isoformat(), "tz": tz or "utc",
+           "utc_offset_min": _tz_minutes(tz, mid + datetime.timedelta(hours=12)),
+           "sunrise": hm(events["sunrise"]), "sunset": hm(events["sunset"]), "dawn": hm(events["dawn"]), "dusk": hm(events["dusk"]),
+           "noon": hm(best[1]), "max_altitude": round(best[0], 1), "noon_azimuth": round(best[2], 1),
+           "day_length": None, "golden": [f"{hm(a)}–{hm(b)}" for a, b in gold], "curve": curve, "polar": None}
+    if events["sunrise"] is not None and events["sunset"] is not None:
+        dl = (events["sunset"] - events["sunrise"]) % 1440
+        out["day_length"] = f"{dl // 60} óra {dl % 60} perc"
+    elif best[0] < -0.27: out["polar"] = "Sarki éjszaka: a nap egész nap a horizont alatt van."
+    elif curve and min(c[1] for c in curve) > -0.27: out["polar"] = "Éjféli nap: a nap egész nap a horizont felett van."
+    if time_s:
+        m = re.fullmatch(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", time_s.strip())
+        if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59: return {"error": "Érvénytelen időpont (ÓÓ:PP)."}
+        naive = datetime.datetime(day.year, day.month, day.day, int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+        t = _local_to_utc(naive, tz)
+        sp = sun_position(t, lat, lon)
+        at = {"time": f"{naive:%H:%M}", "utc": t.strftime("%Y-%m-%d %H:%M UTC"), "altitude": sp["altitude"], "azimuth": sp["azimuth"],
+              "compass": compass_hu(sp["azimuth"]), "minute": naive.hour * 60 + naive.minute}
+        if sp["altitude"] > 0.5:
+            at["shadow_ratio"] = round(1 / math.tan(math.radians(sp["altitude"])), 3)
+            at["shadow_azimuth"] = round((sp["azimuth"] + 180) % 360, 1)
+            at["shadow_compass"] = compass_hu(at["shadow_azimuth"])
+        out["at"] = at
+    if height is not None or shadow is not None:
+        try:
+            h, sh = float(height), float(shadow)
+            if not (h > 0 and sh > 0 and h < 1e6 and sh < 1e6): raise ValueError
+        except (TypeError, ValueError):
+            return {"error": "Az árnyékhoz adj meg pozitív tárgymagasságot és árnyékhosszt (ugyanabban a mértékegységben)."}
+        want = math.degrees(math.atan(h / sh))
+        hits, prev = [], None
+        for i in range(0, 1441):
+            t = mid + datetime.timedelta(minutes=i)
+            a = sun_position(t, lat, lon)["altitude"]
+            if prev is not None and (prev - want) * (a - want) <= 0 and a > 0:
+                sp = sun_position(t, lat, lon)
+                hits.append({"time": hm(i), "minute": i, "sun_azimuth": round(sp["azimuth"], 1),
+                             "shadow_azimuth": round((sp["azimuth"] + 180) % 360, 1),
+                             "shadow_compass": compass_hu((sp["azimuth"] + 180) % 360)})
+            prev = a
+        out["shadow"] = {"height": h, "length": sh, "sun_altitude": round(want, 2), "times": hits[:4],
+                         "note": "Ellenőrizd az árnyék irányát is: a két lehetséges időpont közül az az igazi, amelyiknél egyezik."
+                                 if len(hits) > 1 else ("Ezen a napon ilyen hosszú árnyék nem lehetett ezen a helyen."
+                                                        if not hits else "")}
+    return out
 
 
 def risk_percent(score: int) -> int:
@@ -6695,6 +6844,10 @@ figure.shot{margin:0 0 12px}
 .us-row{margin-top:12px;align-items:end}.us-go{display:flex;align-items:flex-end}
 .us-prog{height:6px;border-radius:99px;background:var(--surface-2);overflow:hidden;margin:4px 0 12px}
 .us-prog i{display:block;height:100%;width:30%;background:linear-gradient(90deg,transparent,var(--accent),transparent);animation:busy 1.2s ease-in-out infinite}
+.sun-sh{margin-top:10px}.sun-sh .row{margin-top:8px}
+.sun-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:12px;align-items:stretch}
+@media (max-width:820px){.sun-grid{grid-template-columns:1fr}}
+.sun-grid svg{display:block;width:100%;height:auto}
 .card.solved{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,var(--surface));box-shadow:var(--shadow),0 0 0 1px var(--accent) inset}
 .card.solved .cat{margin-top:0;color:var(--accent)}
 .card.solved pre{font-size:16px;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -6976,6 +7129,7 @@ nav.side button:hover{padding-left:16px}
   <symbol id="i-rune" viewBox="0 0 24 24"><path d="M8 3v18M8 7l8-4M8 12l8-4"/></symbol>
   <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 2-6h6"/></symbol>
   <symbol id="i-graph" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.3 6.4l7.3.5M7.3 8.1l3.6 7.7M16.9 9.2l-3.6 6.7"/></symbol>
+  <symbol id="i-shadow" viewBox="0 0 24 24"><circle cx="17" cy="6" r="3"/><path d="M7 21V9M7 21l9-3M4 21h16"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
   <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
@@ -7032,6 +7186,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="pw" data-desc="Erős-e, és kiszivárgott-e már valahol"><svg class="i"><use href="#i-key"/></svg>Jelszó-ellenőrző</button>
   <button data-tab="mh" data-desc="Honnan jött a levél valójában? Adathalász-jelek"><svg class="i"><use href="#i-mailsec"/></svg>E-mail fejléc</button>
   <button data-tab="geo" data-desc="Koordináta → 10 térkép, Plus Code, távolság"><svg class="i"><use href="#i-pin"/></svg>Koordináták</button>
+  <button data-tab="sun" data-desc="Mikor készült a fotó? Nap állása, árnyékhossz, napkelte"><svg class="i"><use href="#i-shadow"/></svg>Nap és árnyék</button>
   <button data-tab="crypto" data-desc="BTC, ETH, TRX … cím: érvényes-e, hol nézd meg"><svg class="i"><use href="#i-coin"/></svg>Kriptó-cím</button>
   <button data-tab="iban" data-desc="Bankszámlaszám ellenőrzése, magyar bank"><svg class="i"><use href="#i-bank"/></svg>IBAN</button>
   <button data-tab="img" data-desc="Hol szerepel még ez a kép? 5 kereső"><svg class="i"><use href="#i-eye"/></svg>Fordított képkeresés</button>
@@ -7321,6 +7476,39 @@ nav.side button:hover{padding-left:16px}
     <div class="acts"><button type="submit" class="btn primary" id="mh-go">Elemzés</button></div></form>
   <p class="msg" id="mh-msg"></p>
   <div id="mh-out"></div>
+</section>
+
+<section id="tab-sun" hidden>
+  <div class="sec-head"><h2>Nap és árnyék</h2>
+    <p>Mikor készülhetett a fotó? A nap állása egy helyen és időpontban, napkelte, napnyugta, arany óra, és fordítva: egy tárgy magasságából és árnyékának hosszából kiszámolja, hány órakor lehetett ilyen az árnyék (Bellingcat-módszer). Minden a szerveren számolódik, külső szolgáltatás nélkül.</p></div>
+  <form class="panel" id="sun-form">
+    <div class="row">
+      <div><label for="sun-ll">Koordináta (szélesség, hosszúság)</label><input id="sun-ll" placeholder="47.4979, 19.0402" autocomplete="off" inputmode="decimal"></div>
+      <div><label for="sun-date">Dátum</label><input id="sun-date" type="date"></div>
+      <div><label for="sun-time">Időpont (nem kötelező)</label><input id="sun-time" type="time"></div>
+      <div><label for="sun-tz">Időzóna</label><select id="sun-tz">
+        <option value="eu">Közép-Európa (Budapest, Bécs, Berlin) – nyári időszámítással</option>
+        <option value="utc">UTC</option>
+        <option value="0">Nyugat-Európa télen / London télen (UTC+0)</option>
+        <option value="60">UTC+1 (fix)</option><option value="120">UTC+2 (fix)</option><option value="180">UTC+3 (Moszkva, Isztambul)</option>
+        <option value="240">UTC+4</option><option value="330">UTC+5:30 (India)</option><option value="480">UTC+8 (Kína, Szingapúr)</option>
+        <option value="540">UTC+9 (Japán, Korea)</option><option value="600">UTC+10 (Sydney télen)</option>
+        <option value="us">USA keleti part (New York) – nyári időszámítással</option>
+        <option value="-360">UTC−6</option><option value="-420">UTC−7</option><option value="-480">UTC−8 (Los Angeles télen)</option>
+      </select></div>
+    </div>
+    <details class="sun-sh"><summary>Árnyékból az időpont <small>egy tárgy magassága és az árnyéka a fotón</small></summary>
+      <div class="row">
+        <div><label for="sun-h">Tárgy magassága</label><input id="sun-h" inputmode="decimal" placeholder="pl. 1.8 (ember) vagy 3 (lámpaoszlop)"></div>
+        <div><label for="sun-s">Árnyék hossza (ugyanabban a mértékegységben)</label><input id="sun-s" inputmode="decimal" placeholder="pl. 2.5"></div>
+      </div>
+      <p class="note">Csak akkor pontos, ha a tárgy és az árnyéka nagyjából merőleges a kamera nézési irányára (oldalról látszik), és sík a talaj.</p>
+    </details>
+    <div class="acts"><button type="submit" class="btn primary" id="sun-go">Számolás</button>
+      <button type="button" class="btn" id="sun-here">Mostani hely és idő</button></div>
+  </form>
+  <p class="msg" id="sun-msg"></p>
+  <div id="sun-out"></div>
 </section>
 
 <section id="tab-geo" hidden>
@@ -9288,6 +9476,114 @@ async function userScan() {
   finally { if (!stale("us", t)) go.disabled = false; }
 }
 
+// ── sun & shadow ──
+function sunSvg(tag, attrs, text) { return gSvgEl(tag, attrs, text); }
+function sunCurve(d) {
+  const css = getComputedStyle(document.documentElement), C = (v) => css.getPropertyValue(v).trim();
+  const W = 640, H = 260, L = 34, B = 26, T = 10, R = 10, x = (m) => L + (m / 1440) * (W - L - R), y = (a) => T + (1 - (a + 20) / 110) * (H - T - B);
+  const svg = sunSvg("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "A nap magassága a nap folyamán"});
+  for (let h = 0; h <= 24; h += 3) {
+    svg.appendChild(sunSvg("line", {x1: x(h * 60), x2: x(h * 60), y1: T, y2: H - B, stroke: C("--line"), "stroke-width": 1}));
+    svg.appendChild(sunSvg("text", {x: x(h * 60), y: H - 8, "text-anchor": "middle", "font-size": 11, fill: C("--faint")}, String(h).padStart(2, "0")));
+  }
+  for (const a of [0, 30, 60, 90]) {
+    svg.appendChild(sunSvg("text", {x: L - 6, y: y(a) + 4, "text-anchor": "end", "font-size": 11, fill: C("--faint")}, a + "°"));
+    if (a) svg.appendChild(sunSvg("line", {x1: L, x2: W - R, y1: y(a), y2: y(a), stroke: C("--line"), "stroke-dasharray": "3 4"}));
+  }
+  svg.appendChild(sunSvg("rect", {x: L, y: y(0), width: W - L - R, height: H - B - y(0), fill: C("--surface-2"), opacity: 0.8}));
+  svg.appendChild(sunSvg("line", {x1: L, x2: W - R, y1: y(0), y2: y(0), stroke: C("--line-strong"), "stroke-width": 1.5}));
+  const pts = d.curve.map((c) => `${x(c[0]).toFixed(1)},${y(Math.max(-20, c[1])).toFixed(1)}`).join(" ");
+  svg.appendChild(sunSvg("polyline", {points: pts, fill: "none", stroke: "#fbbf24", "stroke-width": 3, "stroke-linejoin": "round"}));
+  const mark = (m, a, col, label, below) => {
+    svg.appendChild(sunSvg("circle", {cx: x(m), cy: y(Math.max(-20, a)), r: 6, fill: col, stroke: C("--surface"), "stroke-width": 2}));
+    if (label) svg.appendChild(sunSvg("text", {x: x(m), y: y(Math.max(-20, a)) + (below ? 22 : -11), "text-anchor": "middle", "font-size": 12, "font-weight": 700, fill: C("--text")}, label));
+  };
+  if (d.shadow) d.shadow.times.forEach((t) => mark(t.minute, d.shadow.sun_altitude, C("--accent"), t.time));
+  if (d.at) mark(d.at.minute, d.at.altitude, "#f97316", d.at.time, !!d.shadow);
+  return svg;
+}
+function sunCompass(d) {
+  const css = getComputedStyle(document.documentElement), C = (v) => css.getPropertyValue(v).trim();
+  const svg = sunSvg("svg", {viewBox: "0 0 220 220", role: "img", "aria-label": "Iránytű: a nap és az árnyék iránya"}), c = 110, r = 84;
+  svg.appendChild(sunSvg("circle", {cx: c, cy: c, r, fill: C("--surface-2"), stroke: C("--line-strong"), "stroke-width": 2}));
+  [["É", 0], ["K", 90], ["D", 180], ["Ny", 270]].forEach(([t, a]) => {
+    const rr = r + 14, rad = (a - 90) * Math.PI / 180;
+    svg.appendChild(sunSvg("text", {x: c + rr * Math.cos(rad), y: c + rr * Math.sin(rad) + 4, "text-anchor": "middle", "font-size": 13, "font-weight": 700, fill: C("--mute")}, t));
+  });
+  const arrow = (az, len, col, w, dash) => { const rad = (az - 90) * Math.PI / 180;
+    svg.appendChild(sunSvg("line", {x1: c, y1: c, x2: c + len * Math.cos(rad), y2: c + len * Math.sin(rad), stroke: col, "stroke-width": w, "stroke-linecap": "round", "stroke-dasharray": dash || ""})); };
+  const a = d.at;
+  if (a && a.altitude > 0) {
+    arrow(a.azimuth, r - 6, "#fbbf24", 3, "4 4");
+    const rad = (a.azimuth - 90) * Math.PI / 180;
+    svg.appendChild(sunSvg("circle", {cx: c + (r - 6) * Math.cos(rad), cy: c + (r - 6) * Math.sin(rad), r: 9, fill: "#fbbf24"}));
+    arrow(a.shadow_azimuth, Math.min(r - 10, 22 + 22 * Math.min(a.shadow_ratio, 2.8)), C("--text"), 6);
+  } else if (d.shadow && d.shadow.times.length) {
+    d.shadow.times.forEach((t, i) => arrow(t.shadow_azimuth, r - 14, i ? C("--accent") : C("--text"), 5));
+  }
+  svg.appendChild(sunSvg("circle", {cx: c, cy: c, r: 5, fill: C("--text")}));
+  return svg;
+}
+async function sunCalc(ev) {
+  if (ev) ev.preventDefault();
+  const out = $("sun-out"), msg = $("sun-msg"), t = ticket("sun");
+  out.replaceChildren();
+  const ll = $("sun-ll").value.replace(/[;\s]+/g, " ").trim().split(/[ ,]+/).filter(Boolean);
+  if (ll.length < 2) { msg.className = "msg"; msg.textContent = "Adj meg koordinátát: szélesség, hosszúság (pl. 47.4979, 19.0402)."; return; }
+  if (!$("sun-date").value) { msg.className = "msg"; msg.textContent = "Válassz dátumot."; return; }
+  const h = $("sun-h").value.replace(",", ".").trim(), sh = $("sun-s").value.replace(",", ".").trim();
+  let qs = `lat=${enc(ll[0].replace(",", "."))}&lon=${enc(ll[1].replace(",", "."))}&date=${enc($("sun-date").value)}&time=${enc($("sun-time").value)}&tz=${enc($("sun-tz").value)}`;
+  if (h || sh) qs += `&h=${enc(h)}&s=${enc(sh)}`;
+  try {
+    const d = await api(`/api/sun?${qs}`);
+    if (stale("sun", t)) return;
+    msg.className = "msg okmsg"; msg.textContent = `${d.date} · ${d.lat}, ${d.lon}`;
+    const st = el("div", "stats");
+    st.append(stat(d.sunrise || "–", "napkelte"), stat(`${d.noon} · ${d.max_altitude}°`, "dél (legmagasabban)"), stat(d.sunset || "–", "napnyugta"), stat(d.day_length || "–", "nappal"));
+    out.appendChild(st);
+    if (d.polar) out.appendChild(el("p", "note", d.polar));
+    const grid = el("div", "sun-grid"), c1 = el("div", "card"), c2 = el("div", "card");
+    c1.append(el("div", "cat", "A nap magassága a nap folyamán"), sunCurve(d));
+    c2.append(el("div", "cat", "Irány"), sunCompass(d));
+    grid.append(c1, c2); out.appendChild(grid);
+    const kv = [];
+    if (d.at) {
+      const a = d.at;
+      kv.push([`${a.time} (${a.utc})`, a.altitude > 0 ? `a nap ${a.altitude}° magasan, ${a.azimuth}° (${a.compass}) irányban` : "a nap a horizont alatt van"]);
+      if (a.shadow_ratio != null) kv.push(["Árnyék", `1 m magas tárgy árnyéka ${a.shadow_ratio} m, ${a.shadow_compass} felé (${a.shadow_azimuth}°)`]);
+    }
+    kv.push(["Hajnal / alkony (polgári)", `${d.dawn || "–"} / ${d.dusk || "–"}`], ["Arany óra", d.golden.join(", ") || "–"]);
+    if (d.shadow) {
+      kv.push(["Árnyék alapján a nap magassága", `${d.shadow.sun_altitude}°`]);
+      d.shadow.times.forEach((x) => kv.push([`Lehetséges időpont: ${x.time}`, `az árnyék ${x.shadow_compass} felé mutat (${x.shadow_azimuth}°)`]));
+      if (d.shadow.note) kv.push(["Megjegyzés", d.shadow.note]);
+    }
+    const card = el("div", "card"), box = el("div", "kv");
+    kv.forEach(([k, v]) => { box.append(el("div", "k", k), el("div", "", v)); });
+    card.appendChild(box); out.appendChild(card);
+    const lk = [{name: "SunCalc (térképen)", url: `https://www.suncalc.org/#/${d.lat},${d.lon},16/${d.date.replace(/-/g, ".")}/${($("sun-time").value || "12:00")}/1/3`},
+      {name: "Bellingcat Shadow Finder (hol készült?)", url: "https://github.com/bellingcat/ShadowFinder"},
+      {name: "Google Maps", url: `https://www.google.com/maps/@${d.lat},${d.lon},17z`}];
+    links(out, "Tovább", lk);
+    const sum = `Nap és árnyék ${d.date} ${d.lat},${d.lon}: napkelte ${d.sunrise}, napnyugta ${d.sunset}` + (d.at ? `; ${d.at.time}: ${d.at.altitude}°, ${d.at.compass}` : "") +
+      (d.shadow ? `; árnyékból: ${d.shadow.times.map((x) => x.time).join(" vagy ") || "nincs"}` : "");
+    const a = el("div", "acts"); a.append(copyBtn(sum), noteBtn(sum)); out.appendChild(a);
+  } catch (e) { if (!stale("sun", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+}
+function sunHere() {
+  const now = new Date(), p = (n) => String(n).padStart(2, "0");
+  $("sun-date").value = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+  $("sun-time").value = `${p(now.getHours())}:${p(now.getMinutes())}`;
+  const off = -now.getTimezoneOffset(), opt = [...$("sun-tz").options].find((o) => o.value === String(off));
+  $("sun-tz").value = Intl.DateTimeFormat().resolvedOptions().timeZone === "Europe/Budapest" ? "eu" : (opt ? opt.value : "utc");
+  const done = () => sunCalc();
+  if (!$("sun-ll").value.trim() && navigator.geolocation && window.isSecureContext) {
+    $("sun-msg").className = "msg okmsg"; $("sun-msg").textContent = "Hely lekérése… (engedélyezd a böngészőben, vagy írd be kézzel)";
+    navigator.geolocation.getCurrentPosition((pos) => { $("sun-ll").value = `${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)}`; done(); },
+      () => { $("sun-ll").value = "47.4979, 19.0402"; done(); }, {timeout: 8000});
+  } else { if (!$("sun-ll").value.trim()) $("sun-ll").value = "47.4979, 19.0402"; done(); }
+}
+
 // ── link chart (Kapcsolati ábra): nodes + dated links, saved in this browser only ──
 const G_KEY = "osint-graph", G_W = 1000, G_H = 600;
 const G_TYPES = {person: ["Személy", "#38bdf8", "\u{1F464}"], org: ["Szervezet", "#a78bfa", "\u{1F3E2}"], email: ["E-mail", "#f472b6", "✉"],
@@ -9694,6 +9990,9 @@ async function init() {
   $("recon-domain").addEventListener("input", () => debounce("recon", () => loadLinks("recon")));
   $("uname").addEventListener("input", () => debounce("user", () => loadLinks("user")));
   $("us-go").addEventListener("click", userScan);
+  $("sun-form").addEventListener("submit", sunCalc);
+  $("sun-here").addEventListener("click", sunHere);
+  { const n = new Date(), p = (x) => String(x).padStart(2, "0"); $("sun-date").value = `${n.getFullYear()}-${p(n.getMonth() + 1)}-${p(n.getDate())}`; }
   $("uname").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); userScan(); } });
   $("ref-q").addEventListener("input", () => debounce("ref", loadRef));
   $("em-name").addEventListener("input", () => debounce("email", loadEmails));
@@ -10078,6 +10377,11 @@ def web_route(path: str):
             return js(system_health(network=arg("net") != "0", fix=arg("fix") == "1"))
         finally:
             _EXT_SLOTS.release()
+    if route == "/api/sun":
+        r = sun_report(arg("lat"), arg("lon"), arg("date"), arg("time"), arg("tz") or "eu",
+                       arg("h") or None, arg("s") or None)
+        if "error" in r: return bad(r["error"])
+        return js(r)
     if route == "/api/userscan":
         q = arg("q")
         if not q: return bad("Adj meg egy felhasználónevet.")
@@ -10827,6 +11131,23 @@ def cli_main():
         if "error" in r: err(r["error"]); return 1
         action_webcheck(args[1], r)
         return 2 if any(f["level"] == "magas" for f in r["findings"]) else 0
+    if cmd == "--sun":
+        if len(args) < 3: err("Használat: --sun 47.4979,19.0402 2024-06-21 [12:45] (budapesti idő)"); return 1
+        try:
+            la, lo = [float(x) for x in args[1].replace(";", ",").split(",")[:2]]
+        except ValueError:
+            err("Érvénytelen koordináta: " + args[1][:60]); return 1
+        r = sun_report(la, lo, args[2], args[3] if len(args) > 3 and ":" in args[3] else "", "eu")
+        if "error" in r: err(r["error"]); return 1
+        print(f"  {C.BOLD}{r['date']}{C.RESET} · {la}, {lo} · közép-európai idő")
+        if r["polar"]: print(f"  {r['polar']}")
+        print(f"  Napkelte {r['sunrise'] or '–'} · dél {r['noon']} ({r['max_altitude']}°) · napnyugta {r['sunset'] or '–'} · nappal: {r['day_length'] or '–'}")
+        print(f"  Arany óra: {', '.join(r['golden']) or '–'}")
+        if r.get("at"):
+            a = r["at"]
+            print(f"  {a['time']}: nap {a['altitude']}° magasan, {a['azimuth']}° ({a['compass']})" +
+                  (f"; 1 m tárgy árnyéka {a['shadow_ratio']} m, irány {a['shadow_compass']}" if "shadow_ratio" in a else "; a nap a horizont alatt"))
+        return 0
     if cmd == "--userscan":
         if len(args) < 2: err("A(z) --userscan kapcsolóhoz felhasználónév kell."); return 1
         cat = args[args.index("--cat") + 1] if "--cat" in args and args.index("--cat") + 1 < len(args) else ""
