@@ -8275,6 +8275,20 @@ input[type=file]:hover{filter:brightness(1.05)}
 .dropzone{transition:all .2s;border:2px dashed var(--line-strong)}
 .dropzone:hover,.dropzone.drag-over{border-color:var(--accent);background:var(--accent-soft);transform:scale(1.01)}
 
+/* ── table improvements ── */
+table{width:100%;border-collapse:collapse;animation:fadeIn .4s ease-out}
+table td{vertical-align:middle;animation:slideUp .4s ease-out}
+table tr:nth-child(even) td{background:color-mix(in srgb,var(--surface-2) 50%,transparent)}
+table tr:hover td{background:color-mix(in srgb,var(--accent) 6%,transparent);transition:background .2s}
+table code{margin:0;padding:2px 6px;background:var(--code-bg);font-size:12px}
+
+/* ── frequency bar animation ── */
+.fbar i{animation:slideInLeft .6s cubic-bezier(.34,1.56,.64,1) both;animation-delay:calc(var(--index,0) * 50ms)}
+
+/* ── extra hover effects ── */
+.btn:focus-visible{box-shadow:0 0 0 3px var(--accent-soft)}
+input:focus-visible,select:focus-visible,textarea:focus-visible{box-shadow:0 0 0 3px var(--accent-soft)}
+
 /* ── top bar ── */
 .top{position:sticky;top:0;z-index:20;
   padding:12px 20px;padding-top:max(12px,env(safe-area-inset-top));
@@ -8740,9 +8754,12 @@ nav.side button:hover{padding-left:16px}
   <div class="nav-group" data-desc="Jegyzetek, háttértudás, mentés">Munka</div>
   <button data-tab="graph" data-desc="Személyek, címek, domainek kapcsolatai egy ábrán, idővonallal, riporttal"><svg class="i"><use href="#i-graph"/></svg>Kapcsolati ábra</button>
   <button data-tab="notes" data-desc="Időbélyeges nyomozási jegyzetek"><svg class="i"><use href="#i-note"/></svg>Napló</button>
+  <button data-tab="stats" data-desc="Keresési statisztika, története és elemzés"><svg class="i"><use href="#i-chart"/></svg>Statisztika</button>
+  <button data-tab="tips" data-desc="Tanácsok és legjobb gyakorlatok az OSINT kereséshez"><svg class="i"><use href="#i-info"/></svg>Tippek</button>
   <button data-tab="ref" data-desc="Módszertan, eszközök, jogi háttér"><svg class="i"><use href="#i-book"/></svg>Tudástár</button>
   <button data-tab="export" data-desc="Dorkok letöltése txt / md / csv / json"><svg class="i"><use href="#i-down"/></svg>Export</button>
   <button data-tab="health" data-desc="Minden forrás működik? Automatikus javítás"><svg class="i"><use href="#i-pulse"/></svg>Rendszerállapot</button>
+  <button data-tab="kb" data-desc="Billentyűparancsok és gyors útmutató"><svg class="i"><use href="#i-key"/></svg>Billentyűparancsok</button>
   <button data-tab="ui" data-desc="Sötét / világos téma, betűméret, kontraszt"><svg class="i"><use href="#i-gear"/></svg>Megjelenés</button>
   <a class="logout" id="logout" href="/logout" hidden><svg class="i"><use href="#i-arrow"/></svg>Kilépés</a>
 </nav>
@@ -9262,6 +9279,73 @@ nav.side button:hover{padding-left:16px}
     <p><a href="#ui">Ez egy link</a> · <span class="lvl magas">MAGAS</span><span class="lvl közepes">KÖZEPES</span><span class="lvl alacsony">ALACSONY</span></p>
   </div>
   <div class="acts"><button type="button" class="btn" id="ui-reset">Alaphelyzet (sötét, 100%)</button></div>
+</section>
+
+<section id="tab-kb" hidden>
+  <div class="sec-head"><h2>Billentyűparancsok</h2>
+    <p>Gyorsabb munkavégzéshez. Az összes lehetőség rövidítője.</p></div>
+  <div class="panel">
+    <span class="cat">Navigáció</span>
+    <table style="width:100%;font-size:13.5px;border-collapse:collapse">
+      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">?</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Ez a súgó megjelenítése</td></tr>
+      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">T</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Téma gyors váltása</td></tr>
+      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">+</code> / <code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">−</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Betűméret szimplázása/kicsinyítése</td></tr>
+      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">0</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Betűméret alaphelyzete (100%)</td></tr>
+      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">Ctrl</code>+<code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">K</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Parancspaletta (ctrl+/ Mac-en)</td></tr>
+      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">Escape</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Párbeszéd bezárása, fókusz törlése</td></tr>
+    </table>
+  </div>
+</section>
+
+<section id="tab-stats" hidden>
+  <div class="sec-head"><h2>Statisztika</h2>
+    <p>A nyomozás áttekintése: hány keresés, mely kategóriák, leggyakoribb eszközök. Minden lokálisan tárolódik.</p></div>
+  <div class="panel">
+    <span class="cat">Összegzés</span>
+    <div class="stats" id="stats-summary"></div>
+    <div class="acts">
+      <button type="button" class="btn small" id="stats-refresh">Frissítés</button>
+      <button type="button" class="btn small" id="stats-clear">Összes törlése</button>
+      <button type="button" class="btn small" id="stats-export">Exportálás (CSV)</button>
+    </div>
+  </div>
+  <div class="panel">
+    <span class="cat">Kategóriák</span>
+    <div class="freq" id="stats-categories"></div>
+  </div>
+  <div class="panel">
+    <span class="cat">Utolsó keresések</span>
+    <div class="list" id="stats-history"></div>
+  </div>
+</section>
+
+<section id="tab-tips" hidden>
+  <div class="sec-head"><h2>Tippek & Trükkök</h2>
+    <p>A legjobb módok az eszköz használatára – a szakértők módszertanából.</p></div>
+  <div class="panel">
+    <span class="cat">Telefonszám keresés</span>
+    <p class="desc">Kezdd a nemzetközi kóddal (pl. +36 vagy 0036), majd az összes formátumot keresi: 06, 06 ..., (06), stb. Vigyázz a hamis számokkal – validáld elő szöveges keresővel!</p>
+  </div>
+  <div class="panel">
+    <span class="cat">Képkeresés</span>
+    <p class="desc">Fordított képkereséshez jó forrás: Google, Bing, TinEye, Yandex. Ha a kép új, talán valahol máshol másolták. Az EXIF metaadat pedig nagyon hasznos a tartózkodási hely meghatározásához – de szerzői jogok miatt tisztítsd meg a megosztás előtt!</p>
+  </div>
+  <div class="panel">
+    <span class="cat">Domain-kutatás</span>
+    <p class="desc">A WHOIS-adatok lehetnek regisztrálva magánszemélyként. Nézd meg az aldomaineket, a tanúsítvány-naplókat, az archívumokat és a DNS-t (nyílvános rekordok). A szubdomainenekből lehet sok információ.</p>
+  </div>
+  <div class="panel">
+    <span class="cat">E-mail elemzés</span>
+    <p class="desc">Az SPF/DKIM/DMARC sikere nem jelent biztonságot – csak azt, hogy a feladó valódi szervere küldött. Az IP-cím helyi/proxy lehet. Az e-mail fejlécből a legfontosabb: az első „Received:" (a legutolsó szerver), az SPF-eredmény és a küldő IP.</p>
+  </div>
+  <div class="panel">
+    <span class="cat">Felhasználónév-keresés</span>
+    <p class="desc">600+ weboldal – de sok téves pozitív. Validáld a találatot: bejelentkezésig, az ID-ig, a profilig (URL egy év alatt változhat). Hasonló neveket is keress (pont, aláhúzás, számok: john_doe, j0hn_doe, johndoe007).</p>
+  </div>
+  <div class="panel">
+    <span class="cat">Grafikonok</span>
+    <p class="desc">A kapcsolati ábra kiváló az összefonódások meglátásához. Húzd az elemeket, koppints kettőt az összekötéshez, jegyzetelj hozzá dátumot és forrást. Az importálhat másik kutatástól (export → JSON).</p>
+  </div>
 </section>
 
 <section id="tab-evid" hidden>
