@@ -2439,25 +2439,27 @@ def parse_time(text: str, now=None) -> Optional[dict]:
     now = now or datetime.datetime.now(utc)
     s = (text or "").strip()
     if not s or len(s) > 64: return None
-    source = None
+    source, ticks = None, None          # ticks: exact 100 ns units since 1601 (integer math: no float rounding)
     epoch1601 = datetime.datetime(1601, 1, 1, tzinfo=utc)
+    E = 116444736000000000              # 1970-01-01 in FILETIME ticks
     lo, hi = datetime.datetime(1970, 1, 1, tzinfo=utc), datetime.datetime(2200, 1, 1, tzinfo=utc)
     try:
         if s.lower() in ("most", "now"):
             dt, source = now, "most"
         elif re.fullmatch(r"-?\d{1,19}(\.\d+)?", s):
-            n = float(s) if "." in s else int(s)
+            from decimal import Decimal
+            n = Decimal(s)
             digits = len(s.lstrip("-").split(".")[0])
-            if digits <= 11: dt, source = datetime.datetime.fromtimestamp(n, utc), "Unix-idő (másodperc)"
-            elif digits <= 14: dt, source = datetime.datetime.fromtimestamp(n / 1000, utc), "Unix-idő (ezredmásodperc)"
+            tk = lambda scale, base: int((n * scale).to_integral_value(rounding="ROUND_FLOOR")) + base
+            if digits <= 11: ticks, source = tk(10 ** 7, E), "Unix-idő (másodperc)"
+            elif digits <= 14: ticks, source = tk(10 ** 4, E), "Unix-idő (ezredmásodperc)"
             elif digits <= 16:
-                cand = datetime.datetime.fromtimestamp(n / 1e6, utc)
-                if lo <= cand < hi: dt, source = cand, "Unix-idő (mikroszekundum)"
-                else: dt, source = epoch1601 + datetime.timedelta(microseconds=n), "WebKit / Chrome idő (µs 1601 óta)"
-            elif digits == 17:
-                dt, source = epoch1601 + datetime.timedelta(microseconds=n), "WebKit / Chrome idő (µs 1601 óta)"
-            else:
-                dt, source = epoch1601 + datetime.timedelta(microseconds=n / 10), "Windows FILETIME (100 ns 1601 óta)"
+                ticks, source = tk(10, E), "Unix-idő (mikroszekundum)"
+                if not (E <= ticks < E + 7258118400 * 10 ** 7):      # outside 1970-2200: WebKit time instead
+                    ticks, source = tk(10, 0), "WebKit / Chrome idő (µs 1601 óta)"
+            elif digits == 17: ticks, source = tk(10, 0), "WebKit / Chrome idő (µs 1601 óta)"
+            else: ticks, source = tk(1, 0), "Windows FILETIME (100 ns 1601 óta)"
+            dt = epoch1601 + datetime.timedelta(microseconds=ticks // 10)
         else:
             m = re.fullmatch(r"(\d{4})[-:.](\d{2})[-:.](\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?)?"
                              r"\s*(Z|UTC|[+-]\d{2}:?\d{2})?", s, re.I)
@@ -2489,12 +2491,14 @@ def parse_time(text: str, now=None) -> Optional[dict]:
     for zone, label in (("eu", "Budapest"), ("us", "New York")):
         h, abbr = _zone_offset(zone, dt)
         rows.append((label, (dt + datetime.timedelta(hours=h)).strftime("%Y-%m-%d %H:%M:%S") + f" {abbr} (UTC{h:+d})"))
-    secs = (dt - lo).total_seconds()
-    ft = int((dt - epoch1601).total_seconds() * 10 ** 7)
+    if ticks is None:
+        d = dt - epoch1601
+        ticks = (d.days * 86400 + d.seconds) * 10 ** 7 + d.microseconds * 10
+    ft = ticks
     iso = dt.isocalendar()
     rows += [("ISO 8601", dt.isoformat().replace("+00:00", "Z")),
              ("RFC 2822", email.utils.format_datetime(dt)),
-             ("Unix (s)", str(int(secs // 1))), ("Unix (ms)", str(int(secs * 1000 // 1))),
+             ("Unix (s)", str((ft - E) // 10 ** 7)), ("Unix (ms)", str((ft - E) // 10 ** 4)),
              ("Windows FILETIME", str(ft)), ("WebKit / Chrome", str(ft // 10)),
              ("Nap", f"{_DAYS_HU[dt.weekday()]}, {iso[1]}. hét, az év {dt.timetuple().tm_yday}. napja"),
              ("Relatív", _ago((now - dt).total_seconds()))]

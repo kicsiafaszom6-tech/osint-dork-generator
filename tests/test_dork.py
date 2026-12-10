@@ -3309,5 +3309,32 @@ class TestAnimations(unittest.TestCase):
         self.assertIn("html[data-motion=reduce] *", page)
 
 
+class TestExactTimestamps(unittest.TestCase):
+    """Long FILETIME / WebKit / ms values must round-trip digit for digit (no float rounding)."""
+    def rows(self, v):
+        return dict(dork.parse_time(v)["rows"])
+
+    def test_known_values(self):
+        r = self.rows("1700000000123")
+        self.assertEqual((r["Windows FILETIME"], r["WebKit / Chrome"], r["Unix (ms)"]),
+                         ("133444736001230000", "13344473600123000", "1700000000123"))
+        r = self.rows("133444736001234567")
+        self.assertEqual((r["Windows FILETIME"], r["WebKit / Chrome"]), ("133444736001234567", "13344473600123456"))
+        self.assertEqual(self.rows("13344473600123456")["WebKit / Chrome"], "13344473600123456")
+        self.assertEqual(self.rows("1700000000.5")["Unix (ms)"], "1700000000500")
+        self.assertEqual(self.rows("-1")["Unix (s)"], "-1")
+
+    def test_random_round_trips(self):
+        import random
+        rnd = random.Random(42)
+        for _ in range(300):
+            ft = rnd.randrange(126444736000000000, 159000000000000000)   # 2001-2104: unambiguous digit counts
+            r = self.rows(str(ft))
+            self.assertEqual(r["Windows FILETIME"], str(ft))
+            self.assertEqual(self.rows(r["WebKit / Chrome"])["WebKit / Chrome"], r["WebKit / Chrome"])
+            self.assertEqual(self.rows(r["Unix (ms)"])["Unix (ms)"], r["Unix (ms)"])
+            self.assertEqual(self.rows(r["Unix (s)"])["Unix (s)"], r["Unix (s)"])
+
+
 if __name__ == "__main__":
     unittest.main()
