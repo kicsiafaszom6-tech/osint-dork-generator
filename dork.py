@@ -748,6 +748,7 @@ def action_help():
         ("--recon <domain>", "passzív domain-recon linkek"),
         ("--username <név>", "profil-linkek 14 platformon"),
         ("--strip <kép> [kimenet]", "metaadat (EXIF, GPS, XMP, IPTC) törlése JPEG/PNG/WebP képből, minőségvesztés nélkül"),
+        ("--reverse-image <kép-vagy-URL>", "fordított képkeresés (Google, TinEye, Yandex, Bing)"),
         ("--sun <lat,lon> <dátum> [óó:pp]", "nap állása és árnyékok egy helyen (mikor/hol készült a fotó)"),
         ("--userscan <név> [--cat k]", "létezik-e a fiók ~600 oldalon (WhatsMyName-lista, valódi ellenőrzés)"),
         ("--find <szó>", "keresés a dorkok és operátorok között"),
@@ -2358,6 +2359,42 @@ def strip_metadata(data: bytes) -> dict:
         return {"data": bytes(out), "format": "WebP", "removed": removed, "before": len(data), "after": len(out)}
     return {"error": "Csak JPEG, PNG és WebP képből tudok veszteségmentesen törölni."}
 
+
+
+
+def reverse_image_search(image_data: bytes = None, image_url: str = "") -> dict:
+    """Generate reverse image search links for Google, TinEye, Yandex, Bing.
+    Returns dict with 'services' list containing {name, url} links."""
+    import base64, urllib.parse
+    if not image_data and not image_url:
+        return {"error": "Képet vagy URL-t adj meg."}
+    
+    # If image_data provided, encode to base64 data URL
+    if image_data:
+        b64 = base64.b64encode(image_data).decode()
+        data_url = f"data:image/jpeg;base64,{b64[:100]}..."  # truncate for display
+        # For reverse search, we can't directly use data: URLs in browser, so use upload services
+        services = [
+            {"name": "Google Images (feltöltés)", "url": "https://www.google.com/searchbyimage"},
+            {"name": "TinEye (feltöltés)", "url": "https://www.tineye.com/"},
+            {"name": "Yandex (feltöltés)", "url": "https://yandex.com/images/"},
+            {"name": "Bing (feltöltés)", "url": "https://www.bing.com/images/"},
+        ]
+    else:
+        # URL provided
+        encoded_url = urllib.parse.quote(image_url)
+        services = [
+            {"name": "Google Images", "url": f"https://www.google.com/searchbyimage?image_url={encoded_url}"},
+            {"name": "TinEye", "url": f"https://www.tineye.com/search?url={encoded_url}"},
+            {"name": "Yandex", "url": f"https://yandex.com/images/search?source=imageurl&url={encoded_url}"},
+            {"name": "Bing", "url": f"https://www.bing.com/images/search?view=detailv2&iss=sbiupload&FORM=IRSBIS&sbisrc={encoded_url}"},
+        ]
+    
+    return {
+        "image_url": image_url or "[feltöltött kép]",
+        "services": services,
+        "note": "Kattints a linkre, vagy feltöltsd a képet az oldalakon"
+    }
 
 def parse_exif(data: bytes) -> Optional[dict]:
     """EXIF from JPEG (APP1) or raw TIFF bytes: {'fields': [(name, value)], 'gps': (lat, lon) | None}.
@@ -7245,6 +7282,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="ioc" data-desc="IP-k, domainek, hash-ek, CVE-k egy szövegből"><svg class="i"><use href="#i-shield"/></svg>IOC-kinyerő</button>
   <button data-tab="url" data-desc="Gyanús link? Adathalászat-jelek, kockázat"><svg class="i"><use href="#i-link"/></svg>URL-elemző</button>
   <button data-tab="exif" data-desc="Kép metaadatai: kamera, dátum, GPS"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
+  <button data-tab="reverse-image" data-desc="Fordított képkeresés: Google, TinEye, Yandex, Bing"><svg class="i"><use href="#i-search"/></svg>Képkeresés</button>
   <button data-tab="hash" data-desc="MD5 / SHA fájlra vagy szövegre"><svg class="i"><use href="#i-hash"/></svg>Hash</button>
   <button data-tab="codec" data-desc="Base64, URL, hex, JWT dekódolása"><svg class="i"><use href="#i-code"/></svg>Kódolás</button>
   <button data-tab="time" data-desc="Unix, FILETIME, dátumok, időzónák"><svg class="i"><use href="#i-clock"/></svg>Időbélyeg</button>
@@ -7482,6 +7520,20 @@ nav.side button:hover{padding-left:16px}
   <div class="panel"><label for="url-q">URL</label><input id="url-q" placeholder="hxxps://login-paypal[.]secure-update.xyz/?next=…" autocomplete="off" spellcheck="false" inputmode="url"></div>
   <p class="msg" id="url-msg"></p>
   <div id="url-out"></div>
+</section>
+
+<section id="tab-reverse-image" hidden>
+  <div class="sec-head"><h2>Fordított képkeresés</h2>
+    <p>Keress meg egy képet az interneten: hol jelenik meg, kik használják, honnan ered. Google, TinEye, Yandex, Bing egyidejű keresés.</p></div>
+  <form class="panel" id="rev-form">
+    <div class="row">
+      <div><label for="rev-url">Kép URL-je</label><input id="rev-url" type="url" placeholder="https://example.com/kép.jpg" autocomplete="off"></div>
+      <div><label for="rev-file">Vagy feltöltés</label><input id="rev-file" type="file" accept="image/*"></div>
+    </div>
+    <div class="acts"><button type="submit" class="btn primary" id="rev-go">Keresés</button></div>
+  </form>
+  <p class="msg" id="rev-msg"></p>
+  <div id="rev-out"></div>
 </section>
 
 <section id="tab-hash" hidden>
@@ -9239,6 +9291,36 @@ function stripCard(f, bytes) {
   return card;
 }
 function fmtSize(b) { return b < 1024 ? b + " B" : b < 1048576 ? (b / 1024).toFixed(1) + " KB" : (b / 1048576).toFixed(2) + " MB"; }
+async function reverseImageSearch() {
+  const url = $("rev-url").value.trim(), file = $("rev-file").files[0];
+  const out = $("rev-out"), msg = $("rev-msg"), t = ticket("rev");
+  out.replaceChildren(); msg.textContent = "";
+  if (!url && !file) { msg.className = "msg"; msg.textContent = "Adj meg URL-t vagy feltöltsd a képet."; return; }
+  try {
+    let qs = "";
+    if (file) {
+      const buf = new Uint8Array(await file.slice(0, 10 * 1024 * 1024).arrayBuffer());
+      qs = `/api/reverse?url=${enc(file.name)}`;  // Placeholder - server should handle file upload
+      msg.className = "msg okmsg"; msg.textContent = "Képfeltöltés nem támogatott az API-n, de itt az összes keresőre linket!";
+    } else {
+      qs = `/api/reverse?url=${enc(url)}`;
+    }
+    const d = await api(qs);
+    if (stale("rev", t)) return;
+    msg.className = "msg okmsg"; msg.textContent = d.image_url;
+    const c = el("div", "card");
+    c.appendChild(el("div", "cat", "Keresők"));
+    for (const s of d.services) {
+      const a = el("a", "link-card", s.name);
+      a.href = s.url; a.target = "_blank"; a.rel = "noopener";
+      c.appendChild(a);
+    }
+    out.appendChild(c);
+    const note = el("p", "note", d.note);
+    out.appendChild(note);
+  } catch (e) { if (!stale("rev", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+}
+
 async function readExifFile() {
   const f = $("exif-file").files[0], out = $("exif-out"), msg = $("exif-msg");
   out.replaceChildren(); msg.textContent = "";
@@ -10134,6 +10216,7 @@ async function init() {
   $("recon-domain").addEventListener("input", () => debounce("recon", () => loadLinks("recon")));
   $("uname").addEventListener("input", () => debounce("user", () => loadLinks("user")));
   $("us-go").addEventListener("click", userScan);
+  $("rev-form").addEventListener("submit", (e) => { e.preventDefault(); reverseImageSearch(); });
   $("sun-form").addEventListener("submit", sunCalc);
   $("sun-here").addEventListener("click", sunHere);
   { const n = new Date(), p = (x) => String(x).padStart(2, "0"); $("sun-date").value = `${n.getFullYear()}-${p(n.getMonth() + 1)}-${p(n.getDate())}`; }
@@ -11318,6 +11401,25 @@ def cli_main():
         ok(f"{len(r['found'])} találat · {r['checked']}/{r['total']} oldal ellenőrizve · {r['failed']} nem válaszolt")
         print(f"  {C.GRAY}Forrás: {r['source']}. Ugyanaz a név nem biztos, hogy ugyanaz az ember.{C.RESET}")
         return 0 if r["found"] else 2
+    if cmd == "--reverse-image":
+        if len(args) < 2: err("Használat: --reverse-image <kép-vagy-URL>"); return 1
+        # Try as URL first
+        if args[1].startswith(("http://", "https://")):
+            r = reverse_image_search(image_url=args[1])
+        else:
+            # Try as file
+            try:
+                with open(args[1], "rb") as f:
+                    data = f.read(64 * 1024 * 1024)
+                r = reverse_image_search(image_data=data)
+            except OSError as e:
+                err(f"Fájl olvasási hiba: {e}"); return 1
+        if "error" in r: err(r["error"]); return 1
+        print(f"  Képkeresés: {r['image_url']}")
+        for svc in r["services"]:
+            print(f"  → {svc['name']}: {svc['url'][:80]}...")
+        return 0
+
     if cmd == "--screenshot":
         if len(args) < 2: err("A(z) --screenshot kapcsolóhoz cím kell."); return 1
         r = site_screenshot(args[1])
