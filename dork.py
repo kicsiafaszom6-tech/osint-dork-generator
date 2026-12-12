@@ -8180,7 +8180,7 @@ const UI_KEY = "osint-ui", UI_DEFAULT = {theme: "dark", size: 100, contrast: fal
 const UI_BG = {dark: "#0b1017", black: "#000000", dim: "#1d232b", warm: "#17120d", light: "#f6f8fb", sepia: "#f4ecd8"};
 function uiLoad() {
   try { const v = JSON.parse(localStorage.getItem(UI_KEY) || "{}"); return Object.assign({}, UI_DEFAULT, v && typeof v === "object" ? v : {}); }
-  catch (_) { return Object.assign({}, UI_DEFAULT); }
+  catch (e) { console.warn("Failed to load UI settings:", e); return Object.assign({}, UI_DEFAULT); }
 }
 function uiApply(ui) {
   const r = document.documentElement;
@@ -9676,7 +9676,7 @@ function copyBtn(text) {
   b.type = "button";
   b.addEventListener("click", async () => {
     try { await navigator.clipboard.writeText(text); }
-    catch (_) { const t = el("textarea"); t.value = text; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); }
+    catch (_) { navigator.clipboard.writeText(text).catch(e => console.error("Copy failed:", e)); }
     const label = b.textContent;
     b.textContent = "Másolva ✓"; setTimeout(() => (b.textContent = label), 1500);
   });
@@ -9700,10 +9700,10 @@ function dorkCard(d) {
 const FAV_KEY = "osint-vault-favs";
 function favs() {
   try { const v = JSON.parse(localStorage.getItem(FAV_KEY) || "[]"); return Array.isArray(v) ? v.filter((x) => x && typeof x.dork === "string") : []; }
-  catch (_) { return []; }
+  catch (e) { console.warn("Failed to load favorites:", e); return []; }
 }
 function saveFavs(list) {
-  try { localStorage.setItem(FAV_KEY, JSON.stringify(list)); return true; } catch (_) { return false; }
+  try { localStorage.setItem(FAV_KEY, JSON.stringify(list)); return true; } catch (e) { console.warn("Failed to save favorites:", e); return false; }
 }
 const isFav = (dork) => favs().some((f) => f.dork === dork);
 function favBtn(d) {
