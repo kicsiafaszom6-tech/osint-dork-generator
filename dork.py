@@ -8383,6 +8383,23 @@ html{scroll-behavior:smooth}
 .monitor-status{display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:6px;background:var(--surface-2);font-size:13px;animation:slideUp .3s ease-out}
 .monitor-status.active::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);animation:pulse 2s ease-in-out infinite}
 
+/* ── security audit styles ── */
+#audit-progress{animation:slideUp .3s ease-out}
+#audit-bar{animation:pulse .4s ease-in-out infinite;box-shadow:0 0 8px var(--accent)}
+.audit-finding{padding:10px 12px;border-radius:8px;margin:8px 0;border-left:3px solid var(--line-strong);animation:slideUp .4s ease-out;transition:all .2s}
+.audit-finding.critical{border-left-color:var(--err);background:color-mix(in srgb,var(--err) 10%,transparent)}
+.audit-finding.high{border-left-color:var(--warn);background:color-mix(in srgb,var(--warn) 10%,transparent)}
+.audit-finding.medium{border-left-color:#0369a1;background:color-mix(in srgb,#0369a1 10%,transparent)}
+.audit-finding.low{border-left-color:var(--ok);background:color-mix(in srgb,var(--ok) 10%,transparent)}
+.audit-finding:hover{transform:translateX(2px);box-shadow:0 2px 8px rgba(0,0,0,.1)}
+.severity-badge{display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;text-transform:uppercase}
+.severity-badge.critical{background:var(--err);color:#fff}
+.severity-badge.high{background:var(--warn);color:#000}
+.severity-badge.medium{background:#0369a1;color:#fff}
+.severity-badge.low{background:var(--ok);color:#000}
+#audit-results{display:grid;gap:8px;margin-top:12px;animation:fadeIn .4s ease-out}
+#audit-export{animation:slideUp .4s cubic-bezier(.34,1.56,.64,1)}
+
 /* ── top bar ── */
 .top{position:sticky;top:0;z-index:20;
   padding:12px 20px;padding-top:max(12px,env(safe-area-inset-top));
@@ -8851,6 +8868,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="graph" data-desc="Személyek, címek, domainek kapcsolatai egy ábrán, idővonallal, riporttal"><svg class="i"><use href="#i-graph"/></svg>Kapcsolati ábra</button>
   <button data-tab="notes" data-desc="Időbélyeges nyomozási jegyzetek"><svg class="i"><use href="#i-note"/></svg>Napló</button>
   <button data-tab="stats" data-desc="Keresési statisztika, története és elemzés"><svg class="i"><use href="#i-chart"/></svg>Statisztika</button>
+  <button data-tab="audit" data-desc="Security audit, bug bounty, OWASP top 10, HackerOne export"><svg class="i"><use href="#i-shield"/></svg>Bug Bounty Audit</button>
   <button data-tab="tips" data-desc="Tanácsok és legjobb gyakorlatok az OSINT kereséshez"><svg class="i"><use href="#i-info"/></svg>Tippek</button>
   <button data-tab="ref" data-desc="Módszertan, eszközök, jogi háttér"><svg class="i"><use href="#i-book"/></svg>Tudástár</button>
   <button data-tab="export" data-desc="Dorkok letöltése txt / md / csv / json"><svg class="i"><use href="#i-down"/></svg>Export</button>
@@ -9488,6 +9506,47 @@ nav.side button:hover{padding-left:16px}
   <div class="panel">
     <span class="cat">Utolsó keresések</span>
     <div class="list" id="stats-history"></div>
+  </div>
+</section>
+
+<section id="tab-audit" hidden>
+  <div class="sec-head"><h2>Bug Bounty & Security Audit</h2>
+    <p>Átfogó biztonsági audit bármely weboldalra. OWASP top 10, API biztonsága, adatszivárgás, mobiloptimálás, accessibility, performance – részletes riporttal exportálható HackerOne / BugCrowd számára. Minden a böngésződben fut, semmi nem hagyja el a gépet.</p></div>
+  <div class="panel">
+    <div class="row">
+      <div><label for="audit-url">Cél weboldal URL-je</label><input id="audit-url" type="url" placeholder="https://target-website.com" autocomplete="off" spellcheck="false"></div>
+      <div><label for="audit-depth">Audit mélysége</label><select id="audit-depth">
+        <option value="quick">Gyors (1 percen belül)</option>
+        <option value="standard" selected>Standard (5 perc)</option>
+        <option value="deep">Mélyre menő (15 perc)</option>
+      </select></div>
+    </div>
+    <label for="audit-code">Vagy HTML/JavaScript kód direktben</label>
+    <textarea id="audit-code" rows="6" placeholder="&lt;!DOCTYPE html&gt;&#10;&lt;html&gt;&#10;..." spellcheck="false"></textarea>
+    <div class="acts">
+      <button type="button" class="btn primary" id="audit-go">Audit indítása</button>
+      <button type="button" class="btn small" id="audit-stop">Leállítás</button>
+    </div>
+  </div>
+  <p class="msg" id="audit-msg"></p>
+  <div id="audit-out">
+    <div id="audit-progress" hidden style="margin:20px 0">
+      <div style="font-size:13px;color:var(--mute);margin-bottom:8px">Audit folyamata...</div>
+      <div style="height:6px;border-radius:3px;background:var(--surface-2);overflow:hidden">
+        <div id="audit-bar" style="height:100%;width:0%;background:var(--accent);transition:width .3s"></div>
+      </div>
+      <div style="font-size:12px;color:var(--faint);margin-top:6px" id="audit-status">Inicializálás...</div>
+    </div>
+    <div id="audit-results"></div>
+  </div>
+  <div id="audit-export" hidden style="margin-top:16px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2)">
+    <span class="cat">Export opciók</span>
+    <div class="acts" style="margin-top:8px">
+      <button type="button" class="btn small" id="audit-export-json">JSON (HackerOne)</button>
+      <button type="button" class="btn small" id="audit-export-html">HTML Report</button>
+      <button type="button" class="btn small" id="audit-export-md">Markdown</button>
+      <button type="button" class="btn small" id="audit-copy-report">Másolás</button>
+    </div>
   </div>
 </section>
 
