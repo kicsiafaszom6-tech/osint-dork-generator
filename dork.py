@@ -8252,7 +8252,7 @@ def action_update():
 # WEB — built-in web interface (python dork.py --serve)
 # ══════════════════════════════════════════════════════
 WEB_PAGE = r"""<!DOCTYPE html>
-<html lang="hu">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -8899,71 +8899,71 @@ nav.side button:hover{padding-left:16px}
 <div id="busy" hidden aria-hidden="true"><i></i></div>
 
 <div class="layout">
-<nav class="side" id="side" role="tablist" aria-label="Funkciók">
-  <button data-tab="home" aria-selected="true" data-desc="Minden funkció egy helyen"><svg class="i"><use href="#i-home"/></svg>Áttekintés</button>
-  <div class="nav-group" data-desc="Kész és saját keresések">Dorkok</div>
-  <button data-tab="dorks" data-desc="28 kész Google-dork, egy domainre szabva"><svg class="i"><use href="#i-search"/></svg>Dork-könyvtár</button>
-  <button data-tab="build" data-desc="Saját lekérdezés összerakása, hibák jelzése"><svg class="i"><use href="#i-build"/></svg>Builder és ellenőrző</button>
-  <button data-tab="fav" data-desc="Az elmentett dorkjaid"><svg class="i"><use href="#i-star"/></svg>Kedvencek</button>
-  <button data-tab="ops" data-desc="Mit tud a site:, filetype:, intitle: …"><svg class="i"><use href="#i-ops"/></svg>Operátorok</button>
-  <div class="nav-group" data-desc="Egy célpontról: domain, személy, szám">Felderítés</div>
-  <button data-tab="recon" data-desc="whois, DNS, tanúsítványok, archívum egy kattintással"><svg class="i"><use href="#i-globe"/></svg>Domain recon</button>
-  <button data-tab="subs" data-desc="Aldomainek valódi tanúsítványokból (crt.sh)"><svg class="i"><use href="#i-tree"/></svg>Aldomainek</button>
-  <button data-tab="archive" data-desc="Régi verziók és elfelejtett fájlok (Wayback)"><svg class="i"><use href="#i-archive"/></svg>Archívum</button>
-  <button data-tab="robots" data-desc="Rejtett útvonalak a robots.txt-ből és a sitemapből"><svg class="i"><use href="#i-robot"/></svg>robots.txt + sitemap</button>
-  <button data-tab="whois" data-desc="Ki regisztrálta, mikor, meddig – domain és IP"><svg class="i"><use href="#i-id"/></svg>WHOIS / RDAP</button>
-  <button data-tab="dns" data-desc="A, MX, NS, TXT, CAA rekordok, DNSSEC"><svg class="i"><use href="#i-dns"/></svg>DNS-rekordok</button>
-  <button data-tab="mailsec" data-desc="Hamisítható-e a feladó? SPF, DMARC, DKIM"><svg class="i"><use href="#i-mailsec"/></svg>E-mail-biztonság</button>
-  <button data-tab="typo" data-desc="Megtévesztő, elgépelt domainváltozatok"><svg class="i"><use href="#i-typo"/></svg>Typosquatting</button>
-  <button data-tab="user" data-desc="Létezik-e a fiók ~600 oldalon? Valódi ellenőrzés"><svg class="i"><use href="#i-user"/></svg>Felhasználónév</button>
-  <button data-tab="email" data-desc="Céges címformátumok egy névből"><svg class="i"><use href="#i-mail"/></svg>E-mail</button>
-  <button data-tab="phone" data-desc="Ország, szolgáltató, írásmódok, keresések"><svg class="i"><use href="#i-phone"/></svg>Telefonszám</button>
-  <button data-tab="ip" data-desc="Címtípus, hálózat-számítás, recon-linkek"><svg class="i"><use href="#i-net"/></svg>IP / CIDR</button>
-  <button data-tab="emc" data-desc="Létezik-e, fogad-e levelet, eldobható-e, breach, dark web"><svg class="i"><use href="#i-mail"/></svg>E-mail-cím vizsgálat</button>
-  <button data-tab="bulk" data-desc="100+ username, email, phone, crypto egyszerre"><svg class="i"><use href="#i-layers"/></svg>Tömeges keresés</button>
-  <button data-tab="darkweb" data-desc="Email, phone, username, crypto mention-ek dark web-en"><svg class="i"><use href="#i-eye"/></svg>Dark Web Mention</button>
-  <button data-tab="tko" data-desc="Gazdátlan aldomain, amit bárki átvehet"><svg class="i"><use href="#i-tree"/></svg>Aldomain-átvétel</button>
-  <button data-tab="tls" data-desc="Tanúsítvány: kiadó, lejárat, más domainek rajta"><svg class="i"><use href="#i-lock"/></svg>TLS-tanúsítvány</button>
-  <button data-tab="fico" data-desc="Ugyanaz az ikon más szervereken (Shodan, FOFA)"><svg class="i"><use href="#i-image"/></svg>Favicon-lenyomat</button>
-  <div class="nav-group" data-desc="Amit már megtaláltál: linkek, fájlok, adatok">Elemzés</div>
-  <button data-tab="webcheck" data-desc="Valódi hibák egy weboldalon, bizonyítékkal"><svg class="i"><use href="#i-scan"/></svg>Weboldal-ellenőrző</button>
-  <button data-tab="ioc" data-desc="IP-k, domainek, hash-ek, CVE-k egy szövegből"><svg class="i"><use href="#i-shield"/></svg>IOC-kinyerő</button>
-  <button data-tab="url" data-desc="Gyanús link? Adathalászat-jelek, kockázat"><svg class="i"><use href="#i-link"/></svg>URL-elemző</button>
-  <button data-tab="exif" data-desc="Kép metaadatai: kamera, dátum, GPS"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
-  <button data-tab="reverse-image" data-desc="Fordított képkeresés: Google, TinEye, Yandex, Bing"><svg class="i"><use href="#i-search"/></svg>Képkeresés</button>
-  <button data-tab="hash" data-desc="MD5 / SHA fájlra vagy szövegre"><svg class="i"><use href="#i-hash"/></svg>Hash</button>
-  <button data-tab="codec" data-desc="Base64, URL, hex, JWT dekódolása"><svg class="i"><use href="#i-code"/></svg>Kódolás</button>
-  <button data-tab="time" data-desc="Unix, FILETIME, dátumok, időzónák"><svg class="i"><use href="#i-clock"/></svg>Időbélyeg</button>
-  <div class="nav-group" data-desc="Ellenőrzés és bizonyítékok">Vizsgálat</div>
-  <button data-tab="report" data-desc="Minden ellenőrzés egy domainre, letölthető riport"><svg class="i"><use href="#i-book"/></svg>Teljes domain-riport</button>
-  <button data-tab="pw" data-desc="Erős-e, és kiszivárgott-e már valahol"><svg class="i"><use href="#i-key"/></svg>Jelszó-ellenőrző</button>
-  <button data-tab="mh" data-desc="Honnan jött a levél valójában? Adathalász-jelek"><svg class="i"><use href="#i-mailsec"/></svg>E-mail fejléc</button>
-  <button data-tab="geo" data-desc="Koordináta → 10 térkép, Plus Code, távolság"><svg class="i"><use href="#i-pin"/></svg>Koordináták</button>
-  <button data-tab="sun" data-desc="Mikor készült a fotó? Nap állása, árnyékhossz, napkelte"><svg class="i"><use href="#i-shadow"/></svg>Nap és árnyék</button>
-  <button data-tab="crypto" data-desc="BTC, ETH, TRX … cím: érvényes-e, hol nézd meg"><svg class="i"><use href="#i-coin"/></svg>Kriptó-cím</button>
-  <button data-tab="iban" data-desc="Bankszámlaszám ellenőrzése, magyar bank"><svg class="i"><use href="#i-bank"/></svg>IBAN</button>
-  <button data-tab="img" data-desc="Hol szerepel még ez a kép? 5 kereső"><svg class="i"><use href="#i-eye"/></svg>Fordított képkeresés</button>
-  <button data-tab="ua" data-desc="Böngésző, rendszer, eszköz – ember vagy bot?"><svg class="i"><use href="#i-device"/></svg>User-Agent</button>
-  <button data-tab="idt" data-desc="Mikor készült a poszt / fiók? Discord, X, TikTok"><svg class="i"><use href="#i-clock"/></svg>ID → időpont</button>
-  <button data-tab="txt" data-desc="Láthatatlan karakterek, cirill „a”, rejtett üzenet"><svg class="i"><use href="#i-eye"/></svg>Rejtett szöveg</button>
-  <button data-tab="evid" data-desc="Hash + metaadat igazolás, oldal archiválása"><svg class="i"><use href="#i-seal"/></svg>Bizonyíték-mentés</button>
-  <div class="nav-group" data-desc="Cicada 3301 szintű rejtvények: titkosítás, rúnák, rejtett adat">Rejtvény-labor</div>
-  <button data-tab="pz" data-desc="Caesar, Vigenère, XOR, Base64, Morse – automatikus törés"><svg class="i"><use href="#i-puzzle"/></svg>Titkosítás-törő</button>
-  <button data-tab="rune" data-desc="Liber Primus rúnák, prímszámok, eltolások"><svg class="i"><use href="#i-rune"/></svg>Rúnák (Gematria Primus)</button>
-  <button data-tab="pgp" data-desc="Ki írta alá, mikor, melyik kulccsal"><svg class="i"><use href="#i-key"/></svg>PGP-elemző</button>
-  <button data-tab="stg" data-desc="Rejtett adat képben: a vége után, metaadatban, biteken"><svg class="i"><use href="#i-eye"/></svg>Szteganográfia</button>
-  <div class="nav-group" data-desc="Jegyzetek, háttértudás, mentés">Munka</div>
-  <button data-tab="graph" data-desc="Személyek, címek, domainek kapcsolatai egy ábrán, idővonallal, riporttal"><svg class="i"><use href="#i-graph"/></svg>Kapcsolati ábra</button>
-  <button data-tab="notes" data-desc="Időbélyeges nyomozási jegyzetek"><svg class="i"><use href="#i-note"/></svg>Napló</button>
-  <button data-tab="stats" data-desc="Keresési statisztika, története és elemzés"><svg class="i"><use href="#i-chart"/></svg>Statisztika</button>
+<nav class="side" id="side" role="tablist" aria-label="Features">
+  <button data-tab="home" aria-selected="true" data-desc="Every tool in one place"><svg class="i"><use href="#i-home"/></svg>Overview</button>
+  <div class="nav-group" data-desc="Ready-made and custom searches">Dorks</div>
+  <button data-tab="dorks" data-desc="28 ready-made Google dorks, tailored to a domain"><svg class="i"><use href="#i-search"/></svg>Dork library</button>
+  <button data-tab="build" data-desc="Build your own query, with error checks"><svg class="i"><use href="#i-build"/></svg>Builder & linter</button>
+  <button data-tab="fav" data-desc="Your saved dorks"><svg class="i"><use href="#i-star"/></svg>Favorites</button>
+  <button data-tab="ops" data-desc="What site:, filetype:, intitle: … can do"><svg class="i"><use href="#i-ops"/></svg>Operators</button>
+  <div class="nav-group" data-desc="About one target: domain, person, number">Reconnaissance</div>
+  <button data-tab="recon" data-desc="whois, DNS, certificates, archive in one click"><svg class="i"><use href="#i-globe"/></svg>Domain recon</button>
+  <button data-tab="subs" data-desc="Subdomains from real certificates (crt.sh)"><svg class="i"><use href="#i-tree"/></svg>Subdomains</button>
+  <button data-tab="archive" data-desc="Old versions and forgotten files (Wayback)"><svg class="i"><use href="#i-archive"/></svg>Archive</button>
+  <button data-tab="robots" data-desc="Hidden paths from robots.txt and the sitemap"><svg class="i"><use href="#i-robot"/></svg>robots.txt + sitemap</button>
+  <button data-tab="whois" data-desc="Who registered it, when, until when – domain and IP"><svg class="i"><use href="#i-id"/></svg>WHOIS / RDAP</button>
+  <button data-tab="dns" data-desc="A, MX, NS, TXT, CAA records, DNSSEC"><svg class="i"><use href="#i-dns"/></svg>DNS records</button>
+  <button data-tab="mailsec" data-desc="Can the sender be spoofed? SPF, DMARC, DKIM"><svg class="i"><use href="#i-mailsec"/></svg>Email security</button>
+  <button data-tab="typo" data-desc="Deceptive, misspelled domain variants"><svg class="i"><use href="#i-typo"/></svg>Typosquatting</button>
+  <button data-tab="user" data-desc="Does the account exist on ~600 sites? Real check"><svg class="i"><use href="#i-user"/></svg>Username</button>
+  <button data-tab="email" data-desc="Corporate address formats from a name"><svg class="i"><use href="#i-mail"/></svg>Email</button>
+  <button data-tab="phone" data-desc="Country, carrier, notations, searches"><svg class="i"><use href="#i-phone"/></svg>Phone number</button>
+  <button data-tab="ip" data-desc="Address type, subnet math, recon links"><svg class="i"><use href="#i-net"/></svg>IP / CIDR</button>
+  <button data-tab="emc" data-desc="Does it exist, receive mail, disposable, breach, dark web"><svg class="i"><use href="#i-mail"/></svg>Email address check</button>
+  <button data-tab="bulk" data-desc="100+ usernames, emails, phones, crypto at once"><svg class="i"><use href="#i-layers"/></svg>Bulk search</button>
+  <button data-tab="darkweb" data-desc="Email, phone, username, crypto mentions on the dark web"><svg class="i"><use href="#i-eye"/></svg>Dark Web Mention</button>
+  <button data-tab="tko" data-desc="Orphaned subdomain anyone can take over"><svg class="i"><use href="#i-tree"/></svg>Subdomain takeover</button>
+  <button data-tab="tls" data-desc="Certificate: issuer, expiry, other domains on it"><svg class="i"><use href="#i-lock"/></svg>TLS certificate</button>
+  <button data-tab="fico" data-desc="Same icon on other servers (Shodan, FOFA)"><svg class="i"><use href="#i-image"/></svg>Favicon fingerprint</button>
+  <div class="nav-group" data-desc="What you've already found: links, files, data">Analysis</div>
+  <button data-tab="webcheck" data-desc="Real issues on a website, with evidence"><svg class="i"><use href="#i-scan"/></svg>Website scanner</button>
+  <button data-tab="ioc" data-desc="IPs, domains, hashes, CVEs from text"><svg class="i"><use href="#i-shield"/></svg>IOC extractor</button>
+  <button data-tab="url" data-desc="Suspicious link? Phishing signs, risk"><svg class="i"><use href="#i-link"/></svg>URL analyzer</button>
+  <button data-tab="exif" data-desc="Image metadata: camera, date, GPS"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
+  <button data-tab="reverse-image" data-desc="Reverse image search: Google, TinEye, Yandex, Bing"><svg class="i"><use href="#i-search"/></svg>Image search</button>
+  <button data-tab="hash" data-desc="MD5 / SHA for a file or text"><svg class="i"><use href="#i-hash"/></svg>Hash</button>
+  <button data-tab="codec" data-desc="Decode Base64, URL, hex, JWT"><svg class="i"><use href="#i-code"/></svg>Encoding</button>
+  <button data-tab="time" data-desc="Unix, FILETIME, dates, time zones"><svg class="i"><use href="#i-clock"/></svg>Timestamp</button>
+  <div class="nav-group" data-desc="Verification and evidence">Investigation</div>
+  <button data-tab="report" data-desc="Every check on one domain, downloadable report"><svg class="i"><use href="#i-book"/></svg>Full domain report</button>
+  <button data-tab="pw" data-desc="Is it strong, and has it leaked anywhere"><svg class="i"><use href="#i-key"/></svg>Password checker</button>
+  <button data-tab="mh" data-desc="Where did the email really come from? Phishing signs"><svg class="i"><use href="#i-mailsec"/></svg>Email header</button>
+  <button data-tab="geo" data-desc="Coordinate → 10 maps, Plus Code, distance"><svg class="i"><use href="#i-pin"/></svg>Coordinates</button>
+  <button data-tab="sun" data-desc="When was the photo taken? Sun position, shadow length, sunrise"><svg class="i"><use href="#i-shadow"/></svg>Sun & shadow</button>
+  <button data-tab="crypto" data-desc="BTC, ETH, TRX … address: is it valid, where to check"><svg class="i"><use href="#i-coin"/></svg>Crypto address</button>
+  <button data-tab="iban" data-desc="Bank account validation, bank identification"><svg class="i"><use href="#i-bank"/></svg>IBAN</button>
+  <button data-tab="img" data-desc="Where else does this image appear? 5 engines"><svg class="i"><use href="#i-eye"/></svg>Reverse image search</button>
+  <button data-tab="ua" data-desc="Browser, OS, device – human or bot?"><svg class="i"><use href="#i-device"/></svg>User-Agent</button>
+  <button data-tab="idt" data-desc="When was the post / account created? Discord, X, TikTok"><svg class="i"><use href="#i-clock"/></svg>ID → timestamp</button>
+  <button data-tab="txt" data-desc="Invisible characters, Cyrillic 'a', hidden message"><svg class="i"><use href="#i-eye"/></svg>Hidden text</button>
+  <button data-tab="evid" data-desc="Hash + metadata certificate, page archiving"><svg class="i"><use href="#i-seal"/></svg>Evidence capture</button>
+  <div class="nav-group" data-desc="Cicada 3301-level puzzles: ciphers, runes, hidden data">Puzzle lab</div>
+  <button data-tab="pz" data-desc="Caesar, Vigenère, XOR, Base64, Morse – automatic cracking"><svg class="i"><use href="#i-puzzle"/></svg>Cipher cracker</button>
+  <button data-tab="rune" data-desc="Liber Primus runes, primes, shifts"><svg class="i"><use href="#i-rune"/></svg>Runes (Gematria Primus)</button>
+  <button data-tab="pgp" data-desc="Who signed it, when, with which key"><svg class="i"><use href="#i-key"/></svg>PGP analyzer</button>
+  <button data-tab="stg" data-desc="Hidden data in an image: after EOF, in metadata, in bits"><svg class="i"><use href="#i-eye"/></svg>Steganography</button>
+  <div class="nav-group" data-desc="Notes, background, saving">Workspace</div>
+  <button data-tab="graph" data-desc="Links between people, addresses, domains on a graph, with timeline and report"><svg class="i"><use href="#i-graph"/></svg>Relationship graph</button>
+  <button data-tab="notes" data-desc="Timestamped investigation notes"><svg class="i"><use href="#i-note"/></svg>Journal</button>
+  <button data-tab="stats" data-desc="Search statistics, history and analysis"><svg class="i"><use href="#i-chart"/></svg>Statistics</button>
   <button data-tab="audit" data-desc="Security audit, bug bounty, OWASP top 10, HackerOne export"><svg class="i"><use href="#i-shield"/></svg>Bug Bounty Audit</button>
-  <button data-tab="tips" data-desc="Tanácsok és legjobb gyakorlatok az OSINT kereséshez"><svg class="i"><use href="#i-info"/></svg>Tippek</button>
-  <button data-tab="ref" data-desc="Módszertan, eszközök, jogi háttér"><svg class="i"><use href="#i-book"/></svg>Tudástár</button>
-  <button data-tab="export" data-desc="Dorkok letöltése txt / md / csv / json"><svg class="i"><use href="#i-down"/></svg>Export</button>
-  <button data-tab="health" data-desc="Minden forrás működik? Automatikus javítás"><svg class="i"><use href="#i-pulse"/></svg>Rendszerállapot</button>
-  <button data-tab="kb" data-desc="Billentyűparancsok és gyors útmutató"><svg class="i"><use href="#i-key"/></svg>Billentyűparancsok</button>
-  <button data-tab="ui" data-desc="Sötét / világos téma, betűméret, kontraszt"><svg class="i"><use href="#i-gear"/></svg>Megjelenés</button>
-  <a class="logout" id="logout" href="/logout" hidden><svg class="i"><use href="#i-arrow"/></svg>Kilépés</a>
+  <button data-tab="tips" data-desc="Tips and best practices for OSINT"><svg class="i"><use href="#i-info"/></svg>Tips</button>
+  <button data-tab="ref" data-desc="Methodology, tools, legal background"><svg class="i"><use href="#i-book"/></svg>Knowledge base</button>
+  <button data-tab="export" data-desc="Download dorks as txt / md / csv / json"><svg class="i"><use href="#i-down"/></svg>Export</button>
+  <button data-tab="health" data-desc="Are all sources working? Automatic repair"><svg class="i"><use href="#i-pulse"/></svg>System status</button>
+  <button data-tab="kb" data-desc="Keyboard shortcuts and quick guide"><svg class="i"><use href="#i-key"/></svg>Keyboard shortcuts</button>
+  <button data-tab="ui" data-desc="Dark / light theme, font size, contrast"><svg class="i"><use href="#i-gear"/></svg>Appearance</button>
+  <a class="logout" id="logout" href="/logout" hidden><svg class="i"><use href="#i-arrow"/></svg>Log out</a>
 </nav>
 <div class="scrim" id="scrim" hidden></div>
 
@@ -8971,9 +8971,9 @@ nav.side button:hover{padding-left:16px}
 <div class="crumb" id="crumb" hidden></div>
 <section id="tab-home">
   <div class="hero">
-    <h1>Mit szeretnél kideríteni?</h1>
-    <p>Nyílt forrású felderítés (OSINT) egy helyen: kész keresések, célpont-felderítés és elemző eszközök. Minden a te gépeden fut; a kereséseket a választott keresőben nyitja meg.</p>
-    <div class="home-search"><svg class="i"><use href="#i-search"/></svg><input id="home-q" type="search" placeholder="Funkció keresése: telefonszám, kép, link, hash…" autocomplete="off" aria-label="Funkció keresése"></div>
+    <h1>What do you want to find out?</h1>
+    <p>Open-source intelligence (OSINT) in one place: ready-made searches, target reconnaissance and analysis tools. Everything runs on your own machine; searches open in the search engine you choose.</p>
+    <div class="home-search"><svg class="i"><use href="#i-search"/></svg><input id="home-q" type="search" placeholder="Search a tool: phone number, image, link, hash…" autocomplete="off" aria-label="Search a tool"></div>
   </div>
   <div id="recent"></div>
   <div id="home-groups"></div>
@@ -8981,11 +8981,11 @@ nav.side button:hover{padding-left:16px}
 </section>
 
 <section id="tab-dorks" hidden>
-  <div class="sec-head"><h2>Dork-könyvtár</h2>
-    <p>28 válogatott Google-dork hat kategóriában. Adj meg egy domaint, és mindegyiket rászabja.</p></div>
+  <div class="sec-head"><h2>Dork library</h2>
+    <p>28 hand-picked Google dorks in six categories. Enter a domain and it tailors each one.</p></div>
   <div class="panel row">
-    <div><label for="target">Cél domain (opcionális)</label><input id="target" placeholder="example.com" autocomplete="off" inputmode="url"></div>
-    <div><label for="q">Szűrés</label><input id="q" type="search" placeholder="password, pdf, S3…" autocomplete="off"></div>
+    <div><label for="target">Target domain (optional)</label><input id="target" placeholder="example.com" autocomplete="off" inputmode="url"></div>
+    <div><label for="q">Filter</label><input id="q" type="search" placeholder="password, pdf, S3…" autocomplete="off"></div>
   </div>
   <p class="msg" id="dorks-msg"></p>
   <div class="list" id="dorks-list"></div>
@@ -8993,75 +8993,75 @@ nav.side button:hover{padding-left:16px}
 
 <section id="tab-build" hidden>
   <div class="sec-head"><h2>Dork builder</h2>
-    <p>Töltsd ki, amire szükséged van; a lekérdezés gépelés közben áll össze.</p></div>
+    <p>Fill in what you need; the query builds as you type.</p></div>
   <form id="build-form" class="panel row" autocomplete="off">
     <div><label>site:</label><input name="site" placeholder="example.com"></div>
     <div><label>filetype:</label><input name="filetype" placeholder="pdf"></div>
     <div><label>intitle:</label><input name="intitle" placeholder="index of"></div>
     <div><label>inurl:</label><input name="inurl" placeholder="admin"></div>
-    <div><label>"pontos kifejezés"</label><input name="phrase"></div>
-    <div><label>OR alternatíva</label><input name="or_"></div>
-    <div><label>kizárandó szavak (vesszővel)</label><input name="exclude"></div>
-    <div><label>extra szöveg</label><input name="extra"></div>
+    <div><label>"exact phrase"</label><input name="phrase"></div>
+    <div><label>OR alternative</label><input name="or_"></div>
+    <div><label>excluded words (comma-separated)</label><input name="exclude"></div>
+    <div><label>extra text</label><input name="extra"></div>
   </form>
-  <div class="card"><div class="desc">Eredmény</div><code id="build-out">—</code>
+  <div class="card"><div class="desc">Result</div><code id="build-out">—</code>
     <ul class="issues" id="build-issues"></ul>
     <div class="acts" id="build-acts" hidden></div></div>
-  <div class="panel" style="margin-top:14px"><label for="lint-q">Meglévő lekérdezés ellenőrzése</label>
-    <input id="lint-q" placeholder='pl. site: example.com cache:example.com "nyitott' autocomplete="off" spellcheck="false">
+  <div class="panel" style="margin-top:14px"><label for="lint-q">Check an existing query</label>
+    <input id="lint-q" placeholder='e.g. site: example.com cache:example.com "open' autocomplete="off" spellcheck="false">
     <ul class="issues" id="lint-out"></ul></div>
 </section>
 
 <section id="tab-recon" hidden>
   <div class="sec-head"><h2>Domain recon</h2>
-    <p>Passzív források egy domainhez: archívumok, tanúsítványok, DNS, technológiák. A célt nem éri forgalom.</p></div>
+    <p>Passive sources for a domain: archives, certificates, DNS, technologies. No traffic reaches the target.</p></div>
   <div class="panel"><label for="recon-domain">Domain</label><input id="recon-domain" placeholder="example.com" autocomplete="off" inputmode="url"></div>
   <p class="msg" id="recon-msg"></p><div class="list" id="recon-list"></div>
 </section>
 
 <section id="tab-user" hidden>
-  <div class="sec-head"><h2>Felhasználónév</h2>
-    <p>Valódi ellenőrzés kb. 600 oldalon (létezik-e a fiók), és gyors profil-linkek 14 nagy platformra.</p></div>
-  <div class="panel"><label for="uname">Felhasználónév</label><input id="uname" placeholder="john_doe" autocomplete="off" autocapitalize="off">
+  <div class="sec-head"><h2>Username</h2>
+    <p>Real check across ~600 sites (does the account exist), plus quick profile links for 14 major platforms.</p></div>
+  <div class="panel"><label for="uname">Username</label><input id="uname" placeholder="john_doe" autocomplete="off" autocapitalize="off">
     <div class="row us-row">
-      <div><label for="us-cat">Valódi ellenőrzés: létezik-e a fiók?</label><select id="us-cat">
-          <option value="">Minden kategória (~600 oldal)</option>
-          <option value="social">Közösségi</option>
-          <option value="coding">Programozás</option>
-          <option value="tech">Technológia</option>
-          <option value="gaming">Játék</option>
-          <option value="hobby">Hobbi</option>
-          <option value="music">Zene</option>
-          <option value="images">Képek</option>
-          <option value="video">Videó</option>
-          <option value="art">Művészet</option>
+      <div><label for="us-cat">Real check: does the account exist?</label><select id="us-cat">
+          <option value="">All categories (~600 sites)</option>
+          <option value="social">Social</option>
+          <option value="coding">Coding</option>
+          <option value="tech">Technology</option>
+          <option value="gaming">Gaming</option>
+          <option value="hobby">Hobby</option>
+          <option value="music">Music</option>
+          <option value="images">Images</option>
+          <option value="video">Video</option>
+          <option value="art">Art</option>
           <option value="blog">Blog</option>
-          <option value="business">Üzlet</option>
-          <option value="finance">Pénzügy</option>
-          <option value="shopping">Vásárlás</option>
-          <option value="dating">Társkereső</option>
-          <option value="news">Hírek</option>
-          <option value="political">Politika</option>
-          <option value="health">Egészség</option>
-          <option value="misc">Egyéb</option>
+          <option value="business">Business</option>
+          <option value="finance">Finance</option>
+          <option value="shopping">Shopping</option>
+          <option value="dating">Dating</option>
+          <option value="news">News</option>
+          <option value="political">Political</option>
+          <option value="health">Health</option>
+          <option value="misc">Misc</option>
         </select></div>
-      <div class="us-go"><button type="button" class="btn primary" id="us-go">Ellenőrzés</button></div>
+      <div class="us-go"><button type="button" class="btn primary" id="us-go">Check</button></div>
     </div>
-    <p class="note">Az oldalak saját, nyilvános „van ilyen profil” jelét nézi (WhatsMyName-lista), ezért a találat valódi profiloldal. Ugyanaz a név nem biztos, hogy ugyanaz az ember. 20–60 másodperc.</p></div>
+    <p class="note">It checks each site's own public 'profile exists' signal (the WhatsMyName list), so a hit is a real profile page. The same name is not necessarily the same person. 20–60 seconds.</p></div>
   <p class="msg" id="us-msg"></p><div id="us-out"></div>
   <p class="msg" id="user-msg"></p><div class="list" id="user-list"></div>
 </section>
 
 <section id="tab-ops" hidden>
-  <div class="sec-head"><h2>Operátorok</h2><p>A leggyakoribb keresőoperátorok példákkal.</p></div>
+  <div class="sec-head"><h2>Operators</h2><p>The most common search operators, with examples.</p></div>
   <div class="list" id="ops-list"></div>
 </section>
 
 <section id="tab-email" hidden>
-  <div class="sec-head"><h2>E-mail formátumok</h2>
-    <p>Lehetséges céges címek egy névből (ékezetmentesítve), kereső dorkokkal. Nem ellenőrzi, hogy léteznek-e.</p></div>
+  <div class="sec-head"><h2>Email formats</h2>
+    <p>Possible corporate addresses from a name (accents stripped), with search dorks. It does not check whether they exist.</p></div>
   <div class="panel row">
-    <div><label for="em-name">Név (Keresztnév Vezetéknév)</label><input id="em-name" placeholder="Péter Kovács" autocomplete="off"></div>
+    <div><label for="em-name">Name (First Last)</label><input id="em-name" placeholder="John Smith" autocomplete="off"></div>
     <div><label for="em-domain">Domain</label><input id="em-domain" placeholder="example.com" autocomplete="off" inputmode="url"></div>
   </div>
   <p class="msg" id="em-msg"></p>
@@ -9070,67 +9070,67 @@ nav.side button:hover{padding-left:16px}
 
 <section id="tab-whois" hidden>
   <div class="sec-head"><h2>WHOIS / RDAP</h2>
-    <p>Regisztrációs adatok a hivatalos RDAP-szolgáltatásokból: mikor regisztrálták (a nagyon új domain adathalász-jel), mikor jár le, ki a regisztrátor, hová lehet visszaélést bejelenteni. IP-címnél: a hálózat tulajdonosa és tartománya.</p></div>
-  <form class="panel" id="whois-form"><label for="whois-q">Domain vagy IP-cím</label>
+    <p>Registration data from the official RDAP services: when it was registered (a very new domain is a phishing signal), when it expires, who the registrar is, where to report abuse. For an IP address: the network's owner and range.</p></div>
+  <form class="panel" id="whois-form"><label for="whois-q">Domain or IP address</label>
     <div class="inline"><input id="whois-q" placeholder="example.com · 8.8.8.8" autocomplete="off" spellcheck="false" inputmode="url">
-      <button type="submit" class="btn primary" id="whois-go">Lekérdezés</button></div></form>
+      <button type="submit" class="btn primary" id="whois-go">Look up</button></div></form>
   <p class="msg" id="whois-msg"></p>
   <div id="whois-out"></div>
 </section>
 
 <section id="tab-dns" hidden>
-  <div class="sec-head"><h2>DNS-rekordok</h2>
-    <p>A domain összes fontos rekordja (A, AAAA, CNAME, MX, NS, TXT, CAA, SOA) és a DNSSEC-állapot, titkosított DNS-lekérdezéssel (DNS-over-HTTPS).</p></div>
+  <div class="sec-head"><h2>DNS records</h2>
+    <p>All the important records for a domain (A, AAAA, CNAME, MX, NS, TXT, CAA, SOA) and the DNSSEC status, over encrypted DNS (DNS-over-HTTPS).</p></div>
   <form class="panel" id="dns-form"><label for="dns-q">Domain</label>
     <div class="inline"><input id="dns-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
-      <button type="submit" class="btn primary" id="dns-go">Lekérdezés</button></div></form>
+      <button type="submit" class="btn primary" id="dns-go">Look up</button></div></form>
   <p class="msg" id="dns-msg"></p>
   <div id="dns-out"></div>
 </section>
 
 <section id="tab-mailsec" hidden>
-  <div class="sec-head"><h2>E-mail-biztonság</h2>
-    <p>Küldhet-e bárki levelet a domain nevében? Az SPF, a DMARC és a szokásos DKIM-kulcsok ellenőrzése a DNS-ből, bizonyítékkal és javítási javaslattal.</p></div>
+  <div class="sec-head"><h2>Email security</h2>
+    <p>Can anyone send mail in the domain's name? Checks SPF, DMARC and the common DKIM keys from DNS, with evidence and a fix suggestion.</p></div>
   <form class="panel" id="mailsec-form"><label for="mailsec-q">Domain</label>
     <div class="inline"><input id="mailsec-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
-      <button type="submit" class="btn primary" id="mailsec-go">Ellenőrzés</button></div></form>
+      <button type="submit" class="btn primary" id="mailsec-go">Check</button></div></form>
   <p class="msg" id="mailsec-msg"></p>
   <div id="mailsec-out"></div>
 </section>
 
 <section id="tab-subs" hidden>
-  <div class="sec-head"><h2>Aldomain-kereső</h2>
-    <p>Minden aldomain, amelyre valaha nyilvános TLS-tanúsítványt adtak ki (certificate transparency, crt.sh). Valódi adat, nem találgatás: a ★ jelöli a gyakran érzékeny neveket (admin, dev, vpn, staging…).</p></div>
+  <div class="sec-head"><h2>Subdomain finder</h2>
+    <p>Every subdomain that has ever had a public TLS certificate issued (certificate transparency, crt.sh). Real data, not guesswork: ★ marks the often-sensitive names (admin, dev, vpn, staging…).</p></div>
   <form class="panel" id="subs-form"><label for="subs-q">Domain</label>
     <div class="inline"><input id="subs-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
-      <button type="submit" class="btn primary" id="subs-go">Keresés</button></div></form>
+      <button type="submit" class="btn primary" id="subs-go">Search</button></div></form>
   <p class="msg" id="subs-msg"></p>
   <div id="subs-out"></div>
 </section>
 
 <section id="tab-archive" hidden>
-  <div class="sec-head"><h2>Archívum (Wayback Machine)</h2>
-    <p>Mikor mentették először és utoljára, évenként egy mentés, és az archivált dokumentumok, mentések, konfigurációs fájlok – amiket az oldalról már levettek, de az archívum megőrzött.</p></div>
+  <div class="sec-head"><h2>Archive (Wayback Machine)</h2>
+    <p>When it was first and last saved, one snapshot per year, and the archived documents, backups and config files – ones already removed from the site but kept by the archive.</p></div>
   <form class="panel" id="arch-form"><label for="arch-q">Domain</label>
     <div class="inline"><input id="arch-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
-      <button type="submit" class="btn primary" id="arch-go">Keresés</button></div></form>
+      <button type="submit" class="btn primary" id="arch-go">Search</button></div></form>
   <p class="msg" id="arch-msg"></p>
   <div id="arch-out"></div>
 </section>
 
 <section id="tab-robots" hidden>
   <div class="sec-head"><h2>robots.txt + sitemap</h2>
-    <p>Amit az oldal maga sorol fel: a keresők elől elrejtett útvonalak (Disallow) és a sitemap összes URL-je. A ★ az érdekes útvonalakat jelöli (admin, backup, config, api…).</p></div>
-  <form class="panel" id="rob-form"><label for="rob-q">Weboldal</label>
+    <p>What the site itself lists: paths hidden from search engines (Disallow) and all the sitemap URLs. ★ marks the interesting paths (admin, backup, config, api…).</p></div>
+  <form class="panel" id="rob-form"><label for="rob-q">Website</label>
     <div class="inline"><input id="rob-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
-      <button type="submit" class="btn primary" id="rob-go">Elemzés</button></div></form>
+      <button type="submit" class="btn primary" id="rob-go">Analyze</button></div></form>
   <p class="msg" id="rob-msg"></p>
   <div id="rob-out"></div>
 </section>
 
 <section id="tab-typo" hidden>
   <div class="sec-head"><h2>Typosquatting</h2>
-    <p>Egy domain elgépelt és megtévesztő változatai (kihagyott vagy felcserélt betű, hasonló karakter, más TLD …) adathalász-oldalak felderítéséhez. Nem kérdez le semmit: a regisztrációt whois / DNS ellenőrzi.</p></div>
+    <p>Misspelled and deceptive variants of a domain (dropped or swapped letter, look-alike character, different TLD …) for spotting phishing sites. It queries nothing: check the registration with whois / DNS.</p></div>
   <div class="panel"><label for="typo-domain">Domain</label><input id="typo-domain" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url"></div>
   <p class="msg" id="typo-msg"></p>
   <div class="acts" id="typo-acts"></div>
@@ -9138,27 +9138,27 @@ nav.side button:hover{padding-left:16px}
 </section>
 
 <section id="tab-phone" hidden>
-  <div class="sec-head"><h2>Telefonszám</h2>
-    <p>Ország, típus és szolgáltató-tipp (magyar számoknál), az összes szokásos írásmód és kereső dorkok. Nemzetközi (+36…) vagy 06-os formátum.</p></div>
-  <div class="panel"><label for="phone-q">Telefonszám</label><input id="phone-q" placeholder="+36 30 123 4567 · 06-1-234-5678" autocomplete="off" spellcheck="false" inputmode="tel"></div>
+  <div class="sec-head"><h2>Phone number</h2>
+    <p>Country, type and a carrier hint, every common notation and search dorks. International (+country code) or national format.</p></div>
+  <div class="panel"><label for="phone-q">Phone number</label><input id="phone-q" placeholder="+36 30 123 4567 · 06-1-234-5678" autocomplete="off" spellcheck="false" inputmode="tel"></div>
   <p class="msg" id="phone-msg"></p>
   <div id="phone-out"></div>
 </section>
 
 <section id="tab-ip" hidden>
   <div class="sec-head"><h2>IP / CIDR</h2>
-    <p>Cím típusa (publikus, privát, loopback…), hálózat-számítás és recon-linkek publikus címekhez.</p></div>
-  <div class="panel"><label for="ip-q">IP-cím vagy hálózat</label><input id="ip-q" placeholder="8.8.8.8 · 10.0.0.0/24 · 2001:db8::/48" autocomplete="off" spellcheck="false"></div>
+    <p>Address type (public, private, loopback…), subnet math and recon links for public addresses.</p></div>
+  <div class="panel"><label for="ip-q">IP address or network</label><input id="ip-q" placeholder="8.8.8.8 · 10.0.0.0/24 · 2001:db8::/48" autocomplete="off" spellcheck="false"></div>
   <p class="msg" id="ip-msg"></p>
   <div id="ip-facts"></div>
   <div class="list" id="ip-links"></div>
 </section>
 
 <section id="tab-ioc" hidden>
-  <div class="sec-head"><h2>IOC-kinyerő</h2>
-    <p>Illessz be egy riportot, e-mailt vagy logot: kigyűjti az IP-címeket, domaineket, URL-eket, e-mail-címeket, hash-eket és CVE-ket. A defangolt bemenetet (hxxp, [.]) is felismeri.</p></div>
+  <div class="sec-head"><h2>IOC extractor</h2>
+    <p>Paste a report, email or log: it collects the IP addresses, domains, URLs, email addresses, hashes and CVEs. It also recognizes defanged input (hxxp, [.]).</p></div>
   <div class="panel">
-    <label for="ioc-text">Szöveg</label>
+    <label for="ioc-text">Text</label>
     <textarea id="ioc-text" rows="6" placeholder="C2: hxxps://evil[.]com, 185.220.101.4, CVE-2023-4863 …" spellcheck="false"></textarea>
   </div>
   <p class="msg" id="ioc-msg"></p>
@@ -9167,209 +9167,209 @@ nav.side button:hover{padding-left:16px}
 </section>
 
 <section id="tab-url" hidden>
-  <div class="sec-head"><h2>URL-elemző</h2>
-    <p>Részekre bontja a linket, és jelzi az adathalászatra utaló jeleket. Nem nyitja meg a címet. Defangolt URL is lehet.</p></div>
+  <div class="sec-head"><h2>URL analyzer</h2>
+    <p>Breaks the link into parts and flags signs of phishing. It does not open the address. A defanged URL works too.</p></div>
   <div class="panel"><label for="url-q">URL</label><input id="url-q" placeholder="hxxps://login-paypal[.]secure-update.xyz/?next=…" autocomplete="off" spellcheck="false" inputmode="url"></div>
   <p class="msg" id="url-msg"></p>
   <div id="url-out"></div>
 </section>
 
 <section id="tab-reverse-image" hidden>
-  <div class="sec-head"><h2>Fordított képkeresés</h2>
-    <p>Keress meg egy képet az interneten: hol jelenik meg, kik használják, honnan ered. Google, TinEye, Yandex, Bing egyidejű keresés.</p></div>
+  <div class="sec-head"><h2>Reverse image search</h2>
+    <p>Find an image on the internet: where it appears, who uses it, where it came from. Simultaneous search on Google, TinEye, Yandex, Bing.</p></div>
   <form class="panel" id="rev-form">
     <div class="row">
-      <div><label for="rev-url">Kép URL-je</label><input id="rev-url" type="url" placeholder="https://example.com/kép.jpg" autocomplete="off"></div>
-      <div><label for="rev-file">Vagy feltöltés</label><input id="rev-file" type="file" accept="image/*"></div>
+      <div><label for="rev-url">Image URL</label><input id="rev-url" type="url" placeholder="https://example.com/image.jpg" autocomplete="off"></div>
+      <div><label for="rev-file">Or upload</label><input id="rev-file" type="file" accept="image/*"></div>
     </div>
-    <div class="acts"><button type="submit" class="btn primary" id="rev-go">Keresés</button></div>
+    <div class="acts"><button type="submit" class="btn primary" id="rev-go">Search</button></div>
   </form>
   <p class="msg" id="rev-msg"></p>
   <div id="rev-out"></div>
 </section>
 
 <section id="tab-hash" hidden>
-  <div class="sec-head"><h2>Hash-számító</h2>
-    <p>MD5, SHA-1, SHA-256, SHA-512. A fájl nem töltődik fel: a hash-t a böngésződ számolja ki.</p></div>
+  <div class="sec-head"><h2>Hash calculator</h2>
+    <p>MD5, SHA-1, SHA-256, SHA-512. The file is not uploaded: your browser computes the hash.</p></div>
   <div class="panel row">
-    <div><label for="hash-text">Szöveg</label><input id="hash-text" placeholder="hello" autocomplete="off" spellcheck="false"></div>
-    <div><label for="hash-file">vagy fájl</label><input id="hash-file" type="file"></div>
+    <div><label for="hash-text">Text</label><input id="hash-text" placeholder="hello" autocomplete="off" spellcheck="false"></div>
+    <div><label for="hash-file">or file</label><input id="hash-file" type="file"></div>
   </div>
   <p class="msg" id="hash-msg"></p>
   <div id="hash-out"></div>
 </section>
 
 <section id="tab-webcheck" hidden>
-  <div class="sec-head"><h2>Weboldal-ellenőrző</h2>
-    <p>Ténylegesen lekéri az oldalt, és csak azt jelzi, amit ellenőrzött: minden hiba mellett ott a szerver válasza bizonyítékként, és egy koppintással megnyílik az érintett oldal. Amit nem tudott ellenőrizni, azt külön írja, nem találgat.</p></div>
+  <div class="sec-head"><h2>Website scanner</h2>
+    <p>It actually fetches the site and reports only what it checked: every issue comes with the server's response as evidence, and the affected page opens with one tap. Whatever it could not check it states separately – it does not guess.</p></div>
   <form class="panel" id="wc-form">
-    <label for="wc-q">Weboldal</label>
+    <label for="wc-q">Website</label>
     <div class="inline"><input id="wc-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
-      <button type="submit" class="btn primary" id="wc-go">Ellenőrzés</button></div>
-    <p class="note">Csak saját vagy engedéllyel vizsgált oldalt ellenőrizz. Kb. 100 szokásos GET-kérést küld (fejlécek, tanúsítvány, ~50 ismert érzékeny útvonal kontrollkéréssel, SPF/DMARC a DNS-ből), támadást nem.</p>
+      <button type="submit" class="btn primary" id="wc-go">Check</button></div>
+    <p class="note">Only scan a site you own or have permission to test. It sends about 100 ordinary GET requests (headers, certificate, ~50 known sensitive paths with a control request, SPF/DMARC from DNS), no attacks.</p>
   </form>
   <p class="msg" id="wc-msg"></p>
   <div id="wc-out"></div>
 </section>
 
 <section id="tab-exif" hidden>
-  <div class="sec-head"><h2>EXIF-olvasó és -törlő</h2>
-    <p>Kamera, objektív, dátum és GPS-koordináta JPEG/TIFF képekből, és megosztás előtt a metaadat (GPS, EXIF, XMP, IPTC) törlése JPEG, PNG és WebP képből, minőségvesztés nélkül. A kép nem töltődik fel: minden a böngésződben történik.</p></div>
-  <div class="panel"><label for="exif-file">Kép</label><input id="exif-file" type="file" accept="image/jpeg,image/tiff,image/png,image/webp,.jpg,.jpeg,.tif,.tiff,.png,.webp"></div>
+  <div class="sec-head"><h2>EXIF reader & remover</h2>
+    <p>Camera, lens, date and GPS coordinates from JPEG/TIFF images, and before sharing, removal of metadata (GPS, EXIF, XMP, IPTC) from JPEG, PNG and WebP images with no quality loss. The image is not uploaded: everything happens in your browser.</p></div>
+  <div class="panel"><label for="exif-file">Image</label><input id="exif-file" type="file" accept="image/jpeg,image/tiff,image/png,image/webp,.jpg,.jpeg,.tif,.tiff,.png,.webp"></div>
   <p class="msg" id="exif-msg"></p>
   <div id="exif-out"></div>
 </section>
 
 <section id="tab-report" hidden>
-  <div class="sec-head"><h2>Teljes domain-riport</h2>
-    <p>Egy domainre egyszerre lefut a WHOIS, a DNS, az e-mail-biztonság, a weboldal-ellenőrzés, az aldomain-keresés és az archívum. Az eredmény a legfontosabb megállapításokkal kezdődik, és Markdown-riportként letölthető. Csak nyilvános, passzív források.</p></div>
+  <div class="sec-head"><h2>Full domain report</h2>
+    <p>For a single domain it runs WHOIS, DNS, email security, the website scan, subdomain search and the archive all at once. The result starts with the key findings and can be downloaded as a Markdown report. Public, passive sources only.</p></div>
   <form class="panel" id="report-form"><label for="report-q">Domain</label>
     <div class="inline"><input id="report-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
-      <button type="submit" class="btn primary" id="report-go">Riport készítése</button></div></form>
+      <button type="submit" class="btn primary" id="report-go">Generate report</button></div></form>
   <p class="msg" id="report-msg"></p>
   <div id="report-out"></div>
 </section>
 
 <section id="tab-pw" hidden>
-  <div class="sec-head"><h2>Jelszó-ellenőrző</h2>
-    <p>Az erősséget a böngésződ számolja, a jelszó nem megy el sehova. A szivárgás-ellenőrzésnél is csak a jelszó SHA-1 hash-ének első 5 karaktere megy ki (k-anonimitás, Have I Been Pwned) – a találatot a böngésződ keresi meg.</p></div>
-  <div class="panel"><label for="pw-q">Jelszó</label>
+  <div class="sec-head"><h2>Password checker</h2>
+    <p>Your browser measures the strength; the password goes nowhere. For the leak check, only the first 5 characters of the password's SHA-1 hash leave your device (k-anonymity, Have I Been Pwned) – your browser finds the match.</p></div>
+  <div class="panel"><label for="pw-q">Password</label>
     <div class="inline"><input id="pw-q" type="password" autocomplete="off" spellcheck="false" placeholder="••••••••">
-      <button type="button" class="btn" id="pw-show">Mutat</button><button type="button" class="btn primary" id="pw-go">Kiszivárgott?</button></div></div>
+      <button type="button" class="btn" id="pw-show">Show</button><button type="button" class="btn primary" id="pw-go">Leaked?</button></div></div>
   <p class="msg" id="pw-msg"></p>
   <div id="pw-out"></div>
 </section>
 
 <section id="tab-mh" hidden>
-  <div class="sec-head"><h2>E-mail fejléc-elemző</h2>
-    <p>Illeszd be a levél teljes fejlécét (Gmail: ⋮ → Eredeti megjelenítése; Outlook: Fájl → Tulajdonságok → Internetes fejlécek). Megmutatja az útvonalat, a küldő IP-t, az SPF/DKIM/DMARC eredményt és az adathalászatra utaló jeleket.</p></div>
-  <form class="panel" id="mh-form"><label for="mh-q">Fejléc</label><textarea id="mh-q" rows="8" spellcheck="false" placeholder="Received: from …&#10;Authentication-Results: …&#10;From: …"></textarea>
-    <div class="acts"><button type="submit" class="btn primary" id="mh-go">Elemzés</button></div></form>
+  <div class="sec-head"><h2>Email header analyzer</h2>
+    <p>Paste the email's full header (Gmail: ⋮ → Show original; Outlook: File → Properties → Internet headers). It shows the route, the sender IP, the SPF/DKIM/DMARC result and signs of phishing.</p></div>
+  <form class="panel" id="mh-form"><label for="mh-q">Header</label><textarea id="mh-q" rows="8" spellcheck="false" placeholder="Received: from …&#10;Authentication-Results: …&#10;From: …"></textarea>
+    <div class="acts"><button type="submit" class="btn primary" id="mh-go">Analyze</button></div></form>
   <p class="msg" id="mh-msg"></p>
   <div id="mh-out"></div>
 </section>
 
 <section id="tab-sun" hidden>
-  <div class="sec-head"><h2>Nap és árnyék</h2>
-    <p>Mikor készülhetett a fotó? A nap állása egy helyen és időpontban, napkelte, napnyugta, arany óra, és fordítva: egy tárgy magasságából és árnyékának hosszából kiszámolja, hány órakor lehetett ilyen az árnyék (Bellingcat-módszer). Minden a szerveren számolódik, külső szolgáltatás nélkül.</p></div>
+  <div class="sec-head"><h2>Sun & shadow</h2>
+    <p>When might the photo have been taken? The sun's position at a place and time, sunrise, sunset, golden hour, and the reverse: from an object's height and its shadow length it works out what time the shadow could have looked like that (the Bellingcat method). Everything is computed on the server, with no external service.</p></div>
   <form class="panel" id="sun-form">
     <div class="row">
-      <div><label for="sun-ll">Koordináta (szélesség, hosszúság)</label><input id="sun-ll" placeholder="47.4979, 19.0402" autocomplete="off" inputmode="decimal"></div>
-      <div><label for="sun-date">Dátum</label><input id="sun-date" type="date"></div>
-      <div><label for="sun-time">Időpont (nem kötelező)</label><input id="sun-time" type="time"></div>
-      <div><label for="sun-tz">Időzóna</label><select id="sun-tz">
-        <option value="eu">Közép-Európa (Budapest, Bécs, Berlin) – nyári időszámítással</option>
+      <div><label for="sun-ll">Coordinate (latitude, longitude)</label><input id="sun-ll" placeholder="47.4979, 19.0402" autocomplete="off" inputmode="decimal"></div>
+      <div><label for="sun-date">Date</label><input id="sun-date" type="date"></div>
+      <div><label for="sun-time">Time (optional)</label><input id="sun-time" type="time"></div>
+      <div><label for="sun-tz">Time zone</label><select id="sun-tz">
+        <option value="eu">Central Europe (Budapest, Vienna, Berlin) – with daylight saving</option>
         <option value="utc">UTC</option>
-        <option value="0">Nyugat-Európa télen / London télen (UTC+0)</option>
-        <option value="60">UTC+1 (fix)</option><option value="120">UTC+2 (fix)</option><option value="180">UTC+3 (Moszkva, Isztambul)</option>
-        <option value="240">UTC+4</option><option value="330">UTC+5:30 (India)</option><option value="480">UTC+8 (Kína, Szingapúr)</option>
-        <option value="540">UTC+9 (Japán, Korea)</option><option value="600">UTC+10 (Sydney télen)</option>
-        <option value="us">USA keleti part (New York) – nyári időszámítással</option>
-        <option value="-360">UTC−6</option><option value="-420">UTC−7</option><option value="-480">UTC−8 (Los Angeles télen)</option>
+        <option value="0">Western Europe in winter / London in winter (UTC+0)</option>
+        <option value="60">UTC+1 (fixed)</option><option value="120">UTC+2 (fixed)</option><option value="180">UTC+3 (Moscow, Istanbul)</option>
+        <option value="240">UTC+4</option><option value="330">UTC+5:30 (India)</option><option value="480">UTC+8 (China, Singapore)</option>
+        <option value="540">UTC+9 (Japan, Korea)</option><option value="600">UTC+10 (Sydney in winter)</option>
+        <option value="us">US East Coast (New York) – with daylight saving</option>
+        <option value="-360">UTC−6</option><option value="-420">UTC−7</option><option value="-480">UTC−8 (Los Angeles in winter)</option>
       </select></div>
     </div>
-    <details class="sun-sh"><summary>Árnyékból az időpont <small>egy tárgy magassága és az árnyéka a fotón</small></summary>
+    <details class="sun-sh"><summary>Time from a shadow <small>an object's height and its shadow in the photo</small></summary>
       <div class="row">
-        <div><label for="sun-h">Tárgy magassága</label><input id="sun-h" inputmode="decimal" placeholder="pl. 1.8 (ember) vagy 3 (lámpaoszlop)"></div>
-        <div><label for="sun-s">Árnyék hossza (ugyanabban a mértékegységben)</label><input id="sun-s" inputmode="decimal" placeholder="pl. 2.5"></div>
+        <div><label for="sun-h">Object height</label><input id="sun-h" inputmode="decimal" placeholder="e.g. 1.8 (a person) or 3 (a lamp post)"></div>
+        <div><label for="sun-s">Shadow length (in the same unit)</label><input id="sun-s" inputmode="decimal" placeholder="e.g. 2.5"></div>
       </div>
-      <p class="note">Csak akkor pontos, ha a tárgy és az árnyéka nagyjából merőleges a kamera nézési irányára (oldalról látszik), és sík a talaj.</p>
+      <p class="note">Accurate only if the object and its shadow are roughly perpendicular to the camera's line of sight (seen from the side) and the ground is flat.</p>
     </details>
-    <div class="acts"><button type="submit" class="btn primary" id="sun-go">Számolás</button>
-      <button type="button" class="btn" id="sun-here">Mostani hely és idő</button></div>
+    <div class="acts"><button type="submit" class="btn primary" id="sun-go">Calculate</button>
+      <button type="button" class="btn" id="sun-here">Current location & time</button></div>
   </form>
   <p class="msg" id="sun-msg"></p>
   <div id="sun-out"></div>
 </section>
 
 <section id="tab-geo" hidden>
-  <div class="sec-head"><h2>Koordináták</h2>
-    <p>Tizedes vagy fok-perc-másodperc formátum, Google Maps / OpenStreetMap link vagy Plus Code. Két pont esetén a légvonalbeli távolságot és az irányt is kiszámolja.</p></div>
-  <div class="panel"><label for="geo-q">Koordináta, térkép-link vagy Plus Code</label><input id="geo-q" placeholder="47.4979, 19.0402 · 47°29'52&quot;N 19°02'24&quot;E · 8FVXF2XR+53" autocomplete="off" spellcheck="false"></div>
+  <div class="sec-head"><h2>Coordinates</h2>
+    <p>Decimal or degrees-minutes-seconds format, a Google Maps / OpenStreetMap link or a Plus Code. For two points it also computes the straight-line distance and the bearing.</p></div>
+  <div class="panel"><label for="geo-q">Coordinate, map link or Plus Code</label><input id="geo-q" placeholder="47.4979, 19.0402 · 47°29'52&quot;N 19°02'24&quot;E · 8FVXF2XR+53" autocomplete="off" spellcheck="false"></div>
   <p class="msg" id="geo-msg"></p>
   <div id="geo-out"></div>
 </section>
 
 <section id="tab-crypto" hidden>
-  <div class="sec-head"><h2>Kriptó-cím elemző</h2>
-    <p>Bitcoin, Ethereum/EVM, Litecoin, Dogecoin, Tron és Monero címek: melyik lánc, milyen típus, helyes-e az ellenőrzőösszeg, és linkek a blokklánc-böngészőkhöz és a csalás-bejelentésekhez. Kiterjesztett mód: wallet clustering, risk scoring, tranzakció-követés.</p></div>
-  <div class="panel"><label for="crypto-q">Cím</label><input id="crypto-q" placeholder="bc1q… · 0x… · T…" autocomplete="off" spellcheck="false">
+  <div class="sec-head"><h2>Crypto address analyzer</h2>
+    <p>Bitcoin, Ethereum/EVM, Litecoin, Dogecoin, Tron and Monero addresses: which chain, what type, whether the checksum is valid, and links to the block explorers and scam reports. Extended mode: wallet clustering, risk scoring, transaction tracing.</p></div>
+  <div class="panel"><label for="crypto-q">Address</label><input id="crypto-q" placeholder="bc1q… · 0x… · T…" autocomplete="off" spellcheck="false">
     <div class="acts">
-      <button type="button" class="btn primary" id="crypto-go">Elemzés</button>
-      <button type="button" class="btn small" id="crypto-cluster">Összekapcsolódások (clustering)</button>
-      <button type="button" class="btn small" id="crypto-risk">Kockázat-pontszám</button>
+      <button type="button" class="btn primary" id="crypto-go">Analyze</button>
+      <button type="button" class="btn small" id="crypto-cluster">Links (clustering)</button>
+      <button type="button" class="btn small" id="crypto-risk">Risk score</button>
     </div>
   </div>
   <p class="msg" id="crypto-msg"></p>
   <div id="crypto-out"></div>
-  <details class="crypto-adv" style="margin-top:12px"><summary>Kiterjesztett elemzés <small>wallet clustering, tranzakció-követés, kockázat-pontozás</small></summary>
+  <details class="crypto-adv" style="margin-top:12px"><summary>Extended analysis <small>wallet clustering, transaction tracing, risk scoring</small></summary>
     <div class="panel" style="margin-top:10px">
       <div class="row">
-        <div><label for="crypto-depth">Klaszter mélysége (linkek távolsága)</label><input id="crypto-depth" type="number" min="1" max="5" value="2" style="width:100%"></div>
-        <div><label for="crypto-chain">Lánc</label><select id="crypto-chain">
-          <option value="auto">Automatikus felismerés</option>
+        <div><label for="crypto-depth">Cluster depth (link distance)</label><input id="crypto-depth" type="number" min="1" max="5" value="2" style="width:100%"></div>
+        <div><label for="crypto-chain">Chain</label><select id="crypto-chain">
+          <option value="auto">Auto-detect</option>
           <option value="btc">Bitcoin</option>
           <option value="eth">Ethereum</option>
           <option value="tron">Tron</option>
         </select></div>
       </div>
-      <div class="acts"><button type="button" class="btn" id="crypto-trace">Tranzakció-követés</button>
+      <div class="acts"><button type="button" class="btn" id="crypto-trace">Transaction tracing</button>
         <button type="button" class="btn" id="crypto-export">Export (JSON)</button></div>
     </div>
   </details>
 </section>
 
 <section id="tab-iban" hidden>
-  <div class="sec-head"><h2>IBAN-ellenőrző</h2>
-    <p>Ellenőrzőösszeg (mod 97), országonkénti hossz, magyar számlánál a bank neve és a belső ellenőrző számjegy is.</p></div>
+  <div class="sec-head"><h2>IBAN checker</h2>
+    <p>Checksum (mod 97), per-country length, and for supported countries the bank name and the internal check digit too.</p></div>
   <div class="panel"><label for="iban-q">IBAN</label><input id="iban-q" placeholder="HU42 1177 3016 1111 1018 0000 0000" autocomplete="off" spellcheck="false"></div>
   <p class="msg" id="iban-msg"></p>
   <div id="iban-out"></div>
 </section>
 
 <section id="tab-img" hidden>
-  <div class="sec-head"><h2>Fordított képkeresés</h2>
-    <p>Egy kép webcíméből: hol szerepel még, ki töltötte fel először, van-e róla más változat. Kamu profilképek leleplezésére is jó.</p></div>
-  <div class="panel"><label for="img-q">Kép URL-je</label><input id="img-q" placeholder="https://példa.hu/kep.jpg" autocomplete="off" spellcheck="false" inputmode="url"></div>
+  <div class="sec-head"><h2>Reverse image search</h2>
+    <p>From an image's web address: where else it appears, who uploaded it first, whether other versions exist. Good for exposing fake profile pictures too.</p></div>
+  <div class="panel"><label for="img-q">Image URL</label><input id="img-q" placeholder="https://example.com/image.jpg" autocomplete="off" spellcheck="false" inputmode="url"></div>
   <p class="msg" id="img-msg"></p>
   <div id="img-out"></div>
 </section>
 
 <section id="tab-ua" hidden>
-  <div class="sec-head"><h2>User-Agent elemző</h2>
-    <p>Naplófájlokból vagy fejlécekből: milyen böngésző, rendszer és eszköz – és ember-e egyáltalán (keresőrobot, szkript, támadóeszköz).</p></div>
+  <div class="sec-head"><h2>User-Agent analyzer</h2>
+    <p>From log files or headers: which browser, OS and device – and whether it's a human at all (search bot, script, attack tool).</p></div>
   <div class="panel"><label for="ua-q">User-Agent</label><input id="ua-q" placeholder="Mozilla/5.0 (…)" autocomplete="off" spellcheck="false">
-    <div class="acts"><button type="button" class="btn small" id="ua-mine">A saját böngészőm</button></div></div>
+    <div class="acts"><button type="button" class="btn small" id="ua-mine">My own browser</button></div></div>
   <p class="msg" id="ua-msg"></p>
   <div id="ua-out"></div>
 </section>
 
 <section id="tab-idt" hidden>
-  <div class="sec-head"><h2>ID → létrehozás ideje</h2>
-    <p>Sok platform azonosítója magában hordozza a létrehozás pillanatát (ezredmásodpercre). Illessz be egy Discord-, X/Twitter-, TikTok- vagy Instagram-linket vagy egy számot: megmondja, mikor készült a poszt, üzenet vagy fiók – akkor is, ha a dátumot elrejtették vagy átírták.</p></div>
-  <div class="panel"><label for="idt-q">Azonosító vagy link</label><input id="idt-q" placeholder="https://x.com/…/status/1585341984679469056 · 175928847299117063" autocomplete="off" spellcheck="false"></div>
+  <div class="sec-head"><h2>ID → creation time</h2>
+    <p>Many platforms' IDs carry the moment of creation (to the millisecond). Paste a Discord, X/Twitter, TikTok or Instagram link or a number: it tells you when the post, message or account was created – even if the date was hidden or rewritten.</p></div>
+  <div class="panel"><label for="idt-q">ID or link</label><input id="idt-q" placeholder="https://x.com/…/status/1585341984679469056 · 175928847299117063" autocomplete="off" spellcheck="false"></div>
   <p class="msg" id="idt-msg"></p>
   <div id="idt-out"></div>
 </section>
 
 <section id="tab-bulk" hidden>
-  <div class="sec-head"><h2>Tömeges keresés (Bulk)</h2>
-    <p>100+ adatot egyszerre: telefonszámok, e-mailek, felhasználónevek vagy kriptó-címek. CSV vagy szöveg formátumban. Az Austin végigkeresi az összes 600+ oldalt, blokklánc-böngészőt, és adatbázist – mind a böngésződben, az adatok soha nem hagyják el a gépet.</p></div>
+  <div class="sec-head"><h2>Bulk search</h2>
+    <p>100+ items at once: phone numbers, emails, usernames or crypto addresses. In CSV or plain-text form. Austin runs each one through the 600+ sites, block explorers and databases – all in your browser; the data never leaves your machine.</p></div>
   <div class="panel">
     <div class="row">
-      <div><label for="bulk-type">Típus</label><select id="bulk-type">
-        <option value="username">Felhasználónevek (600+ oldal)</option>
-        <option value="email">E-mailcímek (domain check, breach)</option>
-        <option value="phone">Telefonszámok (dorking, dorking, SMS verify)</option>
-        <option value="crypto">Kriptó-címek (BTC, ETH, több lánc)</option>
+      <div><label for="bulk-type">Type</label><select id="bulk-type">
+        <option value="username">Usernames (600+ sites)</option>
+        <option value="email">Emails (domain check, breach)</option>
+        <option value="phone">Phone numbers (dorking, SMS verify)</option>
+        <option value="crypto">Crypto addresses (BTC, ETH, multiple chains)</option>
       </select></div>
     </div>
-    <label for="bulk-data">Adatok (CSV vagy sortöréssel elválasztva)</label>
-    <textarea id="bulk-data" rows="6" placeholder="john_doe&#10;jane.smith&#10;bob123&#10;...&#10;&#10;Vagy CSV-ből: másolj-beilleszd a soroknak az első oszlopát" spellcheck="false"></textarea>
+    <label for="bulk-data">Data (CSV or one per line)</label>
+    <textarea id="bulk-data" rows="6" placeholder="john_doe&#10;jane.smith&#10;bob123&#10;...&#10;&#10;Or from CSV: copy-paste the first column of the rows" spellcheck="false"></textarea>
     <div class="acts">
-      <button type="button" class="btn primary" id="bulk-go">Keresés (összes 100+ adat)</button>
-      <button type="button" class="btn small" id="bulk-import">CSV feltöltés</button>
-      <button type="button" class="btn small" id="bulk-clear">Törlés</button>
+      <button type="button" class="btn primary" id="bulk-go">Search (all 100+ items)</button>
+      <button type="button" class="btn small" id="bulk-import">Upload CSV</button>
+      <button type="button" class="btn small" id="bulk-clear">Clear</button>
     </div>
   </div>
   <p class="msg" id="bulk-msg"></p>
@@ -9379,23 +9379,23 @@ nav.side button:hover{padding-left:16px}
 </section>
 
 <section id="tab-txt" hidden>
-  <div class="sec-head"><h2>Rejtett szöveg-vizsgáló</h2>
-    <p>Láthatatlan karakterek (vízjel, nyomkövetés), irány-felülírás (kamu fájlkiterjesztés), „tag” karakterekbe rejtett üzenet, cirill/görög hasonmás betűk („pаypal”) és punycode domainek. Megtisztított változatot is ad.</p></div>
-  <div class="panel"><label for="txt-q">Szöveg</label><textarea id="txt-q" rows="5" spellcheck="false" placeholder="Illeszd be a gyanús szöveget, nevet vagy linket"></textarea></div>
+  <div class="sec-head"><h2>Hidden text inspector</h2>
+    <p>Invisible characters (watermark, tracking), direction override (fake file extension), a message hidden in 'tag' characters, Cyrillic/Greek look-alike letters ('pаypal') and punycode domains. It also gives a cleaned-up version.</p></div>
+  <div class="panel"><label for="txt-q">Text</label><textarea id="txt-q" rows="5" spellcheck="false" placeholder="Paste the suspicious text, name or link"></textarea></div>
   <p class="msg" id="txt-msg"></p>
   <div id="txt-out"></div>
 </section>
 
 <section id="tab-emc" hidden>
-  <div class="sec-head"><h2>E-mail-cím vizsgálat (Kiterjesztett)</h2>
-    <p>Létezik-e a domain, fogad-e levelet (MX), eldobható / álcázó szolgáltatás-e, szerepkör-cím-e (info@, admin@), melyik levelezőrendszert használja. Gravatar-lenyomat és 10 kész keresés: kiszivárgások, regisztrációk, kódtárak, PGP-kulcs. Levelet nem küld. Kiterjesztett mód: dark web mention search, breach history, email reputation.</p></div>
-  <form class="panel" id="emc-form"><label for="emc-q">E-mail-cím</label>
-    <div class="inline"><input id="emc-q" placeholder="valaki@example.com" autocomplete="off" spellcheck="false" inputmode="email">
-      <button type="submit" class="btn primary" id="emc-go">Vizsgálat</button></div>
+  <div class="sec-head"><h2>Email address check (Extended)</h2>
+    <p>Does the domain exist, does it accept mail (MX), is it a disposable / masking service, is it a role address (info@, admin@), which mail system it uses. Gravatar lookup and 10 ready-made searches: leaks, registrations, code repositories, PGP key. It sends no mail. Extended mode: dark web mention search, breach history, email reputation.</p></div>
+  <form class="panel" id="emc-form"><label for="emc-q">Email address</label>
+    <div class="inline"><input id="emc-q" placeholder="someone@example.com" autocomplete="off" spellcheck="false" inputmode="email">
+      <button type="submit" class="btn primary" id="emc-go">Check</button></div>
     <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
-      <button type="button" class="btn small" id="emc-breach">Kitöltési történet</button>
+      <button type="button" class="btn small" id="emc-breach">Breach history</button>
       <button type="button" class="btn small" id="emc-dark">Dark Web mention</button>
-      <button type="button" class="btn small" id="emc-reputation">Reputáció-pontszám</button>
+      <button type="button" class="btn small" id="emc-reputation">Reputation score</button>
     </div>
   </form>
   <p class="msg" id="emc-msg"></p>
@@ -9404,21 +9404,21 @@ nav.side button:hover{padding-left:16px}
 
 <section id="tab-darkweb" hidden>
   <div class="sec-head"><h2>Dark Web & Leaked Database Mention</h2>
-    <p>Telefonszámok, e-mailcímek, felhasználónevek, kriptó-címek mention-ei a dark web-en, fórumokon, és nyilvános leak-ekben. Pastebinban, forumokban, Tor-os oldalakon megjelent-e az adat?</p></div>
+    <p>Mentions of phone numbers, emails, usernames and crypto addresses on the dark web, forums and public leaks. Has the data appeared on Pastebin, forums or Tor sites?</p></div>
   <div class="panel">
     <div class="row">
-      <div><label for="dw-type">Típus</label><select id="dw-type">
-        <option value="email">E-mail cím</option>
-        <option value="phone">Telefonszám</option>
-        <option value="username">Felhasználónév</option>
-        <option value="crypto">Kriptó-cím</option>
+      <div><label for="dw-type">Type</label><select id="dw-type">
+        <option value="email">Email address</option>
+        <option value="phone">Phone number</option>
+        <option value="username">Username</option>
+        <option value="crypto">Crypto address</option>
       </select></div>
-      <div><label for="dw-data">Adat</label><input id="dw-data" placeholder="user@example.com · +36301234567 · john_doe · 0x…" autocomplete="off" spellcheck="false"></div>
+      <div><label for="dw-data">Data</label><input id="dw-data" placeholder="user@example.com · +36301234567 · john_doe · 0x…" autocomplete="off" spellcheck="false"></div>
     </div>
     <div class="acts">
-      <button type="button" class="btn primary" id="dw-search">Keresés</button>
-      <button type="button" class="btn small" id="dw-monitor">Figyelés (havi)</button>
-      <button type="button" class="btn small" id="dw-report">Riport letöltése</button>
+      <button type="button" class="btn primary" id="dw-search">Search</button>
+      <button type="button" class="btn small" id="dw-monitor">Monitor (monthly)</button>
+      <button type="button" class="btn small" id="dw-report">Download report</button>
     </div>
   </div>
   <p class="msg" id="dw-msg"></p>
@@ -9426,137 +9426,137 @@ nav.side button:hover{padding-left:16px}
 </section>
 
 <section id="tab-tko" hidden>
-  <div class="sec-head"><h2>Aldomain-átvétel</h2>
-    <p>Az összes aktív aldomain (tanúsítvány-naplókból) CNAME-rekordja: ha egy megszűnt GitHub Pages / Heroku / S3 / Azure szolgáltatásra mutat, a nevet bárki átveheti, és a cég nevében tehet ki tartalmat. Csak akkor jelez, ha a DNS vagy a szolgáltató válasza bizonyítja.</p></div>
+  <div class="sec-head"><h2>Subdomain takeover</h2>
+    <p>The CNAME record of every active subdomain (from certificate logs): if it points to a decommissioned GitHub Pages / Heroku / S3 / Azure service, anyone can take the name over and publish content in the company's name. It only flags a case when the DNS or the provider's response proves it.</p></div>
   <form class="panel" id="tko-form"><label for="tko-q">Domain</label>
     <div class="inline"><input id="tko-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
-      <button type="submit" class="btn primary" id="tko-go">Keresés</button></div></form>
+      <button type="submit" class="btn primary" id="tko-go">Search</button></div></form>
   <p class="msg" id="tko-msg"></p>
   <div id="tko-out"></div>
 </section>
 
 <section id="tab-tls" hidden>
-  <div class="sec-head"><h2>TLS-tanúsítvány</h2>
-    <p>Ki adta ki, meddig érvényes, milyen protokoll és titkosítás védi – és milyen más domainek szerepelnek ugyanazon a tanúsítványon (ugyanaz az üzemeltető). Az ujjlenyomattal a Censys és a Shodan megmutatja, mely más szervereken fut ugyanez.</p></div>
-  <form class="panel" id="tls-form"><label for="tls-q">Domain / gépnév</label>
+  <div class="sec-head"><h2>TLS certificate</h2>
+    <p>Who issued it, how long it is valid, which protocol and cipher protect it – and what other domains appear on the same certificate (the same operator). With the fingerprint, Censys and Shodan show which other servers run the same one.</p></div>
+  <form class="panel" id="tls-form"><label for="tls-q">Domain / hostname</label>
     <div class="inline"><input id="tls-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
-      <button type="submit" class="btn primary" id="tls-go">Lekérdezés</button></div></form>
+      <button type="submit" class="btn primary" id="tls-go">Look up</button></div></form>
   <p class="msg" id="tls-msg"></p>
   <div id="tls-out"></div>
 </section>
 
 <section id="tab-fico" hidden>
-  <div class="sec-head"><h2>Favicon-lenyomat</h2>
-    <p>Az oldal ikonjának MurmurHash3-lenyomata (ugyanaz, amit a Shodan használ). Ugyanaz az ikon más IP-címeken gyakran elárulja a CDN mögé rejtett valódi szervert, a teszt- és admin-felületeket vagy ugyanannak a csalónak a többi oldalát.</p></div>
-  <form class="panel" id="fico-form"><label for="fico-q">Oldal vagy ikon URL</label>
+  <div class="sec-head"><h2>Favicon fingerprint</h2>
+    <p>The MurmurHash3 fingerprint of the site's icon (the same one Shodan uses). The same icon on other IP addresses often reveals the real server hidden behind a CDN, the test and admin interfaces, or the same scammer's other sites.</p></div>
+  <form class="panel" id="fico-form"><label for="fico-q">Page or icon URL</label>
     <div class="inline"><input id="fico-q" placeholder="https://example.com" autocomplete="off" spellcheck="false" inputmode="url">
-      <button type="submit" class="btn primary" id="fico-go">Lenyomat</button></div></form>
+      <button type="submit" class="btn primary" id="fico-go">Fingerprint</button></div></form>
   <p class="msg" id="fico-msg"></p>
   <div id="fico-out"></div>
 </section>
 
 <section id="tab-pz" hidden>
-  <div class="sec-head"><h2>Titkosítás-törő</h2>
-    <p>Amit egy rejtvényfejtő (pl. a Cicada 3301 megfejtői) elsőként kipróbál – automatikusan, valószínűség szerint sorba rendezve: Base64/32/85, hex, bináris, Morse, A1Z26, ROT13/47, minden Caesar-eltolás, Atbash, Vigenère kulcs nélkül is (egyezési index + betűpár-statisztika), egybájtos XOR. Angol és magyar szövegre is. Rúnákat és PGP-blokkot is felismer.</p></div>
-  <form class="panel" id="pz-form"><label for="pz-q">Titkosított szöveg</label><textarea id="pz-q" rows="5" spellcheck="false" placeholder="Uryyb jbeyq · SGVsbG8= · .... . .-.. .-.. --- · ᚠᚢᚦᚩᚱ"></textarea>
-    <div class="inline"><input id="pz-key" placeholder="Kulcs (ha ismered, nem kötelező)" autocomplete="off" spellcheck="false">
-      <button type="submit" class="btn primary" id="pz-go">Feltörés</button></div></form>
+  <div class="sec-head"><h2>Cipher cracker</h2>
+    <p>What a puzzle solver (e.g. the Cicada 3301 solvers) tries first – automatically, ranked by likelihood: Base64/32/85, hex, binary, Morse, A1Z26, ROT13/47, every Caesar shift, Atbash, Vigenère even without a key (index of coincidence + bigram statistics), single-byte XOR. For English and Hungarian text. It also recognizes runes and a PGP block.</p></div>
+  <form class="panel" id="pz-form"><label for="pz-q">Encrypted text</label><textarea id="pz-q" rows="5" spellcheck="false" placeholder="Uryyb jbeyq · SGVsbG8= · .... . .-.. .-.. --- · ᚠᚢᚦᚩᚱ"></textarea>
+    <div class="inline"><input id="pz-key" placeholder="Key (if you know it, optional)" autocomplete="off" spellcheck="false">
+      <button type="submit" class="btn primary" id="pz-go">Crack</button></div></form>
   <p class="msg" id="pz-msg"></p>
   <div id="pz-out"></div>
 </section>
 
 <section id="tab-rune" hidden>
-  <div class="sec-head"><h2>Rúnák – Gematria Primus</h2>
-    <p>A Cicada 3301 „Liber Primus” könyvének ábécéje: 29 rúna, mindegyikhez betű(k) és egy prímszám. Rúnát latinra ír, latint rúnára, kiszámolja a szavak prímösszegét, és kipróbálja a Liber Primusban használt módszereket: eltolás, Atbash, Vigenère-kulcs (pl. DIVINITY), φ(prím) folyam.</p></div>
-  <form class="panel" id="rune-form"><label for="rune-q">Rúnák vagy latin szöveg</label><textarea id="rune-q" rows="4" spellcheck="false" placeholder="ᛋᚩᛗᛖ•ᚹᛁᛋᛞᚩᛗ · vagy: A WARNING"></textarea>
-    <div class="inline"><input id="rune-key" placeholder="Kulcs (pl. DIVINITY), nem kötelező" autocomplete="off" spellcheck="false">
-      <button type="submit" class="btn primary" id="rune-go">Elemzés</button></div></form>
+  <div class="sec-head"><h2>Runes – Gematria Primus</h2>
+    <p>The alphabet of Cicada 3301's 'Liber Primus': 29 runes, each with letter(s) and a prime number. It transcribes runes to Latin and Latin to runes, computes the prime sum of words, and tries the methods used in the Liber Primus: shift, Atbash, Vigenère key (e.g. DIVINITY), φ(prime) stream.</p></div>
+  <form class="panel" id="rune-form"><label for="rune-q">Runes or Latin text</label><textarea id="rune-q" rows="4" spellcheck="false" placeholder="ᛋᚩᛗᛖ•ᚹᛁᛋᛞᚩᛗ · or: A WARNING"></textarea>
+    <div class="inline"><input id="rune-key" placeholder="Key (e.g. DIVINITY), optional" autocomplete="off" spellcheck="false">
+      <button type="submit" class="btn primary" id="rune-go">Analyze</button></div></form>
   <p class="msg" id="rune-msg"></p>
   <div id="rune-out"></div>
 </section>
 
 <section id="tab-pgp" hidden>
-  <div class="sec-head"><h2>PGP-elemző</h2>
-    <p>Illessz be egy PGP-aláírást, aláírt üzenetet, kulcsot vagy titkosított üzenetet: megmutatja az aláíró kulcs azonosítóját, a dátumot, az algoritmusokat, a kulcs ujjlenyomatát, a felhasználót, és ellenőrzi a CRC-t. A Cicada 3301 üzeneteinek hitelességét is így ellenőrizték.</p></div>
-  <form class="panel" id="pgp-form"><label for="pgp-q">PGP-blokk</label><textarea id="pgp-q" rows="7" spellcheck="false" placeholder="-----BEGIN PGP SIGNED MESSAGE----- …"></textarea>
-    <div class="inline"><button type="submit" class="btn primary" id="pgp-go">Elemzés</button></div></form>
+  <div class="sec-head"><h2>PGP analyzer</h2>
+    <p>Paste a PGP signature, signed message, key or encrypted message: it shows the signing key's ID, the date, the algorithms, the key fingerprint, the user, and checks the CRC. This is also how the authenticity of the Cicada 3301 messages was verified.</p></div>
+  <form class="panel" id="pgp-form"><label for="pgp-q">PGP block</label><textarea id="pgp-q" rows="7" spellcheck="false" placeholder="-----BEGIN PGP SIGNED MESSAGE----- …"></textarea>
+    <div class="inline"><button type="submit" class="btn primary" id="pgp-go">Analyze</button></div></form>
   <p class="msg" id="pgp-msg"></p>
   <div id="pgp-out"></div>
 </section>
 
 <section id="tab-stg" hidden>
-  <div class="sec-head"><h2>Szteganográfia</h2>
-    <p>Rejtett adat egy képben vagy fájlban: ami a fájl vége után van, PNG/JPEG szöveges metaadat, beágyazott ZIP/RAR/PDF/kép, a képpontok legalsó bitjeibe rejtett szöveg (LSB), és az érdekes szövegrészek. A fájl a böngésződben marad, nem töltődik fel.</p></div>
-  <div class="panel"><label for="stg-file">Fájl</label><input id="stg-file" type="file"></div>
+  <div class="sec-head"><h2>Steganography</h2>
+    <p>Hidden data in an image or file: what comes after the end of the file, PNG/JPEG text metadata, an embedded ZIP/RAR/PDF/image, text hidden in the lowest bits of the pixels (LSB), and interesting text fragments. The file stays in your browser; it is not uploaded.</p></div>
+  <div class="panel"><label for="stg-file">File</label><input id="stg-file" type="file"></div>
   <p class="msg" id="stg-msg"></p>
   <div id="stg-out"></div>
 </section>
 
 <section id="tab-health" hidden>
-  <div class="sec-head"><h2>Rendszerállapot</h2>
-    <p>Minden külső forrás (DNS, tanúsítvány-naplók, archívum, WHOIS, jelszó-adatbázis, frissítések) és a belső funkciók öntesztje. A „Javítás” gomb a hibásnak jelölt forrásokat azonnal újrapróbálja és üríti a gyorsítótárat. A program magától is javít: újrapróbál, tartalék forrásra vált, és a szerver összeomlás után újraindul.</p></div>
-  <div class="panel"><div class="acts"><button type="button" class="btn primary" id="health-go">Ellenőrzés</button><button type="button" class="btn" id="health-fix">Javítás + ellenőrzés</button></div></div>
+  <div class="sec-head"><h2>System status</h2>
+    <p>A self-test of every external source (DNS, certificate logs, archive, WHOIS, password database, updates) and the internal functions. The 'Repair' button immediately retries the sources marked as faulty and clears the cache. The program also repairs itself: it retries, switches to a fallback source, and the server restarts after a crash.</p></div>
+  <div class="panel"><div class="acts"><button type="button" class="btn primary" id="health-go">Check</button><button type="button" class="btn" id="health-fix">Repair + check</button></div></div>
   <p class="msg" id="health-msg"></p>
   <div id="health-out"></div>
 </section>
 
 <section id="tab-ui" hidden>
-  <div class="sec-head"><h2>Megjelenés</h2>
-    <p>Téma, betűméret, kontraszt és olvashatóság. Minden azonnal érvényes, és ezen a gépen megmarad (a böngészőben tárolódik, sehova nem küldődik). Gyors váltás bárhol: a fejléc hold/nap gombja, vagy a <b>T</b> billentyű.</p></div>
+  <div class="sec-head"><h2>Appearance</h2>
+    <p>Theme, font size, contrast and readability. Everything applies instantly and is kept on this machine (stored in the browser, sent nowhere). Switch quickly anywhere: the moon/sun button in the header, or the <b>T</b> key.</p></div>
   <div class="panel">
-    <span class="cat">Téma</span>
-    <div class="choices" role="radiogroup" aria-label="Téma">
-      <label><input type="radio" name="ui-theme" value="dark"><span class="swatch" style="background:#0b1017"></span>Sötét</label>
-      <label><input type="radio" name="ui-theme" value="black"><span class="swatch" style="background:#000000"></span>Fekete (OLED)</label>
-      <label><input type="radio" name="ui-theme" value="dim"><span class="swatch" style="background:#1d232b"></span>Tompított szürke</label>
-      <label><input type="radio" name="ui-theme" value="warm"><span class="swatch" style="background:#17120d"></span>Éjszakai (meleg, kevés kék fény)</label>
-      <label><input type="radio" name="ui-theme" value="sepia"><span class="swatch" style="background:#f4ecd8"></span>Papír (szépia)</label>
-      <label><input type="radio" name="ui-theme" value="light"><span class="swatch" style="background:#f6f8fb"></span>Világos</label>
-      <label><input type="radio" name="ui-theme" value="auto"><span class="swatch" style="background:linear-gradient(135deg,#0b1017 50%,#f6f8fb 50%)"></span>A gép beállítása szerint</label>
+    <span class="cat">Theme</span>
+    <div class="choices" role="radiogroup" aria-label="Theme">
+      <label><input type="radio" name="ui-theme" value="dark"><span class="swatch" style="background:#0b1017"></span>Dark</label>
+      <label><input type="radio" name="ui-theme" value="black"><span class="swatch" style="background:#000000"></span>Black (OLED)</label>
+      <label><input type="radio" name="ui-theme" value="dim"><span class="swatch" style="background:#1d232b"></span>Dimmed grey</label>
+      <label><input type="radio" name="ui-theme" value="warm"><span class="swatch" style="background:#17120d"></span>Night (warm, low blue light)</label>
+      <label><input type="radio" name="ui-theme" value="sepia"><span class="swatch" style="background:#f4ecd8"></span>Paper (sepia)</label>
+      <label><input type="radio" name="ui-theme" value="light"><span class="swatch" style="background:#f6f8fb"></span>Light</label>
+      <label><input type="radio" name="ui-theme" value="auto"><span class="swatch" style="background:linear-gradient(135deg,#0b1017 50%,#f6f8fb 50%)"></span>Match system setting</label>
     </div>
   </div>
   <div class="panel">
-    <span class="cat">Betűméret</span>
+    <span class="cat">Font size</span>
     <div class="size-row">
-      <button type="button" class="btn small" id="ui-size-down" aria-label="Kisebb betű">A−</button>
-      <input type="range" id="ui-size" min="80" max="200" step="10" aria-label="Betűméret százalékban">
-      <button type="button" class="btn small" id="ui-size-up" aria-label="Nagyobb betű">A+</button>
+      <button type="button" class="btn small" id="ui-size-down" aria-label="Smaller text">A−</button>
+      <input type="range" id="ui-size" min="80" max="200" step="10" aria-label="Font size in percent">
+      <button type="button" class="btn small" id="ui-size-up" aria-label="Larger text">A+</button>
       <output id="ui-size-out" for="ui-size">100%</output>
     </div>
-    <p class="note"><span>Billentyűvel is: <b>+</b> nagyobb, <b>−</b> kisebb, <b>0</b> alaphelyzet (ha nem szövegmezőben vagy).</span></p>
+    <p class="note"><span>With the keyboard too: <b>+</b> larger, <b>−</b> smaller, <b>0</b> reset (when you're not in a text field).</span></p>
   </div>
   <div class="panel">
-    <span class="cat">Kiemelőszín</span>
-    <div class="choices" role="radiogroup" aria-label="Kiemelőszín">
-      <label><input type="radio" name="ui-accent" value="blue"><span class="swatch" style="background:#38bdf8"></span>Kék</label>
-      <label><input type="radio" name="ui-accent" value="green"><span class="swatch" style="background:#4ade80"></span>Zöld</label>
-      <label><input type="radio" name="ui-accent" value="purple"><span class="swatch" style="background:#a78bfa"></span>Lila</label>
-      <label><input type="radio" name="ui-accent" value="orange"><span class="swatch" style="background:#fb923c"></span>Narancs</label>
-      <label><input type="radio" name="ui-accent" value="pink"><span class="swatch" style="background:#f472b6"></span>Rózsaszín</label>
-      <label><input type="radio" name="ui-accent" value="red"><span class="swatch" style="background:#f87171"></span>Piros</label>
+    <span class="cat">Accent color</span>
+    <div class="choices" role="radiogroup" aria-label="Accent color">
+      <label><input type="radio" name="ui-accent" value="blue"><span class="swatch" style="background:#38bdf8"></span>Blue</label>
+      <label><input type="radio" name="ui-accent" value="green"><span class="swatch" style="background:#4ade80"></span>Green</label>
+      <label><input type="radio" name="ui-accent" value="purple"><span class="swatch" style="background:#a78bfa"></span>Purple</label>
+      <label><input type="radio" name="ui-accent" value="orange"><span class="swatch" style="background:#fb923c"></span>Orange</label>
+      <label><input type="radio" name="ui-accent" value="pink"><span class="swatch" style="background:#f472b6"></span>Pink</label>
+      <label><input type="radio" name="ui-accent" value="red"><span class="swatch" style="background:#f87171"></span>Red</label>
     </div>
   </div>
   <div class="panel">
-    <span class="cat">Olvashatóság</span>
-    <label class="opt"><input type="checkbox" id="ui-contrast"><span>Erősebb kontraszt<small>Fehérebb szöveg, jobban látható keretek – gyengénlátóknak, napfényben.</small></span></label>
-    <label class="opt"><input type="checkbox" id="ui-spacing"><span>Tágasabb sorköz és betűköz<small>Könnyebb követni a sorokat, kevésbé fárad a szem.</small></span></label>
-    <label class="opt"><input type="checkbox" id="ui-underline"><span>Linkek aláhúzása<small>Nem csak színnel különülnek el (színtévesztőknek).</small></span></label>
-    <label class="opt"><input type="checkbox" id="ui-motion"><span>Animációk kikapcsolása<small>Nincs csúszó menü és áttűnés.</small></span></label>
-    <div style="padding-top:10px;border-top:1px solid var(--line)"><label for="ui-font">Betűtípus</label>
+    <span class="cat">Readability</span>
+    <label class="opt"><input type="checkbox" id="ui-contrast"><span>Higher contrast<small>Whiter text, more visible borders – for low vision, in sunlight.</small></span></label>
+    <label class="opt"><input type="checkbox" id="ui-spacing"><span>Wider line and letter spacing<small>Easier to follow the lines, less eye strain.</small></span></label>
+    <label class="opt"><input type="checkbox" id="ui-underline"><span>Underline links<small>Not distinguished by color alone (for color-blind users).</small></span></label>
+    <label class="opt"><input type="checkbox" id="ui-motion"><span>Turn off animations<small>No sliding menus or transitions.</small></span></label>
+    <div style="padding-top:10px;border-top:1px solid var(--line)"><label for="ui-font">Font</label>
       <select id="ui-font">
-        <option value="system">Rendszer alapértelmezett</option>
-        <option value="readable">Jól olvasható (Verdana-szerű)</option>
-        <option value="dyslexic">Diszlexiabarát</option>
-        <option value="mono">Írógép (fix szélességű)</option>
+        <option value="system">System default</option>
+        <option value="readable">Highly readable (Verdana-like)</option>
+        <option value="dyslexic">Dyslexia-friendly</option>
+        <option value="mono">Typewriter (monospace)</option>
       </select></div>
   </div>
-  <div class="panel ui-preview" aria-label="Előnézet">
-    <span class="cat">Előnézet</span>
-    <p><b>Így néz ki a szöveg.</b> Árvíztűrő tükörfúrógép – 0123456789.</p>
-    <p class="desc">Halványabb leírás, mint a találatok alatt.</p>
-    <p><a href="#ui">Ez egy link</a> · <span class="lvl magas">MAGAS</span><span class="lvl közepes">KÖZEPES</span><span class="lvl alacsony">ALACSONY</span></p>
+  <div class="panel ui-preview" aria-label="Preview">
+    <span class="cat">Preview</span>
+    <p><b>This is what the text looks like.</b> The quick brown fox jumps over the lazy dog – 0123456789.</p>
+    <p class="desc">A fainter description, like under the results.</p>
+    <p><a href="#ui">This is a link</a> · <span class="lvl magas">HIGH</span><span class="lvl közepes">MEDIUM</span><span class="lvl alacsony">LOW</span></p>
   </div>
-  <div class="acts"><button type="button" class="btn" id="ui-reset">Alaphelyzet (sötét, 100%)</button></div>
+  <div class="acts"><button type="button" class="btn" id="ui-reset">Reset (dark, 100%)</button></div>
 </section>
 
 <section id="tab-kb" hidden>
@@ -13028,7 +13028,7 @@ def action_totp_setup():
 
 
 LOGIN_PAGE = """<!DOCTYPE html>
-<html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Belépés · The OSINT Vault</title><meta name="robots" content="noindex">
 <style>
 :root{color-scheme:dark light}
