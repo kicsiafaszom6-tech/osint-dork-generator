@@ -8887,14 +8887,14 @@ nav.side button:hover{padding-left:16px}
 </svg>
 
 <header class="top"><div class="top-in">
-  <button type="button" class="menu-btn" id="menu-btn" aria-controls="side" aria-expanded="false" aria-label="Menü"><svg class="i"><use href="#i-menu"/></svg></button>
+  <button type="button" class="menu-btn" id="menu-btn" aria-controls="side" aria-expanded="false" aria-label="Menu"><svg class="i"><use href="#i-menu"/></svg></button>
   <div class="brand">
     <div class="logo"><svg class="i"><use href="#i-search"/></svg></div>
-    <div><b>THE OSINT VAULT</b><small>Dork Generator · helyi futtatás</small></div>
+    <div><b>THE OSINT VAULT</b><small>Dork Generator · runs locally</small></div>
   </div>
-  <label class="engine"><span>Kereső</span><select id="engine" aria-label="Keresőmotor"></select></label>
-  <button type="button" class="icon-btn" id="theme-btn" aria-label="Sötét / világos mód" title="Sötét / világos mód (T)"><svg class="i"><use href="#i-moon"/></svg></button>
-  <button type="button" class="icon-btn" id="ui-btn" aria-label="Megjelenés beállításai" title="Megjelenés: téma, betűméret, kontraszt"><svg class="i"><use href="#i-gear"/></svg></button>
+  <label class="engine"><span>Engine</span><select id="engine" aria-label="Search engine"></select></label>
+  <button type="button" class="icon-btn" id="theme-btn" aria-label="Dark / light mode" title="Dark / light mode (T)"><svg class="i"><use href="#i-moon"/></svg></button>
+  <button type="button" class="icon-btn" id="ui-btn" aria-label="Appearance settings" title="Appearance: theme, font size, contrast"><svg class="i"><use href="#i-gear"/></svg></button>
 </div></header>
 <div id="busy" hidden aria-hidden="true"><i></i></div>
 
@@ -9782,7 +9782,7 @@ nav.side button:hover{padding-left:16px}
 
 <footer>
   <div class="note"><svg class="i"><use href="#i-info"/></svg>
-    <span>Csak oktatási célra, vagy olyan rendszerekhez, amelyek vizsgálatára jogosult vagy.</span></div>
+    <span>For educational use only, or on systems you are authorized to test.</span></div>
 </footer>
 </main>
 </div>
@@ -9819,18 +9819,18 @@ async function api(path, retry = 1) {
 }
 
 function copyBtn(text) {
-  const b = el("button", "btn small", "Másolás");
+  const b = el("button", "btn small", "Copy");
   b.type = "button";
   b.addEventListener("click", async () => {
     try { await navigator.clipboard.writeText(text); }
     catch (_) { navigator.clipboard.writeText(text).catch(e => console.error("Copy failed:", e)); }
     const label = b.textContent;
-    b.textContent = "Másolva ✓"; setTimeout(() => (b.textContent = label), 1500);
+    b.textContent = "Copied ✓"; setTimeout(() => (b.textContent = label), 1500);
   });
   return b;
 }
 function openLink(url, label) {
-  const a = el("a", "btn small", label || "Megnyitás");
+  const a = el("a", "btn small", label || "Open");
   a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer";
   return a;
 }
@@ -9839,7 +9839,7 @@ function dorkCard(d) {
   c.appendChild(el("code", "", d.dork));
   if (d.description) c.appendChild(el("div", "desc", d.description));
   const acts = el("div", "acts");
-  acts.append(openLink(d.search_url, "Keresés"), copyBtn(d.dork), favBtn(d), noteBtn(d.dork));
+  acts.append(openLink(d.search_url, "Search"), copyBtn(d.dork), favBtn(d), noteBtn(d.dork));
   c.appendChild(acts);
   return c;
 }
@@ -9855,7 +9855,7 @@ function saveFavs(list) {
 const isFav = (dork) => favs().some((f) => f.dork === dork);
 function favBtn(d) {
   const b = el("button", "btn small"); b.type = "button";
-  const paint = () => { const on = isFav(d.dork); b.textContent = on ? "★ Mentve" : "☆ Kedvenc"; b.setAttribute("aria-pressed", String(on)); };
+  const paint = () => { const on = isFav(d.dork); b.textContent = on ? "★ Saved" : "☆ Favorite"; b.setAttribute("aria-pressed", String(on)); };
   b.addEventListener("click", () => {
     const list = favs();
     const i = list.findIndex((f) => f.dork === d.dork);
@@ -9924,7 +9924,7 @@ async function loadBuild() {
   if (!d || !d.query) { $("build-out").textContent = "—"; acts.hidden = true; $("build-issues").replaceChildren(); return; }
   $("build-out").textContent = d.query;
   renderIssues($("build-issues"), d.issues, false);
-  acts.replaceChildren(openLink(d.search_url, "Keresés"), copyBtn(d.query)); acts.hidden = false;
+  acts.replaceChildren(openLink(d.search_url, "Search"), copyBtn(d.query)); acts.hidden = false;
 }
 async function loadLinks(kind) {
   const isRecon = kind === "recon";
@@ -9980,11 +9980,11 @@ async function loadEmails() {
     if (stale("email", t)) return;
     out.replaceChildren();
     const c = el("div", "card");
-    c.appendChild(el("div", "desc", `${d.emails.length} lehetséges cím`));
+    c.appendChild(el("div", "desc", `${d.emails.length} possible addresses`));
     c.appendChild(el("pre", "", d.emails.join("\n")));
     const acts = el("div", "acts"); acts.appendChild(copyBtn(d.emails.join("\n"))); c.appendChild(acts);
     out.appendChild(c);
-    out.appendChild(el("div", "cat", "Kereső dorkok"));
+    out.appendChild(el("div", "cat", "Search dorks"));
     d.dorks.forEach((x) => out.appendChild(dorkCard(x)));
   } catch (e) { if (!stale("email", t)) msg.textContent = e.message; }
 }
@@ -10897,15 +10897,15 @@ function addNote(text) {
   return true;
 }
 function noteBtn(text) {
-  const b = el("button", "btn small", "Naplóba");
+  const b = el("button", "btn small", "To journal");
   b.type = "button";
   b.addEventListener("click", () => {
-    addNote(text); b.textContent = "Naplóba ✓"; setTimeout(() => (b.textContent = "Naplóba"), 1500);
+    addNote(text); b.textContent = "To journal ✓"; setTimeout(() => (b.textContent = "To journal"), 1500);
   });
   return b;
 }
 function notesMarkdown() {
-  return "# OSINT nyomozási napló\n\n" + notes().map((n) => `- **${n.t}** ${n.text}`).join("\n") + "\n";
+  return "# OSINT investigation journal\n\n" + notes().map((n) => `- **${n.t}** ${n.text}`).join("\n") + "\n";
 }
 function renderNotes() {
   const list = $("notes-list"), acts = $("notes-acts"), msg = $("notes-msg"), all = notes();
@@ -11145,7 +11145,7 @@ async function reverseImageSearch() {
     if (stale("rev", t)) return;
     msg.className = "msg okmsg"; msg.textContent = d.image_url;
     const c = el("div", "card");
-    c.appendChild(el("div", "cat", "Keresők"));
+    c.appendChild(el("div", "cat", "Search engines"));
     for (const s of d.services) {
       const a = el("a", "link-card", s.name);
       a.href = s.url; a.target = "_blank"; a.rel = "noopener";
@@ -11224,7 +11224,7 @@ async function loadPhone() {
     v.append(el("div", "desc", "Írásmódok"), el("pre", "", d.variants.join("\n")));
     const a = el("div", "acts"); a.appendChild(copyBtn(d.variants.join("\n"))); v.appendChild(a);
     out.appendChild(v);
-    out.appendChild(el("div", "cat", "Kereső dorkok"));
+    out.appendChild(el("div", "cat", "Search dorks"));
     d.dorks.forEach((x) => out.appendChild(dorkCard(x)));
     out.appendChild(el("div", "cat", "Üzenetküldők"));
     d.links.forEach((l) => out.appendChild(linkCard(l)));
@@ -11429,7 +11429,7 @@ function show(tab) {
   crumb.replaceChildren();
   crumb.hidden = tab === "home";
   if (tab !== "home") {
-    const back = el("button", "", "Áttekintés"); back.type = "button"; back.addEventListener("click", () => go("home"));
+    const back = el("button", "", "Overview"); back.type = "button"; back.addEventListener("click", () => go("home"));
     crumb.append(back, el("span", "sep", "›"), el("span", "", info.group), el("span", "sep", "›"), el("b", "", info.name));
     try {
       const r = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]").filter((x) => x !== tab && navInfo(x));
@@ -12079,7 +12079,7 @@ async function init() {
   $("geo-q").addEventListener("input", () => debounce("geo", () => simple("geo", "geo", renderGeo)));
   $("crypto-q").addEventListener("input", () => debounce("crypto", () => simple("crypto", "crypto", renderCrypto)));
   $("iban-q").addEventListener("input", () => debounce("iban", () => simple("iban", "iban", renderIban)));
-  $("img-q").addEventListener("input", () => debounce("img", () => simple("img", "imgsearch", renderLinks("Keresők"))));
+  $("img-q").addEventListener("input", () => debounce("img", () => simple("img", "imgsearch", renderLinks("Search engines"))));
   $("ua-q").addEventListener("input", () => debounce("ua", () => simple("ua", "useragent", renderUa)));
   $("ua-mine").addEventListener("click", () => { $("ua-q").value = navigator.userAgent; simple("ua", "useragent", renderUa); });
   $("report-form").addEventListener("submit", (e) => lookup("report", "report", e, renderReport));
