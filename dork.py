@@ -9560,174 +9560,174 @@ nav.side button:hover{padding-left:16px}
 </section>
 
 <section id="tab-kb" hidden>
-  <div class="sec-head"><h2>Billentyűparancsok</h2>
-    <p>Gyorsabb munkavégzéshez. Az összes lehetőség rövidítője.</p></div>
+  <div class="sec-head"><h2>Keyboard shortcuts</h2>
+    <p>For working faster. Shortcuts for every option.</p></div>
   <div class="panel">
-    <span class="cat">Navigáció</span>
+    <span class="cat">Navigation</span>
     <table style="width:100%;font-size:13.5px;border-collapse:collapse">
-      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">?</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Ez a súgó megjelenítése</td></tr>
-      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">T</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Téma gyors váltása</td></tr>
-      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">+</code> / <code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">−</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Betűméret szimplázása/kicsinyítése</td></tr>
-      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">0</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Betűméret alaphelyzete (100%)</td></tr>
-      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">Ctrl</code>+<code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">K</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Parancspaletta (ctrl+/ Mac-en)</td></tr>
-      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">Escape</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Párbeszéd bezárása, fókusz törlése</td></tr>
+      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">?</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Show this help</td></tr>
+      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">T</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Quickly switch theme</td></tr>
+      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">+</code> / <code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">−</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Increase/decrease font size</td></tr>
+      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">0</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Reset font size (100%)</td></tr>
+      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">Ctrl</code>+<code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">K</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Command palette (ctrl+/ on Mac)</td></tr>
+      <tr><td style="padding:6px;border-bottom:1px solid var(--line)"><code style="background:transparent;padding:2px 6px;border:1px solid var(--line-strong);border-radius:4px">Escape</code></td><td style="padding:6px;border-bottom:1px solid var(--line)">Close dialog, clear focus</td></tr>
     </table>
   </div>
 </section>
 
 <section id="tab-stats" hidden>
-  <div class="sec-head"><h2>Statisztika</h2>
-    <p>A nyomozás áttekintése: hány keresés, mely kategóriák, leggyakoribb eszközök. Minden lokálisan tárolódik.</p></div>
+  <div class="sec-head"><h2>Statistics</h2>
+    <p>An overview of your investigation: how many searches, which categories, the most-used tools. Everything is stored locally.</p></div>
   <div class="panel">
-    <span class="cat">Összegzés</span>
+    <span class="cat">Summary</span>
     <div class="stats" id="stats-summary"></div>
     <div class="acts">
-      <button type="button" class="btn small" id="stats-refresh">Frissítés</button>
-      <button type="button" class="btn small" id="stats-clear">Összes törlése</button>
-      <button type="button" class="btn small" id="stats-export">Exportálás (CSV)</button>
+      <button type="button" class="btn small" id="stats-refresh">Refresh</button>
+      <button type="button" class="btn small" id="stats-clear">Clear all</button>
+      <button type="button" class="btn small" id="stats-export">Export (CSV)</button>
     </div>
   </div>
   <div class="panel">
-    <span class="cat">Kategóriák</span>
+    <span class="cat">Categories</span>
     <div class="freq" id="stats-categories"></div>
   </div>
   <div class="panel">
-    <span class="cat">Utolsó keresések</span>
+    <span class="cat">Recent searches</span>
     <div class="list" id="stats-history"></div>
   </div>
 </section>
 
 <section id="tab-audit" hidden>
   <div class="sec-head"><h2>Bug Bounty & Security Audit</h2>
-    <p>Átfogó biztonsági audit bármely weboldalra. OWASP top 10, API biztonsága, adatszivárgás, mobiloptimálás, accessibility, performance – részletes riporttal exportálható HackerOne / BugCrowd számára. Minden a böngésződben fut, semmi nem hagyja el a gépet.</p></div>
+    <p>An OWASP Top 10 checklist and guided review for a website you are authorized to test. It walks through the common classes of issue and what to look for, and can export your notes as a starting point for a HackerOne / BugCrowd write-up. It does not replace a real penetration test and does not confirm vulnerabilities on its own – verify every finding yourself before you report it. Everything runs in your browser; nothing leaves your machine.</p></div>
   <div class="panel">
     <div class="row">
-      <div><label for="audit-url">Cél weboldal URL-je</label><input id="audit-url" type="url" placeholder="https://target-website.com" autocomplete="off" spellcheck="false"></div>
-      <div><label for="audit-depth">Audit mélysége</label><select id="audit-depth">
-        <option value="quick">Gyors (1 percen belül)</option>
-        <option value="standard" selected>Standard (5 perc)</option>
-        <option value="deep">Mélyre menő (15 perc)</option>
+      <div><label for="audit-url">Target website URL</label><input id="audit-url" type="url" placeholder="https://target-website.com" autocomplete="off" spellcheck="false"></div>
+      <div><label for="audit-depth">Audit depth</label><select id="audit-depth">
+        <option value="quick">Quick (under 1 minute)</option>
+        <option value="standard" selected>Standard (5 minutes)</option>
+        <option value="deep">In-depth (15 minutes)</option>
       </select></div>
     </div>
-    <label for="audit-code">Vagy HTML/JavaScript kód direktben</label>
+    <label for="audit-code">Or HTML/JavaScript code directly</label>
     <textarea id="audit-code" rows="6" placeholder="&lt;!DOCTYPE html&gt;&#10;&lt;html&gt;&#10;..." spellcheck="false"></textarea>
     <div class="acts">
-      <button type="button" class="btn primary" id="audit-go">Audit indítása</button>
-      <button type="button" class="btn small" id="audit-stop">Leállítás</button>
+      <button type="button" class="btn primary" id="audit-go">Start audit</button>
+      <button type="button" class="btn small" id="audit-stop">Stop</button>
     </div>
   </div>
   <p class="msg" id="audit-msg"></p>
   <div id="audit-out">
     <div id="audit-progress" hidden style="margin:20px 0">
-      <div style="font-size:13px;color:var(--mute);margin-bottom:8px">Audit folyamata...</div>
+      <div style="font-size:13px;color:var(--mute);margin-bottom:8px">Audit in progress...</div>
       <div style="height:6px;border-radius:3px;background:var(--surface-2);overflow:hidden">
         <div id="audit-bar" style="height:100%;width:0%;background:var(--accent);transition:width .3s"></div>
       </div>
-      <div style="font-size:12px;color:var(--faint);margin-top:6px" id="audit-status">Inicializálás...</div>
+      <div style="font-size:12px;color:var(--faint);margin-top:6px" id="audit-status">Initializing...</div>
     </div>
     <div id="audit-results"></div>
   </div>
   <div id="audit-export" hidden style="margin-top:16px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2)">
-    <span class="cat">Export opciók</span>
+    <span class="cat">Export options</span>
     <div class="acts" style="margin-top:8px">
       <button type="button" class="btn small" id="audit-export-json">JSON (HackerOne)</button>
       <button type="button" class="btn small" id="audit-export-html">HTML Report</button>
       <button type="button" class="btn small" id="audit-export-md">Markdown</button>
-      <button type="button" class="btn small" id="audit-copy-report">Másolás</button>
+      <button type="button" class="btn small" id="audit-copy-report">Copy</button>
     </div>
   </div>
 </section>
 
 <section id="tab-tips" hidden>
-  <div class="sec-head"><h2>Tippek & Trükkök</h2>
-    <p>A legjobb módok az eszköz használatára – a szakértők módszertanából.</p></div>
+  <div class="sec-head"><h2>Tips & Tricks</h2>
+    <p>The best ways to use the tool – from the experts' methodology.</p></div>
   <div class="panel">
-    <span class="cat">Telefonszám keresés</span>
-    <p class="desc">Kezdd a nemzetközi kóddal (pl. +36 vagy 0036), majd az összes formátumot keresi: 06, 06 ..., (06), stb. Vigyázz a hamis számokkal – validáld elő szöveges keresővel!</p>
+    <span class="cat">Phone number search</span>
+    <p class="desc">Start with the international code (e.g. +36 or 0036); it then searches every format: 06, 06 ..., (06), etc. Watch out for fake numbers – validate them first with a text search!</p>
   </div>
   <div class="panel">
-    <span class="cat">Képkeresés</span>
-    <p class="desc">Fordított képkereséshez jó forrás: Google, Bing, TinEye, Yandex. Ha a kép új, talán valahol máshol másolták. Az EXIF metaadat pedig nagyon hasznos a tartózkodási hely meghatározásához – de szerzői jogok miatt tisztítsd meg a megosztás előtt!</p>
+    <span class="cat">Image search</span>
+    <p class="desc">Good sources for reverse image search: Google, Bing, TinEye, Yandex. If the image is new, it may have been copied from somewhere else. EXIF metadata is very useful for working out where a photo was taken – but strip it before sharing, for privacy and copyright!</p>
   </div>
   <div class="panel">
-    <span class="cat">Domain-kutatás</span>
-    <p class="desc">A WHOIS-adatok lehetnek regisztrálva magánszemélyként. Nézd meg az aldomaineket, a tanúsítvány-naplókat, az archívumokat és a DNS-t (nyílvános rekordok). A szubdomainenekből lehet sok információ.</p>
+    <span class="cat">Domain research</span>
+    <p class="desc">WHOIS data may be registered as a private individual. Look at the subdomains, the certificate logs, the archives and the DNS (public records). Subdomains can reveal a lot of information.</p>
   </div>
   <div class="panel">
-    <span class="cat">E-mail elemzés</span>
-    <p class="desc">Az SPF/DKIM/DMARC sikere nem jelent biztonságot – csak azt, hogy a feladó valódi szervere küldött. Az IP-cím helyi/proxy lehet. Az e-mail fejlécből a legfontosabb: az első „Received:" (a legutolsó szerver), az SPF-eredmény és a küldő IP.</p>
+    <span class="cat">Email analysis</span>
+    <p class="desc">An SPF/DKIM/DMARC pass does not mean the mail is safe – only that it was sent by the sender's real server. The IP can be local/proxy. The most important things in the header: the first 'Received:' (the last server), the SPF result and the sender IP.</p>
   </div>
   <div class="panel">
-    <span class="cat">Felhasználónév-keresés</span>
-    <p class="desc">600+ weboldal – de sok téves pozitív. Validáld a találatot: bejelentkezésig, az ID-ig, a profilig (URL egy év alatt változhat). Hasonló neveket is keress (pont, aláhúzás, számok: john_doe, j0hn_doe, johndoe007).</p>
+    <span class="cat">Username search</span>
+    <p class="desc">600+ sites – but many false positives. Verify a hit: down to the login, the ID, the profile (a URL can change within a year). Search for similar names too (dot, underscore, numbers: john_doe, j0hn_doe, johndoe007).</p>
   </div>
   <div class="panel">
-    <span class="cat">Grafikonok</span>
-    <p class="desc">A kapcsolati ábra kiváló az összefonódások meglátásához. Húzd az elemeket, koppints kettőt az összekötéshez, jegyzetelj hozzá dátumot és forrást. Az importálhat másik kutatástól (export → JSON).</p>
+    <span class="cat">Graphs</span>
+    <p class="desc">The relationship graph is great for seeing how things connect. Drag the nodes, tap two of them to link them, add a date and a source. You can import from another investigation (export → JSON).</p>
   </div>
 </section>
 
 <section id="tab-evid" hidden>
-  <div class="sec-head"><h2>Bizonyíték-mentés</h2>
-    <p>Fotó, videó, hangfelvétel vagy dokumentum „ujjlenyomata”: SHA-256/SHA-1/MD5, méret, dátumok, EXIF és GPS egy letölthető igazolásban (.evidence.json). Később bármikor ellenőrizhető, hogy a fájl azóta nem változott. A fájl nem töltődik fel.</p></div>
+  <div class="sec-head"><h2>Evidence capture</h2>
+    <p>The 'fingerprint' of a photo, video, audio recording or document: SHA-256/SHA-1/MD5, size, dates, EXIF and GPS in a downloadable certificate (.evidence.json). You can check at any time later that the file has not changed since. The file is not uploaded.</p></div>
   <div class="panel row">
-    <div><label for="evid-file">Fájl</label><input id="evid-file" type="file"></div>
-    <div><label for="evid-note">Leírás (mi ez, hol készült)</label><input id="evid-note" autocomplete="off" placeholder="pl. tüntetés, Kossuth tér, 14:05"></div>
+    <div><label for="evid-file">File</label><input id="evid-file" type="file"></div>
+    <div><label for="evid-note">Description (what it is, where it was taken)</label><input id="evid-note" autocomplete="off" placeholder="e.g. protest, Main Square, 14:05"></div>
   </div>
   <p class="msg" id="evid-msg"></p>
   <div id="evid-out"></div>
-  <div class="cat">Ellenőrzés: változott-e azóta?</div>
+  <div class="cat">Verify: has it changed since?</div>
   <div class="panel row">
-    <div><label for="evid-vfile">Fájl</label><input id="evid-vfile" type="file"></div>
-    <div><label for="evid-vman">Igazolás (.evidence.json)</label><input id="evid-vman" type="file" accept=".json,application/json"></div>
+    <div><label for="evid-vfile">File</label><input id="evid-vfile" type="file"></div>
+    <div><label for="evid-vman">Certificate (.evidence.json)</label><input id="evid-vman" type="file" accept=".json,application/json"></div>
   </div>
   <p class="msg" id="evid-vmsg"></p>
-  <div class="cat">Weboldal archiválása</div>
-  <div class="panel"><label for="evid-url">Oldal URL-je</label><input id="evid-url" placeholder="https://… (mielőtt törlik)" autocomplete="off" spellcheck="false" inputmode="url"></div>
+  <div class="cat">Archive a web page</div>
+  <div class="panel"><label for="evid-url">Page URL</label><input id="evid-url" placeholder="https://… (before it's taken down)" autocomplete="off" spellcheck="false" inputmode="url"></div>
   <p class="msg" id="evid-umsg"></p>
   <div id="evid-uout"></div>
 </section>
 
 <section id="tab-time" hidden>
-  <div class="sec-head"><h2>Időbélyeg-átváltó</h2>
-    <p>Unix-idő (s / ms / µs), Windows FILETIME, WebKit/Chrome, ISO 8601, EXIF-dátum, e-mail fejléc vagy „most”. Időzóna nélküli dátumot budapesti időnek vesz.</p></div>
-  <div class="panel"><label for="time-q">Érték</label><input id="time-q" placeholder="1700000000 · 2024-03-31 14:30 · Tue, 14 Nov 2023 22:13:20 +0000 · most" autocomplete="off" spellcheck="false"></div>
+  <div class="sec-head"><h2>Timestamp converter</h2>
+    <p>Unix time (s / ms / µs), Windows FILETIME, WebKit/Chrome, ISO 8601, EXIF date, email header or 'now'. A date without a time zone is treated as Central European time.</p></div>
+  <div class="panel"><label for="time-q">Value</label><input id="time-q" placeholder="1700000000 · 2024-03-31 14:30 · Tue, 14 Nov 2023 22:13:20 +0000 · now" autocomplete="off" spellcheck="false"></div>
   <p class="msg" id="time-msg"></p>
   <div id="time-out"></div>
 </section>
 
 <section id="tab-graph" hidden>
-  <div class="sec-head"><h2>Kapcsolati ábra</h2>
-    <p>Ki kivel, mi mivel függ össze: személyek, e-mailek, telefonszámok, domainek, IP-címek egy húzható ábrán (mint az i2 vagy a Maltego, ingyen). A kapcsolatokhoz dátum és forrás írható, ezekből idővonal készül; az egész letölthető képként, fájlként és nyomtatható ügyriportként. Csak ebben a böngészőben tárolódik.</p></div>
+  <div class="sec-head"><h2>Relationship graph</h2>
+    <p>Who connects to whom, what relates to what: people, emails, phone numbers, domains, IP addresses on a draggable graph (like i2 or Maltego, for free). You can add a date and a source to each link, which build a timeline; the whole thing downloads as an image, a file and a printable case report. Stored in this browser only.</p></div>
   <div class="panel">
     <div class="row">
-      <div><label for="g-type">Típus</label><select id="g-type">
-          <option value="person">Személy</option>
-          <option value="org">Szervezet</option>
-          <option value="email">E-mail</option>
-          <option value="phone">Telefon</option>
+      <div><label for="g-type">Type</label><select id="g-type">
+          <option value="person">Person</option>
+          <option value="org">Organization</option>
+          <option value="email">Email</option>
+          <option value="phone">Phone</option>
           <option value="domain">Domain</option>
-          <option value="ip">IP-cím</option>
-          <option value="user">Felhasználónév</option>
-          <option value="place">Hely / cím</option>
+          <option value="ip">IP address</option>
+          <option value="user">Username</option>
+          <option value="place">Place / address</option>
           <option value="url">URL</option>
-          <option value="crypto">Kriptó-cím</option>
-          <option value="other">Egyéb</option>
+          <option value="crypto">Crypto address</option>
+          <option value="other">Other</option>
         </select></div>
-      <div><label for="g-label">Megnevezés</label><input id="g-label" autocomplete="off" placeholder="pl. Kiss János · kiss@pelda.hu · pelda.hu"></div>
-      <div><label for="g-note">Megjegyzés (nem kötelező)</label><input id="g-note" autocomplete="off" placeholder="honnan tudod, mi a szerepe"></div>
+      <div><label for="g-label">Label</label><input id="g-label" autocomplete="off" placeholder="e.g. John Smith · john@example.com · example.com"></div>
+      <div><label for="g-note">Note (optional)</label><input id="g-note" autocomplete="off" placeholder="how you know, what its role is"></div>
     </div>
-    <div class="acts"><button type="button" class="btn primary" id="g-add">Elem hozzáadása</button>
-      <button type="button" class="btn" id="g-layout">Automatikus elrendezés</button>
-      <button type="button" class="btn" id="g-fit">Középre</button></div>
-    <details class="g-extract"><summary>Elemek kinyerése szövegből <small>e-mailek, telefonszámok, domainek, IP-k, URL-ek, kriptó-címek</small></summary>
-      <textarea id="g-text" rows="4" placeholder="Illessz be egy bejegyzést, profilt, e-mailt, riportot …"></textarea>
-      <div class="acts"><button type="button" class="btn" id="g-extract">Kinyerés az ábrára</button></div>
+    <div class="acts"><button type="button" class="btn primary" id="g-add">Add node</button>
+      <button type="button" class="btn" id="g-layout">Auto layout</button>
+      <button type="button" class="btn" id="g-fit">Fit to center</button></div>
+    <details class="g-extract"><summary>Extract nodes from text <small>emails, phone numbers, domains, IPs, URLs, crypto addresses</small></summary>
+      <textarea id="g-text" rows="4" placeholder="Paste a post, profile, email, report …"></textarea>
+      <div class="acts"><button type="button" class="btn" id="g-extract">Extract to graph</button></div>
     </details>
   </div>
   <p class="msg" id="g-msg"></p>
-  <div class="g-wrap"><svg id="g-svg" viewBox="0 0 1000 600" role="img" aria-label="Kapcsolati ábra"></svg>
-    <div class="g-empty" id="g-empty">Az ábra üres. Adj hozzá egy elemet fent, vagy nyerd ki őket egy szövegből.<br>Koppints két elemre egymás után az összekötésükhöz.</div></div>
+  <div class="g-wrap"><svg id="g-svg" viewBox="0 0 1000 600" role="img" aria-label="Relationship graph"></svg>
+    <div class="g-empty" id="g-empty">The graph is empty. Add a node above, or extract them from text.<br>Tap two nodes in turn to link them.</div></div>
   <div class="panel" id="g-sel" hidden></div>
   <div class="acts" id="g-acts"></div>
   <div id="g-timeline"></div>
@@ -9735,48 +9735,48 @@ nav.side button:hover{padding-left:16px}
 </section>
 
 <section id="tab-notes" hidden>
-  <div class="sec-head"><h2>Nyomozási napló</h2>
-    <p>Időbélyeges jegyzetek a nyomozáshoz. Csak ebben a böngészőben tárolódnak; Markdownként letölthető. A dorkok „Naplóba” gombja is ide ír.</p></div>
+  <div class="sec-head"><h2>Investigation journal</h2>
+    <p>Timestamped notes for your investigation. Stored in this browser only; downloadable as Markdown. The dorks' 'To journal' button writes here too.</p></div>
   <div class="panel">
-    <label for="note-text">Új bejegyzés</label>
-    <textarea id="note-text" rows="3" placeholder="Mit találtál, hol, milyen kereséssel …"></textarea>
-    <div class="acts"><button type="button" class="btn" id="note-add">Hozzáadás</button></div>
+    <label for="note-text">New entry</label>
+    <textarea id="note-text" rows="3" placeholder="What you found, where, with which search …"></textarea>
+    <div class="acts"><button type="button" class="btn" id="note-add">Add</button></div>
   </div>
   <div class="acts" id="notes-acts"></div>
   <p class="msg" id="notes-msg"></p><div class="list" id="notes-list"></div>
 </section>
 
 <section id="tab-codec" hidden>
-  <div class="sec-head"><h2>Dekódoló / kódoló</h2>
-    <p>Base64, URL, hex, bináris, HTML, JWT és ROT13 felismerése, valamint a hash típusának azonosítása.</p></div>
+  <div class="sec-head"><h2>Decoder / encoder</h2>
+    <p>Recognizes Base64, URL, hex, binary, HTML, JWT and ROT13, and identifies the type of a hash.</p></div>
   <div class="panel">
-    <label for="cd-text">Szöveg</label>
+    <label for="cd-text">Text</label>
     <textarea id="cd-text" rows="4" placeholder="aGVsbG8=, %C3%A9, 68656c6c6f, eyJ…, 5d41402a…" spellcheck="false"></textarea>
-    <div class="seg" role="radiogroup" aria-label="Mód">
-      <label><input type="radio" name="cd-mode" value="decode" checked> Dekódolás</label>
-      <label><input type="radio" name="cd-mode" value="encode"> Kódolás</label>
+    <div class="seg" role="radiogroup" aria-label="Mode">
+      <label><input type="radio" name="cd-mode" value="decode" checked> Decode</label>
+      <label><input type="radio" name="cd-mode" value="encode"> Encode</label>
     </div>
   </div>
   <p class="msg" id="cd-msg"></p><div class="list" id="cd-out"></div>
 </section>
 
 <section id="tab-fav" hidden>
-  <div class="sec-head"><h2>Kedvencek</h2>
-    <p>A ☆ gombbal mentett dorkok. Csak ebben a böngészőben tárolódnak.</p></div>
+  <div class="sec-head"><h2>Favorites</h2>
+    <p>Dorks saved with the ☆ button. Stored in this browser only.</p></div>
   <div class="acts" id="fav-acts"></div>
   <p class="msg" id="fav-msg"></p><div class="list" id="fav-list"></div>
 </section>
 
 <section id="tab-ref" hidden>
-  <div class="sec-head"><h2>Tudástár</h2>
-    <p>Eszközök, MITRE ATT&amp;CK, Threat Intelligence, forensics, jog: a két forrásmű anyaga kereshetően.</p></div>
-  <div class="panel"><label for="ref-q">Keresés a tudástárban</label><input id="ref-q" type="search" placeholder="MITRE, Shodan, GDPR…" autocomplete="off"></div>
+  <div class="sec-head"><h2>Knowledge base</h2>
+    <p>Tools, MITRE ATT&amp;CK, threat intelligence, forensics, law: the material from the two reference works, searchable.</p></div>
+  <div class="panel"><label for="ref-q">Search the knowledge base</label><input id="ref-q" type="search" placeholder="MITRE, Shodan, GDPR…" autocomplete="off"></div>
   <p class="msg" id="ref-msg"></p><div id="ref-list"></div>
 </section>
 
 <section id="tab-export" hidden>
   <div class="sec-head"><h2>Export</h2>
-    <p>A dork-könyvtár letöltése. A Dorkok fülön megadott cél domain és a kiválasztott keresőmotor is érvényes.</p></div>
+    <p>Download the dork library. The target domain set on the Dorks tab and the chosen search engine apply too.</p></div>
   <div class="panel"><div class="acts" id="export-acts" style="margin:0"></div></div>
 </section>
 
