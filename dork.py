@@ -9872,7 +9872,7 @@ function renderFavs() {
   const list = $("fav-list"), acts = $("fav-acts"), msg = $("fav-msg"), items = favs();
   list.replaceChildren(); acts.replaceChildren();
   msg.className = items.length ? "msg okmsg" : "msg";
-  msg.textContent = items.length ? `${items.length} mentett dork` : "Még nincs kedvenc. A Dorkok fülön a ☆ gombbal menthetsz.";
+  msg.textContent = items.length ? `${items.length} saved dorks` : "No favorites yet. Save with the ☆ button on the Dorks tab.";
   for (const f of items) {
     list.appendChild(dorkCard({dork: f.dork, description: f.description, category: f.category,
       search_url: SEARCH[engine()] + enc(f.dork).replace(/%20/g, "+")}));
@@ -9900,7 +9900,7 @@ async function loadDorks() {
     if (stale("dorks", t)) return;
     list.replaceChildren(); msg.textContent = "";
     msg.className = "msg okmsg";
-    msg.textContent = `${d.rows.length} dork` + (d.target ? ` — cél: ${d.target}` : "");
+    msg.textContent = `${d.rows.length} dorks` + (d.target ? ` — target: ${d.target}` : "");
     let last = null;
     const counts = {};
     d.rows.forEach((r) => (counts[r.category] = (counts[r.category] || 0) + 1));
