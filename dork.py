@@ -57,70 +57,70 @@ if not _colors_ok():
 # DATA: Dork Library (OSINT Vault)
 # ══════════════════════════════════════════════════════
 CATEGORIES = [
-    ("Identity", "Személyazonosság", [
-        ('site:facebook.com "email address"', "E-mail címek keresése Facebookon"),
-        ('site:linkedin.com intitle:"at [Company Name]"', "Cégnévhez kötődő LinkedIn-profilok"),
-        ('site:twitter.com "contact me at" email', "Kapcsolatfelvételi e-mail címek Twitteren"),
+    ("Identity", "Identity", [
+        ('site:facebook.com "email address"', "Email addresses on Facebook"),
+        ('site:linkedin.com intitle:"at [Company Name]"', "LinkedIn profiles tied to a company name"),
+        ('site:twitter.com "contact me at" email', "Contact email addresses on Twitter"),
     ]),
-    ("Document", "Dokumentumok", [
-        ('filetype:pdf "confidential"', "Bizalmas PDF-ek"),
-        ('site:.gov filetype:xlsx "internal use only"', "Kormányzati belső használatú Excel"),
-        ('filetype:docx "draft" "do not distribute"', "Piszkozat Word-dokumentumok"),
-        ('filetype:pptx intitle:"Q4 report" site:.com', "Negyedéves jelentések"),
-        ('filetype:csv "employee" "salary"', "Alkalmazotti fizetési adatok"),
+    ("Document", "Documents", [
+        ('filetype:pdf "confidential"', "Confidential PDFs"),
+        ('site:.gov filetype:xlsx "internal use only"', "Government internal-use Excel"),
+        ('filetype:docx "draft" "do not distribute"', "Draft Word documents"),
+        ('filetype:pptx intitle:"Q4 report" site:.com', "Quarterly reports"),
+        ('filetype:csv "employee" "salary"', "Employee salary data"),
     ]),
-    ("Infra", "Infrastruktúra", [
-        ('intitle:"index of" "backup" site:example.com', "Biztonsági mentések"),
-        ('inurl:admin intitle:"login" -site:google.com', "Admin bejelentkező panelek"),
-        ('inurl:wp-config.php filetype:txt', "WordPress konfigurációk"),
-        ('intitle:"phpMyAdmin" inurl:phpmyadmin', "phpMyAdmin felületek"),
-        ('inurl:"/wp-content/uploads/" filetype:log', "WP feltöltési naplók"),
-        ('intitle:"dashboard" inurl:8080 OR inurl:8443', "Irányítópultok"),
+    ("Infra", "Infrastructure", [
+        ('intitle:"index of" "backup" site:example.com', "Backups"),
+        ('inurl:admin intitle:"login" -site:google.com', "Admin login panels"),
+        ('inurl:wp-config.php filetype:txt', "WordPress configs"),
+        ('intitle:"phpMyAdmin" inurl:phpmyadmin', "phpMyAdmin interfaces"),
+        ('inurl:"/wp-content/uploads/" filetype:log', "WP upload logs"),
+        ('intitle:"dashboard" inurl:8080 OR inurl:8443', "Dashboards"),
     ]),
-    ("Exposure", "Kitettség / Kiszivárgás", [
-        ('site:pastebin.com "password" "username"', "Jelszavak Pastebinen"),
-        ('site:github.com ".env" "api_key" OR "secret_key"', "API-kulcsok GitHubon"),
-        ('filetype:sql "INSERT INTO" "password"', "SQL-dumpok"),
-        ('intext:"BEGIN RSA PRIVATE KEY" filetype:txt', "RSA privát kulcsok"),
-        ('site:trello.com "password" OR "token" "private"', "Trello-táblák"),
-        ('site:.gov filetype:pdf "court order"', "Bírósági végzések"),
+    ("Exposure", "Exposure / Leaks", [
+        ('site:pastebin.com "password" "username"', "Passwords on Pastebin"),
+        ('site:github.com ".env" "api_key" OR "secret_key"', "API keys on GitHub"),
+        ('filetype:sql "INSERT INTO" "password"', "SQL dumps"),
+        ('intext:"BEGIN RSA PRIVATE KEY" filetype:txt', "RSA private keys"),
+        ('site:trello.com "password" OR "token" "private"', "Trello boards"),
+        ('site:.gov filetype:pdf "court order"', "Court orders"),
     ]),
-    ("Records", "Nyilvántartások", [
-        ('site:.gov "property tax" filetype:csv', "Ingatlanadó-adatok"),
-        ('site:.edu "staff directory" filetype:pdf', "Egyetemi névsorok"),
-        ('site:.gov "annual report" filetype:pdf 2024', "Éves jelentések"),
+    ("Records", "Records", [
+        ('site:.gov "property tax" filetype:csv', "Property-tax data"),
+        ('site:.edu "staff directory" filetype:pdf', "University directories"),
+        ('site:.gov "annual report" filetype:pdf 2024', "Annual reports"),
     ]),
-    ("Cloud", "Felhő", [
-        ('site:s3.amazonaws.com filetype:pdf OR filetype:xlsx', "Nyilvános S3 bucketek"),
-        ('site:storage.googleapis.com "backup"', "Google Cloud mentések"),
+    ("Cloud", "Cloud", [
+        ('site:s3.amazonaws.com filetype:pdf OR filetype:xlsx', "Public S3 buckets"),
+        ('site:storage.googleapis.com "backup"', "Google Cloud backups"),
         ('site:blob.core.windows.net filetype:docx', "Azure Blob"),
-        ('inurl:s3.amazonaws.com "AllUsers" OR "public"', "Nyilvános S3"),
+        ('inurl:s3.amazonaws.com "AllUsers" OR "public"', "Public S3"),
         ('site:digitaloceanspaces.com intitle:"index of"', "DigitalOcean Spaces"),
     ]),
 ]
 
 OPERATORS = [
-    ("site:", 'site:example.com', "Domainre/aldomainre korlátoz"),
-    ("filetype:", 'filetype:pdf "confidential"', "Fájltípusra szűr"),
-    ("intitle:", 'intitle:"index of"', "Címben keres"),
-    ("inurl:", 'inurl:admin', "URL-ben keres"),
-    ('"exact phrase"', '"internal use only"', "Pontos kifejezés"),
-    ("-", 'password -reset', "Kizárás"),
-    ("OR / |", 'intitle:password OR inurl:login', "VAGY kapcsolat"),
-    ("before: / after:", 'site:example.com after:2024-01-01', "Dátum szerinti szűrés (a cache: és related: megszűnt)"),
-    ("intext:", 'intext:"confidential"', "Szövegtörzsben keres"),
-    ("*", '"the * most wanted"', "Helyettesítő karakter"),
+    ("site:", 'site:example.com', "Limit to a domain/subdomain"),
+    ("filetype:", 'filetype:pdf "confidential"', "Filter by file type"),
+    ("intitle:", 'intitle:"index of"', "Search in the title"),
+    ("inurl:", 'inurl:admin', "Search in the URL"),
+    ('"exact phrase"', '"internal use only"', "Exact phrase"),
+    ("-", 'password -reset', "Exclude"),
+    ("OR / |", 'intitle:password OR inurl:login', "OR relation"),
+    ("before: / after:", 'site:example.com after:2024-01-01', "Filter by date (cache: and related: are gone)"),
+    ("intext:", 'intext:"confidential"', "Search in the body text"),
+    ("*", '"the * most wanted"', "Wildcard"),
 ]
 
 USECASES = [
-    "Kitett dokumentumok és fájltárak felderítése.",
-    "Admin panelek, bejelentkező portálok megtalálása.",
-    "Infrastruktúra feltérképezése (aldomainek, staging).",
-    "Nyilvános hivatkozások harmadik féltől származó domaineken.",
-    "Kitett hitelesítő adatok paste oldalakon, repókban.",
-    "Törölt/módosított oldalak archivált verziói (Wayback Machine).",
-    "Személyzeti hivatkozások, alkalmazotti névsorok.",
-    "Felhőtárhely-konfigurációs hibák felfedezése.",
+    "Discover exposed documents and file stores.",
+    "Find admin panels and login portals.",
+    "Map infrastructure (subdomains, staging).",
+    "Public references on third-party domains.",
+    "Exposed credentials on paste sites and repos.",
+    "Archived versions of deleted/changed pages (Wayback Machine).",
+    "Staff references and employee directories.",
+    "Discover cloud-storage misconfigurations.",
 ]
 
 WORKFLOW = [
@@ -1451,7 +1451,7 @@ def decode_all(text: str) -> List[Tuple[str, str]]:
         if u != t: res.append(("URL", u))
     if "&" in t and ";" in t:
         h = html.unescape(t)
-        if h != t: res.append(("HTML-entitás", h))
+        if h != t: res.append(("HTML entity", h))
     if not jwt:
         for name, safe in (("Base64", False), ("Base64url", True)):
             d = _b64(t, safe)
@@ -1464,9 +1464,9 @@ def decode_all(text: str) -> List[Tuple[str, str]]:
     bits = re.sub(r"\s", "", t)
     if len(bits) >= 8 and len(bits) % 8 == 0 and re.fullmatch(r"[01]+", bits):
         d = _readable(int(bits, 2).to_bytes(len(bits) // 8, "big"))
-        if d is not None: res.append(("Bináris", d))
+        if d is not None: res.append(("Binary", d))
     ts = unix_time(t)
-    if ts: res.append(("Unix-időbélyeg", ts))
+    if ts: res.append(("Unix timestamp", ts))
     # ROT13 always "succeeds", so it is offered only when nothing else matched
     if not res and not identify_hash(t) and re.search(r"[A-Za-z]", t):
         res.append(("ROT13", codecs.encode(t, "rot_13")))
@@ -2125,16 +2125,16 @@ def typo_dorks(domain: str) -> List[Tuple[str, str]]:
             (f'inurl:{base} -site:{reg}', "A név más domainek URL-jében")]
 
 
-PHONE_CC = {"1": "USA / Kanada", "7": "Oroszország / Kazahsztán", "20": "Egyiptom", "27": "Dél-Afrika",
-            "30": "Görögország", "31": "Hollandia", "32": "Belgium", "33": "Franciaország", "34": "Spanyolország",
-            "36": "Magyarország", "39": "Olaszország", "40": "Románia", "41": "Svájc", "43": "Ausztria",
-            "44": "Egyesült Királyság", "45": "Dánia", "46": "Svédország", "47": "Norvégia", "48": "Lengyelország",
-            "49": "Németország", "52": "Mexikó", "55": "Brazília", "61": "Ausztrália", "62": "Indonézia",
-            "63": "Fülöp-szigetek", "65": "Szingapúr", "66": "Thaiföld", "81": "Japán", "82": "Dél-Korea",
-            "84": "Vietnám", "86": "Kína", "90": "Törökország", "91": "India", "92": "Pakisztán",
-            "351": "Portugália", "353": "Írország", "358": "Finnország", "370": "Litvánia", "371": "Lettország",
-            "372": "Észtország", "380": "Ukrajna", "381": "Szerbia", "385": "Horvátország", "386": "Szlovénia",
-            "420": "Csehország", "421": "Szlovákia", "971": "Egyesült Arab Emírségek", "972": "Izrael"}
+PHONE_CC = {"1": "USA / Canada", "7": "Russia / Kazakhstan", "20": "Egypt", "27": "South Africa",
+            "30": "Greece", "31": "Netherlands", "32": "Belgium", "33": "France", "34": "Spain",
+            "36": "Hungary", "39": "Italy", "40": "Romania", "41": "Switzerland", "43": "Austria",
+            "44": "United Kingdom", "45": "Denmark", "46": "Sweden", "47": "Norway", "48": "Poland",
+            "49": "Germany", "52": "Mexico", "55": "Brazil", "61": "Australia", "62": "Indonesia",
+            "63": "Philippines", "65": "Singapore", "66": "Thailand", "81": "Japan", "82": "South Korea",
+            "84": "Vietnam", "86": "China", "90": "Turkey", "91": "India", "92": "Pakistan",
+            "351": "Portugal", "353": "Ireland", "358": "Finland", "370": "Lithuania", "371": "Latvia",
+            "372": "Estonia", "380": "Ukraine", "381": "Serbia", "385": "Croatia", "386": "Slovenia",
+            "420": "Czechia", "421": "Slovakia", "971": "United Arab Emirates", "972": "Israel"}
 HU_MOBILE = {"20": "Yettel", "30": "Telekom", "31": "One (MVNO)", "50": "One / Digi", "70": "One"}
 
 
@@ -2151,7 +2151,7 @@ def phone_info(raw: str) -> Optional[dict]:
     if not cc: return None
     nat = intl[len(cc):]
     if not 6 <= len(nat) <= 12 or nat.startswith("0"): return None
-    facts = [("Ország", f"{PHONE_CC[cc]} (+{cc})"), ("E.164", "+" + intl)]
+    facts = [("Country", f"{PHONE_CC[cc]} (+{cc})"), ("E.164", "+" + intl)]
     variants = ["+" + intl, intl, "00" + intl]
     pretty = f"+{cc} {nat}"
     if cc == "36":
@@ -2160,62 +2160,62 @@ def phone_info(raw: str) -> Optional[dict]:
         if len(nat) != (9 if area in HU_MOBILE else 8):
             return None
         if area in HU_MOBILE:
-            kind, extra = "mobil", HU_MOBILE[area] + " (eredeti hálózat; a szám hordozható)"
+            kind, extra = "mobile", HU_MOBILE[area] + " (original network; the number is portable)"
         elif area == "1":
-            kind, extra = "vezetékes", "Budapest"
+            kind, extra = "landline", "Budapest"
         elif area == "80":
-            kind, extra = "zöld szám", "ingyenesen hívható"
+            kind, extra = "toll-free", "free to call"
         elif area in ("90", "91"):
-            kind, extra = "emelt díjas", "emelt díjas szolgáltatás"
+            kind, extra = "premium rate", "premium-rate service"
         else:
-            kind, extra = "vezetékes", f"körzetszám: {area}"
+            kind, extra = "landline", f"area code: {area}"
         grp = f"{rest[:3]} {rest[3:]}"
         pretty = f"+36 {area} {grp}"
         variants += [f"06{nat}", f"+36 {area} {grp}", f"06 {area} {grp}", f"06-{area}-{rest[:3]}-{rest[3:]}",
                      f"06/{area}/{rest}", f"({area}) {grp}", f"{area}/{rest[:3]}-{rest[3:]}"]
-        facts += [("Típus", kind), ("Megjegyzés", extra), ("Belföldi formátum", f"06 {area} {grp}")]
+        facts += [("Type", kind), ("Note", extra), ("Domestic format", f"06 {area} {grp}")]
     elif cc == "1" and len(nat) == 10:
         pretty = f"+1 ({nat[:3]}) {nat[3:6]}-{nat[6:]}"
         variants += [f"({nat[:3]}) {nat[3:6]}-{nat[6:]}", f"{nat[:3]}-{nat[3:6]}-{nat[6:]}", f"{nat[:3]}.{nat[3:6]}.{nat[6:]}"]
-    facts.insert(2, ("Nemzetközi formátum", pretty))
+    facts.insert(2, ("International format", pretty))
     variants = list(dict.fromkeys(variants))
     quoted = [f'"{v}"' for v in variants[:8]]
 
     # EXPANDED DORKING - PHONE INTEL MAXIMIZED
-    dorks = [(" OR ".join(quoted), "A szám többféle írásmódban"),
+    dorks = [(" OR ".join(quoted), "The number in various notations"),
              (f'({" OR ".join(quoted[:4])}) (site:facebook.com OR site:linkedin.com OR site:instagram.com OR site:twitter.com OR site:tiktok.com)',
-              "Közösségi profilok, ahol a szám szerepel"),
+              "Social profiles where the number appears"),
              (f'({" OR ".join(quoted[:4])}) (site:telegram.org OR site:whatsapp.com OR site:viber.com)',
-              "Üzenetküldő alkalmazásokban"),
+              "In messaging apps"),
              (f'({" OR ".join(quoted[:4])}) (site:tinder.com OR site:bumble.com OR site:okcupid.com OR site:badoo.com)',
-              "Társkereső alkalmazásokban (dátumok, flörtölés)"),
+              "In dating apps"),
              (f'({" OR ".join(quoted[:4])}) (site:gumtree.com OR site:craigslist.org OR site:olx.com)',
-              "Apróhirdetéseken és vásárlási oldalakon"),
+              "On classifieds and marketplaces"),
              (f'({" OR ".join(quoted[:4])}) (filetype:pdf OR filetype:xlsx OR filetype:docx OR filetype:pptx)',
-              "Dokumentumokban (számlák, szerződések, levelezés)"),
+              "In documents (invoices, contracts, correspondence)"),
              (f'({" OR ".join(quoted[:4])}) inurl:cv OR inurl:resume OR inurl:linkedin OR "phone"',
-              "CV-k és szakmai profilok"),
+              "CVs and professional profiles"),
              (f'({" OR ".join(quoted[:4])}) "verify" OR "confirm" OR "code" OR "sms"',
-              "SMS megerősítés linkek (Firebase, AWS, stb.)"),
+              "SMS verification links (Firebase, AWS, etc.)"),
              (f'({" OR ".join(quoted[:4])}) (site:stackoverflow.com OR site:github.com OR site:reddit.com)',
-              "Tech közösségekben (fejlesztői adatok)"),
+              "In tech communities (developer data)"),
              (f'({" OR ".join(quoted[:4])}) (site:yellp.com OR site:4star.com OR site:yelp.com)',
-              "Üzleti értékeléseken"),
+              "On business reviews"),
              (f'({" OR ".join(quoted[:4])}) (breach OR leaked OR hack OR password)',
-              "Sérült adatbázisok (Have I Been Pwned)"),
+              "Breached databases (Have I Been Pwned)"),
              (f'({" OR ".join(quoted[:4])}) (site:telegram.me OR site:t.me)',
-              "Telegram csatornák és csoportok")]
+              "Telegram channels and groups")]
 
     if cc == "36":
         dorks.extend([
             (f'("06{nat}" OR "+36{nat}") (site:jofogas.hu OR site:hasznaltauto.hu OR site:ingatlan.com OR site:burgerking.hu)',
-             "Magyar hirdetési és vásárlási oldalakon"),
+             "On Hungarian classifieds and marketplaces"),
             (f'("06{nat}" OR "+36{nat}") (site:facebook.hu OR site:prohardver.hu OR site:index.hu)',
-             "Magyar weboldalakon"),
+             "On Hungarian websites"),
             (f'("06{nat}" OR "+36{nat}") (site:valasztas.hu OR site:ksh.hu)',
-             "Magyar közigazgatási oldalak (szavazás, statisztika)"),
+             "Hungarian government sites (elections, statistics)"),
             (f'("06{nat}" OR "+36{nat}") (site:vodafone.hu OR site:telenor.hu OR site:t-mobile.hu)',
-             "Telekommunikációs szolgáltatók oldalain"),
+             "On telecom providers' sites"),
         ])
 
     links = [
@@ -2597,14 +2597,15 @@ def _zone_offset(zone: str, utc) -> Tuple[int, str]:
 
 def _ago(seconds: float) -> str:
     s = abs(seconds)
-    for unit, n in (("éve", 365.25 * 86400), ("napja", 86400), ("órája", 3600), ("perce", 60)):
+    for unit, n in (("year", 365.25 * 86400), ("day", 86400), ("hour", 3600), ("minute", 60)):
         if s >= n:
             v = int(s // n)
-            return f"{v} {unit}" if seconds >= 0 else f"{v} {unit.replace('éve', 'év').replace('napja', 'nap').replace('órája', 'óra').replace('perce', 'perc')} múlva"
-    return "most"
+            plural = "s" if v != 1 else ""
+            return f"{v} {unit}{plural} ago" if seconds >= 0 else f"in {v} {unit}{plural}"
+    return "now"
 
 
-_DAYS_HU = ("hétfő", "kedd", "szerda", "csütörtök", "péntek", "szombat", "vasárnap")
+_DAYS_HU = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 
 def parse_time(text: str, now=None) -> Optional[dict]:
@@ -2622,20 +2623,20 @@ def parse_time(text: str, now=None) -> Optional[dict]:
     lo, hi = datetime.datetime(1970, 1, 1, tzinfo=utc), datetime.datetime(2200, 1, 1, tzinfo=utc)
     try:
         if s.lower() in ("most", "now"):
-            dt, source = now, "most"
+            dt, source = now, "now"
         elif re.fullmatch(r"-?\d{1,19}(\.\d+)?", s):
             from decimal import Decimal
             n = Decimal(s)
             digits = len(s.lstrip("-").split(".")[0])
             tk = lambda scale, base: int((n * scale).to_integral_value(rounding="ROUND_FLOOR")) + base
-            if digits <= 11: ticks, source = tk(10 ** 7, E), "Unix-idő (másodperc)"
-            elif digits <= 14: ticks, source = tk(10 ** 4, E), "Unix-idő (ezredmásodperc)"
+            if digits <= 11: ticks, source = tk(10 ** 7, E), "Unix time (seconds)"
+            elif digits <= 14: ticks, source = tk(10 ** 4, E), "Unix time (milliseconds)"
             elif digits <= 16:
-                ticks, source = tk(10, E), "Unix-idő (mikroszekundum)"
+                ticks, source = tk(10, E), "Unix time (microseconds)"
                 if not (E <= ticks < E + 7258118400 * 10 ** 7):      # outside 1970-2200: WebKit time instead
-                    ticks, source = tk(10, 0), "WebKit / Chrome idő (µs 1601 óta)"
-            elif digits == 17: ticks, source = tk(10, 0), "WebKit / Chrome idő (µs 1601 óta)"
-            else: ticks, source = tk(1, 0), "Windows FILETIME (100 ns 1601 óta)"
+                    ticks, source = tk(10, 0), "WebKit / Chrome time (µs since 1601)"
+            elif digits == 17: ticks, source = tk(10, 0), "WebKit / Chrome time (µs since 1601)"
+            else: ticks, source = tk(1, 0), "Windows FILETIME (100 ns since 1601)"
             dt = epoch1601 + datetime.timedelta(microseconds=ticks // 10)
         else:
             m = re.fullmatch(r"(\d{4})[-:.](\d{2})[-:.](\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?)?"
@@ -2650,21 +2651,21 @@ def parse_time(text: str, now=None) -> Optional[dict]:
                         t2 = tz.replace(":", "")
                         off = (int(t2[1:3]) * 60 + int(t2[3:5])) * (1 if t2[0] == "+" else -1)
                     dt = (naive - datetime.timedelta(minutes=off)).replace(tzinfo=utc)
-                    source = "dátum időzónával"
+                    source = "date with time zone"
                 else:   # Budapest local time: try both offsets, keep the consistent one
                     dt = (naive - datetime.timedelta(hours=1)).replace(tzinfo=utc)
                     if _zone_offset("eu", (naive - datetime.timedelta(hours=2)).replace(tzinfo=utc))[0] == 2:
                         dt = (naive - datetime.timedelta(hours=2)).replace(tzinfo=utc)
-                    source = "dátum (budapesti idő)"
+                    source = "date (Budapest time)"
             else:
                 p = email.utils.parsedate_tz(s)
                 if not p or p[9] is None: return None
                 dt = datetime.datetime.fromtimestamp(email.utils.mktime_tz(p), utc)
-                source = "RFC 2822 (e-mail fejléc)"
+                source = "RFC 2822 (email header)"
     except (ValueError, OverflowError, OSError):
         return None
     if not datetime.datetime(1601, 1, 1, tzinfo=utc) <= dt < datetime.datetime(9999, 1, 1, tzinfo=utc): return None
-    rows = [("Felismerve", source), ("UTC", dt.strftime("%Y-%m-%d %H:%M:%S") + " UTC")]
+    rows = [("Detected", source), ("UTC", dt.strftime("%Y-%m-%d %H:%M:%S") + " UTC")]
     for zone, label in (("eu", "Budapest"), ("us", "New York")):
         h, abbr = _zone_offset(zone, dt)
         rows.append((label, (dt + datetime.timedelta(hours=h)).strftime("%Y-%m-%d %H:%M:%S") + f" {abbr} (UTC{h:+d})"))
@@ -2677,8 +2678,8 @@ def parse_time(text: str, now=None) -> Optional[dict]:
              ("RFC 2822", email.utils.format_datetime(dt)),
              ("Unix (s)", str((ft - E) // 10 ** 7)), ("Unix (ms)", str((ft - E) // 10 ** 4)),
              ("Windows FILETIME", str(ft)), ("WebKit / Chrome", str(ft // 10)),
-             ("Nap", f"{_DAYS_HU[dt.weekday()]}, {iso[1]}. hét, az év {dt.timetuple().tm_yday}. napja"),
-             ("Relatív", _ago((now - dt).total_seconds()))]
+             ("Day", f"{_DAYS_HU[dt.weekday()]}, week {iso[1]}, day {dt.timetuple().tm_yday} of the year"),
+             ("Relative", _ago((now - dt).total_seconds()))]
     return {"input": s, "utc": dt, "rows": rows}
 
 
@@ -5223,11 +5224,11 @@ def crypto_address(s: str) -> Optional[dict]:
     links = lambda *pairs: [list(p) for p in pairs]
     if re.fullmatch(r"0x[0-9a-fA-F]{40}", a):
         mixed = a[2:] != a[2:].lower() and a[2:] != a[2:].upper()
-        return {"address": a, "chain": "Ethereum / EVM (ETH, BSC, Polygon, Arbitrum …)", "type": "EOA vagy szerződés",
-                "valid": True, "checksum": "nem vizsgált (vegyes kis/nagybetű)" if mixed else "nincs (csupa kis- vagy nagybetű)",
+        return {"address": a, "chain": "Ethereum / EVM (ETH, BSC, Polygon, Arbitrum …)", "type": "EOA or contract",
+                "valid": True, "checksum": "not checked (mixed case)" if mixed else "none (all lower- or upper-case)",
                 "links": links(("Etherscan", f"https://etherscan.io/address/{a}"), ("BscScan", f"https://bscscan.com/address/{a}"),
                                ("Polygonscan", f"https://polygonscan.com/address/{a}"), ("Blockchair", f"https://blockchair.com/ethereum/address/{a}"),
-                               ("Chainabuse (bejelentések)", f"https://www.chainabuse.com/address/{a}"))}
+                               ("Chainabuse (reports)", f"https://www.chainabuse.com/address/{a}"))}
     b = _bech32_verify(a)
     if b:
         hrp, ver = b
@@ -5235,17 +5236,17 @@ def crypto_address(s: str) -> Optional[dict]:
         if chain:
             kind = {0: "SegWit (P2WPKH/P2WSH)", 1: "Taproot (P2TR)"}.get(ver, f"SegWit v{ver}")
             ex = "bitcoin" if hrp == "bc" else "litecoin" if hrp == "ltc" else "bitcoin/testnet"
-            return {"address": a, "chain": chain, "type": kind, "valid": True, "checksum": "érvényes (bech32" + ("m" if ver else "") + ")",
+            return {"address": a, "chain": chain, "type": kind, "valid": True, "checksum": "valid (bech32" + ("m" if ver else "") + ")",
                     "links": links(("mempool.space", f"https://mempool.space/{'testnet/' if hrp == 'tb' else ''}address/{a}") if hrp != "ltc" else
                                    ("litecoinspace", f"https://litecoinspace.org/address/{a}"),
                                    ("Blockchair", f"https://blockchair.com/{ex}/address/{a}"),
-                                   ("Chainabuse (bejelentések)", f"https://www.chainabuse.com/address/{a}"))}
+                                   ("Chainabuse (reports)", f"https://www.chainabuse.com/address/{a}"))}
     if re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{25,35}", a):
         raw = _b58decode(a)
         if raw and len(raw) == 25:
             ok_ = hashlib.sha256(hashlib.sha256(raw[:21]).digest()).digest()[:4] == raw[21:]
             ver = raw[0]
-            kinds = {0x00: ("Bitcoin", "P2PKH (régi, 1…)", "bitcoin"), 0x05: ("Bitcoin", "P2SH (3…)", "bitcoin"),
+            kinds = {0x00: ("Bitcoin", "P2PKH (legacy, 1…)", "bitcoin"), 0x05: ("Bitcoin", "P2SH (3…)", "bitcoin"),
                      0x30: ("Litecoin", "P2PKH (L…)", "litecoin"), 0x32: ("Litecoin", "P2SH (M…)", "litecoin"),
                      0x1e: ("Dogecoin", "P2PKH (D…)", "dogecoin"), 0x16: ("Dogecoin", "P2SH (9/A…)", "dogecoin"),
                      0x41: ("Tron", "TRX / TRC-20 (T…)", None)}
@@ -5256,13 +5257,13 @@ def crypto_address(s: str) -> Optional[dict]:
                     if ex == "bitcoin": lk.insert(0, ["mempool.space", f"https://mempool.space/address/{a}"])
                 else:
                     lk = links(("Tronscan", f"https://tronscan.org/#/address/{a}"))
-                lk.append(["Chainabuse (bejelentések)", f"https://www.chainabuse.com/address/{a}"])
+                lk.append(["Chainabuse (reports)", f"https://www.chainabuse.com/address/{a}"])
                 return {"address": a, "chain": chain, "type": kind, "valid": ok_,
-                        "checksum": "érvényes" if ok_ else "HIBÁS – elírt vagy hamis cím", "links": lk}
+                        "checksum": "valid" if ok_ else "INVALID – mistyped or fake address", "links": lk}
     if re.fullmatch(r"[48][1-9A-HJ-NP-Za-km-z]{94}|4[1-9A-HJ-NP-Za-km-z]{105}", a):
-        return {"address": a, "chain": "Monero", "type": "integrált" if len(a) == 106 else ("alcím" if a[0] == "8" else "fő cím"),
-                "valid": True, "checksum": "nem vizsgált (Keccak kellene)",
-                "links": links(("Chainabuse (bejelentések)", f"https://www.chainabuse.com/address/{a}"))}
+        return {"address": a, "chain": "Monero", "type": "integrated" if len(a) == 106 else ("subaddress" if a[0] == "8" else "main address"),
+                "valid": True, "checksum": "not checked (Keccak required)",
+                "links": links(("Chainabuse (reports)", f"https://www.chainabuse.com/address/{a}"))}
     return None
 
 
@@ -5662,8 +5663,8 @@ def action_report(domain: Optional[str] = None, out: Optional[str] = None):
 
 
 # ── ID decoder: creation time hidden in platform IDs (snowflakes) ──
-_ID_EPOCHS = (("Discord (felhasználó / üzenet / szerver)", 22, 1420070400000), ("X / Twitter (poszt, 2010 után regisztrált fiók)", 22, 1288834974657),
-              ("Instagram (poszt / média)", 23, 1314220021721), ("TikTok (videó / fiók)", 32, None), ("Mastodon (poszt)", 16, 0))
+_ID_EPOCHS = (("Discord (user / message / server)", 22, 1420070400000), ("X / Twitter (post, account registered after 2010)", 22, 1288834974657),
+              ("Instagram (post / media)", 23, 1314220021721), ("TikTok (video / account)", 32, None), ("Mastodon (post)", 16, 0))
 _IG_ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
 
@@ -7063,7 +7064,7 @@ def google_dork_generator(target: str, dork_type: str = "config") -> dict:
         "exposed": [
             (f'site:{t} filetype:sql "INSERT INTO"', "SQL dumpok"),
             (f'site:{t} filetype:json "password"', "JSON jelszavakkal"),
-            (f'site:{t} intext:"BEGIN RSA PRIVATE KEY"', "RSA privát kulcsok"),
+            (f'site:{t} intext:"BEGIN RSA PRIVATE KEY"', "RSA private keys"),
         ],
         "leaks": [
             (f'site:pastebin.com "{t}"', "Pastebin szivárgások"),
@@ -7073,7 +7074,7 @@ def google_dork_generator(target: str, dork_type: str = "config") -> dict:
         "infrastructure": [
             (f'site:{t} inurl:admin', "Admin panelek"),
             (f'site:{t} intitle:"index of"', "Directory listingek"),
-            (f'site:{t} inurl:backup OR inurl:sql', "Biztonsági mentések"),
+            (f'site:{t} inurl:backup OR inurl:sql', "Backups"),
         ],
     }
 
@@ -9997,8 +9998,8 @@ async function loadCodec() {
     if (stale("codec", t)) return;
     out.replaceChildren();
     msg.className = "msg okmsg";
-    msg.textContent = d.hash && d.hash.length ? "Lehetséges hash: " + d.hash.join(", ") + " (egyirányú, nem dekódolható)" : "";
-    if (!d.results.length && !msg.textContent) { msg.className = "msg"; msg.textContent = "Nem találtam olvasható dekódolást."; }
+    msg.textContent = d.hash && d.hash.length ? "Possible hash: " + d.hash.join(", ") + " (one-way, cannot be decoded)" : "";
+    if (!d.results.length && !msg.textContent) { msg.className = "msg"; msg.textContent = "No readable decoding found."; }
     for (const r of d.results) {
       const c = el("div", "card");
       c.append(el("div", "desc", r.method), el("pre", "", r.value));
@@ -10459,31 +10460,31 @@ async function simple(key, route, render) {
 function renderGeo(d, out) {
   if (d.distance) {
     const st = el("div", "stats");
-    st.append(stat(d.distance.km + " km", "légvonalban"), stat(d.distance.bearing + "°", "irány"), stat(d.distance.direction, "égtáj"));
+    st.append(stat(d.distance.km + " km", "straight-line"), stat(d.distance.bearing + "°", "bearing"), stat(d.distance.direction, "direction"));
     out.appendChild(st);
   }
   for (const p of d.points) {
-    out.appendChild(kv([["Tizedes", p.decimal], ["Fok-perc-mp", p.dms], ["Plus Code", p.plus]]));
-    const a = el("div", "acts"); a.append(copyBtn(p.decimal), noteBtn(`Koordináta: ${p.decimal} (${p.dms}, ${p.plus})`)); out.appendChild(a);
-    links(out, "Térképek – " + p.decimal, p.links);
+    out.appendChild(kv([["Decimal", p.decimal], ["Deg-min-sec", p.dms], ["Plus Code", p.plus]]));
+    const a = el("div", "acts"); a.append(copyBtn(p.decimal), noteBtn(`Coordinate: ${p.decimal} (${p.dms}, ${p.plus})`)); out.appendChild(a);
+    links(out, "Maps – " + p.decimal, p.links);
   }
 }
 function renderCrypto(d, out) {
-  out.appendChild(kv([["Cím", d.address], ["Lánc", d.chain], ["Típus", d.type], ["Ellenőrzőösszeg", d.checksum]]));
-  if (!d.valid) out.appendChild(el("p", "msg", "Az ellenőrzőösszeg hibás: elírt vagy hamis cím – erre küldött pénz elveszhet."));
-  const a = el("div", "acts"); a.append(copyBtn(d.address), noteBtn(`Kriptó-cím (${d.chain}): ${d.address}`)); out.appendChild(a);
-  links(out, "Blokklánc-böngészők", d.links);
+  out.appendChild(kv([["Address", d.address], ["Chain", d.chain], ["Type", d.type], ["Checksum", d.checksum]]));
+  if (!d.valid) out.appendChild(el("p", "msg", "The checksum is invalid: a mistyped or fake address – funds sent to it may be lost."));
+  const a = el("div", "acts"); a.append(copyBtn(d.address), noteBtn(`Crypto address (${d.chain}): ${d.address}`)); out.appendChild(a);
+  links(out, "Block explorers", d.links);
 }
 function renderIban(d, out) {
-  out.appendChild(el("p", d.valid ? "msg okmsg" : "msg", d.valid ? "Érvényes IBAN." : "ÉRVÉNYTELEN IBAN."));
-  out.appendChild(kv([["IBAN", d.pretty], ["Ország", d.country], ["Bank", d.bank], ["Számlaszám", d.account]]));
-  if (d.notes.length) listCard(out, "Megjegyzés", d.notes, d.valid ? "warn" : "error");
-  const a = el("div", "acts"); a.append(copyBtn(d.iban), noteBtn(`IBAN: ${d.pretty} (${d.valid ? "érvényes" : "ÉRVÉNYTELEN"}${d.bank ? ", " + d.bank : ""})`)); out.appendChild(a);
+  out.appendChild(el("p", d.valid ? "msg okmsg" : "msg", d.valid ? "Valid IBAN." : "INVALID IBAN."));
+  out.appendChild(kv([["IBAN", d.pretty], ["Country", d.country], ["Bank", d.bank], ["Account number", d.account]]));
+  if (d.notes.length) listCard(out, "Notes", d.notes, d.valid ? "warn" : "error");
+  const a = el("div", "acts"); a.append(copyBtn(d.iban), noteBtn(`IBAN: ${d.pretty} (${d.valid ? "valid" : "INVALID"}${d.bank ? ", " + d.bank : ""})`)); out.appendChild(a);
 }
 function renderUa(d, out) {
-  if (d.bot) out.appendChild(el("p", "msg", "Nem ember: " + d.bot));
-  out.appendChild(kv([["Böngésző", d.browser || "ismeretlen"], ["Rendszer", d.os || "ismeretlen"], ["Eszköz", d.device], ["Típus", d.model]]));
-  if (d.notes.length) listCard(out, "Megjegyzés", d.notes);
+  if (d.bot) out.appendChild(el("p", "msg", "Not a human: " + d.bot));
+  out.appendChild(kv([["Browser", d.browser || "unknown"], ["OS", d.os || "unknown"], ["Device", d.device], ["Type", d.model]]));
+  if (d.notes.length) listCard(out, "Notes", d.notes);
 }
 const renderLinks = (title) => (d, out) => links(out, title, d.links);
 
@@ -10511,13 +10512,13 @@ function renderReport(d, out) {
   out.appendChild(go);
 }
 function renderIdt(d, out) {
-  if (!d.rows.length) { out.appendChild(el("p", "msg", "Egyik platform időformátumába sem illik.")); return; }
+  if (!d.rows.length) { out.appendChild(el("p", "msg", "Doesn't match any platform's ID format.")); return; }
   const c = el("div", "card kv");
   for (const r of d.rows) {
-    const local = new Date(r.utc).toLocaleString("hu-HU", {timeZone: "Europe/Budapest"});
+    const local = new Date(r.utc).toLocaleString("en-GB", {timeZone: "Europe/Budapest"});
     c.append(el("div", "k", (r.match ? "✓ " : "") + r.platform), el("div", "v", `${r.utc}  ·  Budapest: ${local}`));
   }
-  out.append(el("p", "msg okmsg", "Azonosító: " + d.id + (d.hint ? ` (link alapján: ${d.hint})` : " – a platformot a szám maga nem árulja el, azt a sort nézd, ahonnan származik.")), c);
+  out.append(el("p", "msg okmsg", "ID: " + d.id + (d.hint ? ` (from the link: ${d.hint})` : " – the number alone doesn't reveal the platform; look at the row it came from.")), c);
   const a = el("div", "acts"); a.appendChild(noteBtn(`ID ${d.id}: ` + d.rows.filter((r) => r.match || !d.hint).map((r) => `${r.platform} ${r.utc}`).join("; "))); out.appendChild(a);
 }
 function renderTxt(d, out) {
@@ -11336,7 +11337,7 @@ async function loadHashText() {
   if (!text) { $("hash-out").replaceChildren(); $("hash-msg").textContent = ""; return; }
   const d = await api(`/api/hash?text=${enc(text)}`).catch(() => null);
   if (!d || stale("hash", t)) return;
-  hashCards(d.hashes, `Szöveg (UTF-8), ${d.bytes} bájt`);
+  hashCards(d.hashes, `Text (UTF-8), ${d.bytes} bytes`);
 }
 // MD5 (RFC 1321) — WebCrypto has no MD5, so files are hashed here, locally.
 function md5(bytes) {
