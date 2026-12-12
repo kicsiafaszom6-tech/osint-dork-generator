@@ -8779,7 +8779,9 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="email" data-desc="Céges címformátumok egy névből"><svg class="i"><use href="#i-mail"/></svg>E-mail</button>
   <button data-tab="phone" data-desc="Ország, szolgáltató, írásmódok, keresések"><svg class="i"><use href="#i-phone"/></svg>Telefonszám</button>
   <button data-tab="ip" data-desc="Címtípus, hálózat-számítás, recon-linkek"><svg class="i"><use href="#i-net"/></svg>IP / CIDR</button>
-  <button data-tab="emc" data-desc="Létezik-e, fogad-e levelet, eldobható-e, Gravatar"><svg class="i"><use href="#i-mail"/></svg>E-mail-cím vizsgálat</button>
+  <button data-tab="emc" data-desc="Létezik-e, fogad-e levelet, eldobható-e, breach, dark web"><svg class="i"><use href="#i-mail"/></svg>E-mail-cím vizsgálat</button>
+  <button data-tab="bulk" data-desc="100+ username, email, phone, crypto egyszerre"><svg class="i"><use href="#i-layers"/></svg>Tömeges keresés</button>
+  <button data-tab="darkweb" data-desc="Email, phone, username, crypto mention-ek dark web-en"><svg class="i"><use href="#i-eye"/></svg>Dark Web Mention</button>
   <button data-tab="tko" data-desc="Gazdátlan aldomain, amit bárki átvehet"><svg class="i"><use href="#i-tree"/></svg>Aldomain-átvétel</button>
   <button data-tab="tls" data-desc="Tanúsítvány: kiadó, lejárat, más domainek rajta"><svg class="i"><use href="#i-lock"/></svg>TLS-tanúsítvány</button>
   <button data-tab="fico" data-desc="Ugyanaz az ikon más szervereken (Shodan, FOFA)"><svg class="i"><use href="#i-image"/></svg>Favicon-lenyomat</button>
@@ -9149,10 +9151,31 @@ nav.side button:hover{padding-left:16px}
 
 <section id="tab-crypto" hidden>
   <div class="sec-head"><h2>Kriptó-cím elemző</h2>
-    <p>Bitcoin, Ethereum/EVM, Litecoin, Dogecoin, Tron és Monero címek: melyik lánc, milyen típus, helyes-e az ellenőrzőösszeg, és linkek a blokklánc-böngészőkhöz és a csalás-bejelentésekhez.</p></div>
-  <div class="panel"><label for="crypto-q">Cím</label><input id="crypto-q" placeholder="bc1q… · 0x… · T…" autocomplete="off" spellcheck="false"></div>
+    <p>Bitcoin, Ethereum/EVM, Litecoin, Dogecoin, Tron és Monero címek: melyik lánc, milyen típus, helyes-e az ellenőrzőösszeg, és linkek a blokklánc-böngészőkhöz és a csalás-bejelentésekhez. Kiterjesztett mód: wallet clustering, risk scoring, tranzakció-követés.</p></div>
+  <div class="panel"><label for="crypto-q">Cím</label><input id="crypto-q" placeholder="bc1q… · 0x… · T…" autocomplete="off" spellcheck="false">
+    <div class="acts">
+      <button type="button" class="btn primary" id="crypto-go">Elemzés</button>
+      <button type="button" class="btn small" id="crypto-cluster">Összekapcsolódások (clustering)</button>
+      <button type="button" class="btn small" id="crypto-risk">Kockázat-pontszám</button>
+    </div>
+  </div>
   <p class="msg" id="crypto-msg"></p>
   <div id="crypto-out"></div>
+  <details class="crypto-adv" style="margin-top:12px"><summary>Kiterjesztett elemzés <small>wallet clustering, tranzakció-követés, kockázat-pontozás</small></summary>
+    <div class="panel" style="margin-top:10px">
+      <div class="row">
+        <div><label for="crypto-depth">Klaszter mélysége (linkek távolsága)</label><input id="crypto-depth" type="number" min="1" max="5" value="2" style="width:100%"></div>
+        <div><label for="crypto-chain">Lánc</label><select id="crypto-chain">
+          <option value="auto">Automatikus felismerés</option>
+          <option value="btc">Bitcoin</option>
+          <option value="eth">Ethereum</option>
+          <option value="tron">Tron</option>
+        </select></div>
+      </div>
+      <div class="acts"><button type="button" class="btn" id="crypto-trace">Tranzakció-követés</button>
+        <button type="button" class="btn" id="crypto-export">Export (JSON)</button></div>
+    </div>
+  </details>
 </section>
 
 <section id="tab-iban" hidden>
@@ -9188,22 +9211,77 @@ nav.side button:hover{padding-left:16px}
   <div id="idt-out"></div>
 </section>
 
-<section id="tab-txt" hidden>
-  <div class="sec-head"><h2>Rejtett szöveg-vizsgáló</h2>
+<section id=”tab-bulk” hidden>
+  <div class=”sec-head”><h2>Tömeges keresés (Bulk)</h2>
+    <p>100+ adatot egyszerre: telefonszámok, e-mailek, felhasználónevek vagy kriptó-címek. CSV vagy szöveg formátumban. Az Austin végigkeresi az összes 600+ oldalt, blokklánc-böngészőt, és adatbázist – mind a böngésződben, az adatok soha nem hagyják el a gépet.</p></div>
+  <div class=”panel”>
+    <div class=”row”>
+      <div><label for=”bulk-type”>Típus</label><select id=”bulk-type”>
+        <option value=”username”>Felhasználónevek (600+ oldal)</option>
+        <option value=”email”>E-mailcímek (domain check, breach)</option>
+        <option value=”phone”>Telefonszámok (dorking, dorking, SMS verify)</option>
+        <option value=”crypto”>Kriptó-címek (BTC, ETH, több lánc)</option>
+      </select></div>
+    </div>
+    <label for=”bulk-data”>Adatok (CSV vagy sortöréssel elválasztva)</label>
+    <textarea id=”bulk-data” rows=”6” placeholder=”john_doe&#10;jane.smith&#10;bob123&#10;...&#10;&#10;Vagy CSV-ből: másolj-beilleszd a soroknak az első oszlopát” spellcheck=”false”></textarea>
+    <div class=”acts”>
+      <button type=”button” class=”btn primary” id=”bulk-go”>Keresés (összes 100+ adat)</button>
+      <button type=”button” class=”btn small” id=”bulk-import”>CSV feltöltés</button>
+      <button type=”button” class=”btn small” id=”bulk-clear”>Törlés</button>
+    </div>
+  </div>
+  <p class=”msg” id=”bulk-msg”></p>
+  <div id=”bulk-out”>
+    <div style=”display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px” id=”bulk-results”></div>
+  </div>
+</section>
+
+<section id=”tab-txt” hidden>
+  <div class=”sec-head”><h2>Rejtett szöveg-vizsgáló</h2>
     <p>Láthatatlan karakterek (vízjel, nyomkövetés), irány-felülírás (kamu fájlkiterjesztés), „tag” karakterekbe rejtett üzenet, cirill/görög hasonmás betűk („pаypal”) és punycode domainek. Megtisztított változatot is ad.</p></div>
-  <div class="panel"><label for="txt-q">Szöveg</label><textarea id="txt-q" rows="5" spellcheck="false" placeholder="Illeszd be a gyanús szöveget, nevet vagy linket"></textarea></div>
-  <p class="msg" id="txt-msg"></p>
-  <div id="txt-out"></div>
+  <div class=”panel”><label for=”txt-q”>Szöveg</label><textarea id=”txt-q” rows=”5” spellcheck=”false” placeholder=”Illeszd be a gyanús szöveget, nevet vagy linket”></textarea></div>
+  <p class=”msg” id=”txt-msg”></p>
+  <div id=”txt-out”></div>
 </section>
 
 <section id="tab-emc" hidden>
-  <div class="sec-head"><h2>E-mail-cím vizsgálat</h2>
-    <p>Létezik-e a domain, fogad-e levelet (MX), eldobható / álcázó szolgáltatás-e, szerepkör-cím-e (info@, admin@), melyik levelezőrendszert használja. Gravatar-lenyomat és 10 kész keresés: kiszivárgások, regisztrációk, kódtárak, PGP-kulcs. Levelet nem küld.</p></div>
+  <div class="sec-head"><h2>E-mail-cím vizsgálat (Kiterjesztett)</h2>
+    <p>Létezik-e a domain, fogad-e levelet (MX), eldobható / álcázó szolgáltatás-e, szerepkör-cím-e (info@, admin@), melyik levelezőrendszert használja. Gravatar-lenyomat és 10 kész keresés: kiszivárgások, regisztrációk, kódtárak, PGP-kulcs. Levelet nem küld. Kiterjesztett mód: dark web mention search, breach history, email reputation.</p></div>
   <form class="panel" id="emc-form"><label for="emc-q">E-mail-cím</label>
     <div class="inline"><input id="emc-q" placeholder="valaki@example.com" autocomplete="off" spellcheck="false" inputmode="email">
-      <button type="submit" class="btn primary" id="emc-go">Vizsgálat</button></div></form>
+      <button type="submit" class="btn primary" id="emc-go">Vizsgálat</button></div>
+    <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn small" id="emc-breach">Kitöltési történet</button>
+      <button type="button" class="btn small" id="emc-dark">Dark Web mention</button>
+      <button type="button" class="btn small" id="emc-reputation">Reputáció-pontszám</button>
+    </div>
+  </form>
   <p class="msg" id="emc-msg"></p>
   <div id="emc-out"></div>
+</section>
+
+<section id="tab-darkweb" hidden>
+  <div class="sec-head"><h2>Dark Web & Leaked Database Mention</h2>
+    <p>Telefonszámok, e-mailcímek, felhasználónevek, kriptó-címek mention-ei a dark web-en, fórumokon, és nyilvános leak-ekben. Pastebinban, forumokban, Tor-os oldalakon megjelent-e az adat?</p></div>
+  <div class="panel">
+    <div class="row">
+      <div><label for="dw-type">Típus</label><select id="dw-type">
+        <option value="email">E-mail cím</option>
+        <option value="phone">Telefonszám</option>
+        <option value="username">Felhasználónév</option>
+        <option value="crypto">Kriptó-cím</option>
+      </select></div>
+      <div><label for="dw-data">Adat</label><input id="dw-data" placeholder="user@example.com · +36301234567 · john_doe · 0x…" autocomplete="off" spellcheck="false"></div>
+    </div>
+    <div class="acts">
+      <button type="button" class="btn primary" id="dw-search">Keresés</button>
+      <button type="button" class="btn small" id="dw-monitor">Figyelés (havi)</button>
+      <button type="button" class="btn small" id="dw-report">Riport letöltése</button>
+    </div>
+  </div>
+  <p class="msg" id="dw-msg"></p>
+  <div id="dw-out"></div>
 </section>
 
 <section id="tab-tko" hidden>
