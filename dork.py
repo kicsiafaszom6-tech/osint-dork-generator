@@ -9352,38 +9352,38 @@ nav.side button:hover{padding-left:16px}
   <div id="idt-out"></div>
 </section>
 
-<section id=”tab-bulk” hidden>
-  <div class=”sec-head”><h2>Tömeges keresés (Bulk)</h2>
+<section id="tab-bulk" hidden>
+  <div class="sec-head"><h2>Tömeges keresés (Bulk)</h2>
     <p>100+ adatot egyszerre: telefonszámok, e-mailek, felhasználónevek vagy kriptó-címek. CSV vagy szöveg formátumban. Az Austin végigkeresi az összes 600+ oldalt, blokklánc-böngészőt, és adatbázist – mind a böngésződben, az adatok soha nem hagyják el a gépet.</p></div>
-  <div class=”panel”>
-    <div class=”row”>
-      <div><label for=”bulk-type”>Típus</label><select id=”bulk-type”>
-        <option value=”username”>Felhasználónevek (600+ oldal)</option>
-        <option value=”email”>E-mailcímek (domain check, breach)</option>
-        <option value=”phone”>Telefonszámok (dorking, dorking, SMS verify)</option>
-        <option value=”crypto”>Kriptó-címek (BTC, ETH, több lánc)</option>
+  <div class="panel">
+    <div class="row">
+      <div><label for="bulk-type">Típus</label><select id="bulk-type">
+        <option value="username">Felhasználónevek (600+ oldal)</option>
+        <option value="email">E-mailcímek (domain check, breach)</option>
+        <option value="phone">Telefonszámok (dorking, dorking, SMS verify)</option>
+        <option value="crypto">Kriptó-címek (BTC, ETH, több lánc)</option>
       </select></div>
     </div>
-    <label for=”bulk-data”>Adatok (CSV vagy sortöréssel elválasztva)</label>
-    <textarea id=”bulk-data” rows=”6” placeholder=”john_doe&#10;jane.smith&#10;bob123&#10;...&#10;&#10;Vagy CSV-ből: másolj-beilleszd a soroknak az első oszlopát” spellcheck=”false”></textarea>
-    <div class=”acts”>
-      <button type=”button” class=”btn primary” id=”bulk-go”>Keresés (összes 100+ adat)</button>
-      <button type=”button” class=”btn small” id=”bulk-import”>CSV feltöltés</button>
-      <button type=”button” class=”btn small” id=”bulk-clear”>Törlés</button>
+    <label for="bulk-data">Adatok (CSV vagy sortöréssel elválasztva)</label>
+    <textarea id="bulk-data" rows="6" placeholder="john_doe&#10;jane.smith&#10;bob123&#10;...&#10;&#10;Vagy CSV-ből: másolj-beilleszd a soroknak az első oszlopát" spellcheck="false"></textarea>
+    <div class="acts">
+      <button type="button" class="btn primary" id="bulk-go">Keresés (összes 100+ adat)</button>
+      <button type="button" class="btn small" id="bulk-import">CSV feltöltés</button>
+      <button type="button" class="btn small" id="bulk-clear">Törlés</button>
     </div>
   </div>
-  <p class=”msg” id=”bulk-msg”></p>
-  <div id=”bulk-out”>
-    <div style=”display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px” id=”bulk-results”></div>
+  <p class="msg" id="bulk-msg"></p>
+  <div id="bulk-out">
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px" id="bulk-results"></div>
   </div>
 </section>
 
-<section id=”tab-txt” hidden>
-  <div class=”sec-head”><h2>Rejtett szöveg-vizsgáló</h2>
+<section id="tab-txt" hidden>
+  <div class="sec-head"><h2>Rejtett szöveg-vizsgáló</h2>
     <p>Láthatatlan karakterek (vízjel, nyomkövetés), irány-felülírás (kamu fájlkiterjesztés), „tag” karakterekbe rejtett üzenet, cirill/görög hasonmás betűk („pаypal”) és punycode domainek. Megtisztított változatot is ad.</p></div>
-  <div class=”panel”><label for=”txt-q”>Szöveg</label><textarea id=”txt-q” rows=”5” spellcheck=”false” placeholder=”Illeszd be a gyanús szöveget, nevet vagy linket”></textarea></div>
-  <p class=”msg” id=”txt-msg”></p>
-  <div id=”txt-out”></div>
+  <div class="panel"><label for="txt-q">Szöveg</label><textarea id="txt-q" rows="5" spellcheck="false" placeholder="Illeszd be a gyanús szöveget, nevet vagy linket"></textarea></div>
+  <p class="msg" id="txt-msg"></p>
+  <div id="txt-out"></div>
 </section>
 
 <section id="tab-emc" hidden>
