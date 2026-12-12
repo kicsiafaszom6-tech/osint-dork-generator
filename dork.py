@@ -8348,6 +8348,41 @@ html{scroll-behavior:smooth}
 ::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:4px}
 ::-webkit-scrollbar-thumb:hover{background:var(--mute)}
 
+/* ── bulk search grid ── */
+#bulk-results{animation:fadeIn .4s ease-out}
+#bulk-results .card{animation:slideUp .4s ease-out;animation-delay:calc(var(--index,0) * 60ms)}
+
+/* ── crypto advanced section ── */
+.crypto-adv summary{cursor:pointer;user-select:none;padding:8px;margin:-8px;border-radius:6px;transition:all .2s;color:var(--accent)}
+.crypto-adv summary:hover{background:var(--accent-soft)}
+.crypto-adv[open] summary{margin-bottom:8px;color:var(--text)}
+.crypto-adv > div{animation:slideDown .3s ease-out}
+
+/* ── risk score display ── */
+.risk-score{display:inline-block;padding:4px 10px;border-radius:99px;font-weight:600;font-size:12px;margin:4px 4px 4px 0}
+.risk-score.low{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.risk-score.medium{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.risk-score.high{background:color-mix(in srgb,var(--err) 18%,transparent);color:var(--err)}
+.risk-score{animation:popIn .3s ease-out}
+
+/* ── wallet cluster visualization ── */
+.cluster-node{display:inline-block;padding:6px 12px;border-radius:8px;background:var(--surface-2);border:1px solid var(--line);margin:4px;font-size:12.5px;animation:fadeIn .3s ease-out;transition:all .2s}
+.cluster-node:hover{border-color:var(--accent);background:var(--accent-soft);transform:translateY(-2px)}
+.cluster-node.central{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 15%,transparent);font-weight:600}
+
+/* ── dark web mention badge ── */
+.mention-badge{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:6px;background:color-mix(in srgb,var(--err) 12%,transparent);color:var(--err);font-size:12px;animation:pulse 2s ease-in-out infinite;margin:2px}
+.mention-badge.none{background:color-mix(in srgb,var(--ok) 12%,transparent);color:var(--ok);animation:none}
+.mention-badge::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:currentColor;animation:pulse 2s ease-in-out infinite}
+
+/* ── csv import button ── */
+#bulk-import{position:relative}
+#bulk-import::after{display:none}
+
+/* ── monitoring status ── */
+.monitor-status{display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:6px;background:var(--surface-2);font-size:13px;animation:slideUp .3s ease-out}
+.monitor-status.active::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);animation:pulse 2s ease-in-out infinite}
+
 /* ── top bar ── */
 .top{position:sticky;top:0;z-index:20;
   padding:12px 20px;padding-top:max(12px,env(safe-area-inset-top));
