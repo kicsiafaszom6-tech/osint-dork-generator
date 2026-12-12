@@ -10917,11 +10917,11 @@ function renderNotes() {
     const dl = el("a", "btn small", "Letöltés (.md)");
     dl.href = "data:text/markdown;charset=utf-8," + encodeURIComponent(md); dl.download = "osint-naplo.md";
     const cp = copyBtn(md); cp.textContent = "Összes másolása";
-    const clr = el("button", "btn small", "Napló törlése"); clr.type = "button";
+    const clr = el("button", "btn small", "Clear journal"); clr.type = "button";
     clr.addEventListener("click", () => {
       if (clr.dataset.sure) { saveNotes([]); renderNotes(); return; }
-      clr.dataset.sure = "1"; clr.textContent = "Biztosan? Kattints újra";
-      setTimeout(() => { delete clr.dataset.sure; clr.textContent = "Napló törlése"; }, 3000);
+      clr.dataset.sure = "1"; clr.textContent = "Sure? Click again";
+      setTimeout(() => { delete clr.dataset.sure; clr.textContent = "Clear journal"; }, 3000);
     });
     acts.append(dl, cp, clr);
   }
@@ -11649,10 +11649,10 @@ function sunHere() {
 
 // ── link chart (Kapcsolati ábra): nodes + dated links, saved in this browser only ──
 const G_KEY = "osint-graph", G_W = 1000, G_H = 600;
-const G_TYPES = {person: ["Személy", "#38bdf8", "\u{1F464}"], org: ["Szervezet", "#a78bfa", "\u{1F3E2}"], email: ["E-mail", "#f472b6", "✉"],
-  phone: ["Telefon", "#4ade80", "☎"], domain: ["Domain", "#fb923c", "\u{1F310}"], ip: ["IP-cím", "#facc15", "#"],
-  user: ["Felhasználónév", "#22d3ee", "@"], place: ["Hely / cím", "#f87171", "\u{1F4CD}"], url: ["URL", "#94a3b8", "\u{1F517}"],
-  crypto: ["Kriptó-cím", "#eab308", "₿"], other: ["Egyéb", "#cbd5e1", "•"]};
+const G_TYPES = {person: ["Person", "#38bdf8", "\u{1F464}"], org: ["Organization", "#a78bfa", "\u{1F3E2}"], email: ["Email", "#f472b6", "✉"],
+  phone: ["Phone", "#4ade80", "☎"], domain: ["Domain", "#fb923c", "\u{1F310}"], ip: ["IP address", "#facc15", "#"],
+  user: ["Username", "#22d3ee", "@"], place: ["Place / address", "#f87171", "\u{1F4CD}"], url: ["URL", "#94a3b8", "\u{1F517}"],
+  crypto: ["Crypto address", "#eab308", "₿"], other: ["Other", "#cbd5e1", "•"]};
 const G_PIVOT = {domain: ["recon", "recon-domain"], email: ["emc", "emc-q", "emc-form"], phone: ["phone", "phone-q"], ip: ["ip", "ip-q"],
   user: ["user", "uname"], url: ["url", "url-q"], crypto: ["crypto", "crypto-q"], place: ["geo", "geo-q"]};
 let gSel = [], gDrag = null;
@@ -11779,15 +11779,15 @@ function gRenderSel(g) {
   if (sel.length === 1) {
     const n = sel[0], [tn, c] = G_TYPES[n.type];
     const head = el("div", "cat"); head.textContent = tn; head.style.color = c;
-    const lab = el("input"); lab.value = n.label; lab.setAttribute("aria-label", "Megnevezés");
-    const note = el("textarea"); note.rows = 2; note.value = n.note; note.placeholder = "Megjegyzés"; note.setAttribute("aria-label", "Megjegyzés");
+    const lab = el("input"); lab.value = n.label; lab.setAttribute("aria-label", "Label");
+    const note = el("textarea"); note.rows = 2; note.value = n.note; note.placeholder = "Note"; note.setAttribute("aria-label", "Note");
     const save = () => { const g2 = gLoad(), m = g2.nodes.find((x) => x.id === n.id); if (!m) return;
       m.label = lab.value.replace(/\s+/g, " ").trim().slice(0, 200) || m.label; m.note = note.value.trim().slice(0, 500); gSave(g2); gDraw(g2, $("g-svg"), false); gRenderLists(g2); };
     lab.addEventListener("change", save); note.addEventListener("change", save);
     const a = el("div", "acts");
     const pv = G_PIVOT[n.type];
     if (pv) {
-      const b = el("button", "btn small primary", "Vizsgálat ezzel →"); b.type = "button";
+      const b = el("button", "btn small primary", "Investigate with this →"); b.type = "button";
       b.addEventListener("click", () => {
         go(pv[0]);
         setTimeout(() => { const i = $(pv[1]); if (!i) return; i.value = n.label; i.dispatchEvent(new Event("input", {bubbles: true}));
@@ -11795,11 +11795,11 @@ function gRenderSel(g) {
       });
       a.appendChild(b);
     }
-    const del = el("button", "btn small", "Törlés"); del.type = "button";
+    const del = el("button", "btn small", "Delete"); del.type = "button";
     del.addEventListener("click", () => { const g2 = gLoad(); g2.nodes = g2.nodes.filter((x) => x.id !== n.id);
       g2.edges = g2.edges.filter((e) => e.a !== n.id && e.b !== n.id); gSave(g2); gSel = []; gRender(); });
     a.append(copyBtn(n.label), noteBtn(`${tn}: ${n.label}${n.note ? " — " + n.note : ""}`), del);
-    box.append(head, lab, note, el("p", "note", "Koppints egy másik elemre az összekötéshez."), a);
+    box.append(head, lab, note, el("p", "note", "Tap another node to link them."), a);
     return;
   }
   const [x, y] = sel;
@@ -11807,17 +11807,17 @@ function gRenderSel(g) {
   const row = el("div", "row");
   const mk = (id, lbl, type, ph) => { const d = el("div"), l = el("label", "", lbl), i = el("input"); l.htmlFor = id; i.id = id; i.type = type; if (ph) i.placeholder = ph; i.autocomplete = "off"; d.append(l, i); row.appendChild(d); return i; };
   const ex = gLoad().edges.find((e) => (e.a === x.id && e.b === y.id) || (e.a === y.id && e.b === x.id));
-  const lab = mk("g-elabel", "Kapcsolat", "text", "pl. tulajdonos, ugyanaz a jelszó, munkatárs");
-  const date = mk("g-edate", "Dátum (nem kötelező)", "date");
-  const src = mk("g-esrc", "Forrás (link vagy leírás)", "text", "https://…");
+  const lab = mk("g-elabel", "Relationship", "text", "e.g. owner, same password, colleague");
+  const date = mk("g-edate", "Date (optional)", "date");
+  const src = mk("g-esrc", "Source (link or description)", "text", "https://…");
   if (ex) { lab.value = ex.label; date.value = ex.date; src.value = ex.source; }
-  const a = el("div", "acts"), ok = el("button", "btn small primary", ex ? "Kapcsolat mentése" : "Összekötés"); ok.type = "button";
+  const a = el("div", "acts"), ok = el("button", "btn small primary", ex ? "Save link" : "Link"); ok.type = "button";
   ok.addEventListener("click", () => { const g2 = gLoad(); gLink(g2, x.id, y.id, lab.value.trim().slice(0, 120), /^\d{4}-\d{2}-\d{2}$/.test(date.value) ? date.value : "", src.value.trim().slice(0, 300));
-    gSave(g2); gSel = []; gRender(); gMsg("Összekötve."); });
+    gSave(g2); gSel = []; gRender(); gMsg("Linked."); });
   a.appendChild(ok);
-  if (ex) { const rm = el("button", "btn small", "Kapcsolat törlése"); rm.type = "button";
+  if (ex) { const rm = el("button", "btn small", "Delete link"); rm.type = "button";
     rm.addEventListener("click", () => { const g2 = gLoad(); g2.edges = g2.edges.filter((e) => e.id !== ex.id); gSave(g2); gSel = []; gRender(); }); a.appendChild(rm); }
-  const cancel = el("button", "btn small", "Mégse"); cancel.type = "button"; cancel.addEventListener("click", () => { gSel = []; gRender(); });
+  const cancel = el("button", "btn small", "Cancel"); cancel.type = "button"; cancel.addEventListener("click", () => { gSel = []; gRender(); });
   a.appendChild(cancel);
   box.append(row, a);
 }
@@ -11837,61 +11837,61 @@ function gRedact(t) {
 function gReport(g, redact) {
   const R = (t) => (redact ? gRedact(t) : t);
   const r = {nodes: g.nodes.map((n) => Object.assign({}, n, {label: R(n.label), note: R(n.note)})), edges: g.edges.map((e) => Object.assign({}, e, {label: R(e.label), source: R(e.source)}))};
-  const doc = document.implementation.createHTMLDocument("OSINT ügyriport");
+  const doc = document.implementation.createHTMLDocument("OSINT case report");
   const st = doc.createElement("style");
   st.textContent = "body{font:15px/1.5 system-ui,sans-serif;max-width:960px;margin:24px auto;padding:0 16px;color:#0f1a26}h1{margin:0}h2{margin:28px 0 8px;border-bottom:1px solid #ccd;padding-bottom:4px}" +
     "table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccd;padding:6px 8px;text-align:left;vertical-align:top;font-size:13.5px}th{background:#f0f4f8}svg{width:100%;height:auto;border:1px solid #ccd;border-radius:8px}.m{color:#566577}";
   doc.head.appendChild(st);
   const add = (tag, text, parent = doc.body) => { const e = doc.createElement(tag); if (text != null) e.textContent = text; parent.appendChild(e); return e; };
-  add("h1", "OSINT ügyriport");
-  add("p", `Készült: ${stamp(new Date())} · The OSINT Vault` + (redact ? " · személyes adatok kitakarva" : "")).className = "m";
-  add("h2", "Kapcsolati ábra");
+  add("h1", "OSINT case report");
+  add("p", `Generated: ${stamp(new Date())} · The OSINT Vault` + (redact ? " · personal data redacted" : "")).className = "m";
+  add("h2", "Relationship graph");
   add("div").appendChild(doc.importNode(new DOMParser().parseFromString(gSvgString(r), "image/svg+xml").documentElement, true));
   add("h2", `Elemek (${r.nodes.length})`);
-  const t1 = add("table"), h1 = add("tr", null, t1); ["Típus", "Megnevezés", "Megjegyzés", "Kapcsolatok"].forEach((x) => add("th", x, h1));
+  const t1 = add("table"), h1 = add("tr", null, t1); ["Type", "Label", "Note", "Links"].forEach((x) => add("th", x, h1));
   for (const n of r.nodes) { const tr = add("tr", null, t1); add("td", G_TYPES[n.type][0], tr); add("td", n.label, tr); add("td", n.note, tr);
     add("td", String(r.edges.filter((e) => e.a === n.id || e.b === n.id).length), tr); }
   const lbl = (id) => (r.nodes.find((n) => n.id === id) || {label: "?"}).label;
-  add("h2", `Kapcsolatok és idővonal (${r.edges.length})`);
-  const t2 = add("table"), h2 = add("tr", null, t2); ["Dátum", "Kitől", "Kapcsolat", "Kihez", "Forrás"].forEach((x) => add("th", x, h2));
+  add("h2", `Links and timeline (${r.edges.length})`);
+  const t2 = add("table"), h2 = add("tr", null, t2); ["Date", "From", "Relationship", "To", "Source"].forEach((x) => add("th", x, h2));
   for (const e of r.edges.slice().sort((p, q) => (p.date || "9999").localeCompare(q.date || "9999"))) {
     const tr = add("tr", null, t2); [e.date || "–", lbl(e.a), e.label || "–", lbl(e.b), e.source || "–"].forEach((x) => add("td", x, tr)); }
   const nn = notes();
-  if (nn.length) { add("h2", `Nyomozási napló (${nn.length})`); const ul = add("ul"); nn.forEach((n) => add("li", `${n.t} — ${R(n.text)}`, ul)); }
-  add("p", "Nyomtatás vagy PDF: a böngésző Nyomtatás menüje (Ctrl+P → Mentés PDF-ként).").className = "m";
+  if (nn.length) { add("h2", `Investigation journal (${nn.length})`); const ul = add("ul"); nn.forEach((n) => add("li", `${n.t} — ${R(n.text)}`, ul)); }
+  add("p", "Print or PDF: the browser\u2019s Print menu (Ctrl+P \u2192 Save as PDF).").className = "m";
   return "<!DOCTYPE html>\n" + doc.documentElement.outerHTML;
 }
 function gRenderActs(g) {
   const box = $("g-acts"); box.replaceChildren();
   if (!g.nodes.length) {
-    const imp = el("label", "btn small", "Betöltés fájlból (.json)"); const f = el("input"); f.type = "file"; f.accept = ".json,application/json"; f.hidden = true;
+    const imp = el("label", "btn small", "Load from file (.json)"); const f = el("input"); f.type = "file"; f.accept = ".json,application/json"; f.hidden = true;
     f.addEventListener("change", gImport); imp.appendChild(f); box.appendChild(imp); return;
   }
   const btn = (t, fn) => { const b = el("button", "btn small", t); b.type = "button"; b.addEventListener("click", fn); box.appendChild(b); return b; };
-  btn("Ügyriport (.html)", () => gDownload("osint-ugyriport.html", "text/html", gReport(gLoad(), false)));
-  btn("Ügyriport kitakarva", () => gDownload("osint-ugyriport-kitakart.html", "text/html", gReport(gLoad(), true)));
-  btn("Kép (.svg)", () => gDownload("kapcsolati-abra.svg", "image/svg+xml", gSvgString(gLoad())));
-  btn("Kép (.png)", () => {
+  btn("Case report (.html)", () => gDownload("osint-ugyriport.html", "text/html", gReport(gLoad(), false)));
+  btn("Case report (redacted)", () => gDownload("osint-ugyriport-kitakart.html", "text/html", gReport(gLoad(), true)));
+  btn("Image (.svg)", () => gDownload("kapcsolati-abra.svg", "image/svg+xml", gSvgString(gLoad())));
+  btn("Image (.png)", () => {
     const img = new Image(); img.onload = () => { const c = document.createElement("canvas"); c.width = G_W * 2; c.height = G_H * 2;
       const x = c.getContext("2d"); x.scale(2, 2); x.drawImage(img, 0, 0); const a = el("a"); a.href = c.toDataURL("image/png"); a.download = "kapcsolati-abra.png"; document.body.appendChild(a); a.click(); a.remove(); };
     img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(gSvgString(gLoad()));
   });
-  btn("Mentés (.json)", () => gDownload("kapcsolati-abra.json", "application/json", JSON.stringify(gLoad(), null, 1)));
-  const imp = el("label", "btn small", "Betöltés (.json)"); const f = el("input"); f.type = "file"; f.accept = ".json,application/json"; f.hidden = true;
+  btn("Save (.json)", () => gDownload("kapcsolati-abra.json", "application/json", JSON.stringify(gLoad(), null, 1)));
+  const imp = el("label", "btn small", "Load (.json)"); const f = el("input"); f.type = "file"; f.accept = ".json,application/json"; f.hidden = true;
   f.addEventListener("change", gImport); imp.appendChild(f); box.appendChild(imp);
-  const clr = btn("Ábra törlése", () => {
+  const clr = btn("Clear graph", () => {
     if (clr.dataset.sure) { gSave({nodes: [], edges: []}); gSel = []; gRender(); return; }
-    clr.dataset.sure = "1"; clr.textContent = "Biztosan? Kattints újra";
-    setTimeout(() => { delete clr.dataset.sure; clr.textContent = "Ábra törlése"; }, 3000);
+    clr.dataset.sure = "1"; clr.textContent = "Sure? Click again";
+    setTimeout(() => { delete clr.dataset.sure; clr.textContent = "Clear graph"; }, 3000);
   });
 }
 function gImport(ev) {
   const file = ev.target.files && ev.target.files[0]; if (!file) return;
-  if (file.size > 2000000) { gMsg("Túl nagy fájl (legfeljebb 2 MB).", false); return; }
+  if (file.size > 2000000) { gMsg("File too large (2 MB max).", false); return; }
   file.text().then((t) => {
-    let v; try { v = JSON.parse(t); } catch (_) { gMsg("Ez nem kapcsolati ábra (.json) fájl.", false); return; }
+    let v; try { v = JSON.parse(t); } catch (_) { gMsg("This isn\u2019t a relationship-graph (.json) file.", false); return; }
     localStorage.setItem(G_KEY, JSON.stringify(v)); const g = gLoad(); gSave(g); gSel = []; gRender();
-    gMsg(`Betöltve: ${g.nodes.length} elem, ${g.edges.length} kapcsolat.`);
+    gMsg(`Loaded: ${g.nodes.length} nodes, ${g.edges.length} links.`);
   });
 }
 function gRenderTimeline(g) {
@@ -11899,10 +11899,10 @@ function gRenderTimeline(g) {
   const ev = g.edges.filter((e) => e.date).sort((p, q) => p.date.localeCompare(q.date));
   if (!ev.length) return;
   const lbl = (id) => (g.nodes.find((n) => n.id === id) || {label: "?"}).label;
-  box.appendChild(el("div", "cat", "Idővonal"));
+  box.appendChild(el("div", "cat", "Timeline"));
   const tl = el("div", "card g-tl");
   for (const e of ev) { const r = el("div", "ev"); r.append(el("b", "", e.date), document.createTextNode(`${lbl(e.a)} — ${e.label || "kapcsolat"} — ${lbl(e.b)}`));
-    if (e.source) { const h = safeHref(e.source); r.append(document.createTextNode(" · "), h ? extLink(h, "forrás", "") : el("span", "desc", e.source)); }
+    if (e.source) { const h = safeHref(e.source); r.append(document.createTextNode(" · "), h ? extLink(h, "source", "") : el("span", "desc", e.source)); }
     tl.appendChild(r); }
   box.appendChild(tl);
 }
@@ -11921,7 +11921,7 @@ function gRenderLists(g) {
 }
 async function gExtract() {
   const text = $("g-text").value.slice(0, 15000);
-  if (!text.trim()) { gMsg("Illessz be egy szöveget.", false); return; }
+  if (!text.trim()) { gMsg("Paste some text.", false); return; }
   const g = gLoad(), anchor = gSel.length ? g.nodes.find((n) => n.id === gSel[gSel.length - 1]) : null;
   let added = 0;
   const put = (type, v) => { const before = g.nodes.length; const n = gAddNode(g, type, v, "", anchor); if (n && g.nodes.length > before) added++;
@@ -11938,17 +11938,17 @@ async function gExtract() {
   (text.match(/(?:^|\s)@([A-Za-z0-9_.]{3,30})\b/g) || []).forEach((v) => put("user", v.trim().slice(1)));
   if (added > 60) gLayout(g, 120);
   gSave(g); gRender();
-  gMsg(added ? `${added} új elem az ábrán` + (anchor ? `, összekötve ezzel: ${anchor.label}.` : ". Tipp: ha előbb kijelölsz egy elemet, az újakat hozzá köti.") : "Nem találtam új elemet a szövegben.", added > 0);
+  gMsg(added ? `${added} new node${added>1?"s":""} on the graph` + (anchor ? `, linked to: ${anchor.label}.` : ". Tip: select a node first and the new ones get linked to it.") : "No new entities found in the text.", added > 0);
 }
 function gInit() {
   const svg = $("g-svg");
   $("g-add").addEventListener("click", () => {
     const g = gLoad(), anchor = gSel.length === 1 ? g.nodes.find((n) => n.id === gSel[0]) : null;
     const n = gAddNode(g, $("g-type").value, $("g-label").value, $("g-note").value, anchor);
-    if (!n) { gMsg("Adj meg egy megnevezést.", false); return; }
+    if (!n) { gMsg("Enter a label.", false); return; }
     if (anchor && anchor.id !== n.id) gLink(g, anchor.id, n.id, "", "", "");
     gSave(g); $("g-label").value = ""; $("g-note").value = ""; gSel = [n.id]; gRender();
-    gMsg(anchor ? `Hozzáadva és összekötve ezzel: ${anchor.label}` : "Hozzáadva."); $("g-label").focus();
+    gMsg(anchor ? `Added and linked to: ${anchor.label}` : "Added."); $("g-label").focus();
   });
   $("g-label").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("g-add").click(); } });
   $("g-layout").addEventListener("click", () => { const g = gLoad(); gLayout(g); gSave(g); gRender(); });
@@ -11996,8 +11996,8 @@ function uiSync(ui) {
   $("ui-font").value = ui.font;
   const light = document.documentElement.dataset.theme === "light" || document.documentElement.dataset.theme === "sepia";
   $("theme-btn").replaceChildren(icon(light ? "#i-moon" : "#i-sun"));
-  $("theme-btn").setAttribute("aria-label", light ? "Sötét mód" : "Világos mód");
-  $("theme-btn").title = (light ? "Sötét mód" : "Világos mód") + " (T)";
+  $("theme-btn").setAttribute("aria-label", light ? "Dark mode" : "Light mode");
+  $("theme-btn").title = (light ? "Dark mode" : "Light mode") + " (T)";
 }
 function uiSize(delta) { const ui = uiLoad(); ui.size = delta ? Math.min(200, Math.max(80, (Number(ui.size) || 100) + delta)) : 100; uiSave(ui); }
 function uiToggleTheme() {
