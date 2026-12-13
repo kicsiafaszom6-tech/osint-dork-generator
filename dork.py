@@ -1944,8 +1944,8 @@ def analyze_url(raw: str) -> Optional[dict]:
              ("Port", str(port) if port else "default"), ("Path", urllib.parse.unquote(p.path) or "/"),
              ("Fragment", p.fragment or "—")]
     return {"url": u, "parts": parts, "params": params, "flags": flags,
-            "risk": "magas" if sum(1 for l, _ in flags if l == "warn") >= 2
-            else "közepes" if any(l == "warn" for l, _ in flags) else "alacsony"}
+            "risk": "high" if sum(1 for l, _ in flags if l == "warn") >= 2
+            else "medium" if any(l == "warn" for l, _ in flags) else "low"}
 
 
 HASH_ALGOS = ("md5", "sha1", "sha256", "sha512")
@@ -2776,143 +2776,143 @@ _PKG_JSON = lambda b, c: (lambda j: bool(j) and isinstance(j.get("dependencies")
 
 
 WEBCHECK_PROBES = [
-    ("/.git/HEAD", "magas", "A .git mappa nyilvános: a teljes forráskód letölthető",
+    ("/.git/HEAD", "high", "The .git folder is public: the entire source code can be downloaded",
      lambda b, c: re.fullmatch(rb"(ref: refs/[\w./-]+|[0-9a-f]{40})\s*", b[:200]) is not None,
-     "Tiltsd le a rejtett mappák (/.git) elérését a webszerveren, vagy ne telepíts .git mappát."),
-    ("/.env", "magas", "A .env fájl nyilvános (jelszavak, API-kulcsok)",
+     "Block access to hidden folders (/.git) on the web server, or don't deploy a .git folder."),
+    ("/.env", "high", "The .env file is public (passwords, API keys)",
      lambda b, c: b"<" not in b[:2000] and len(re.findall(rb"(?m)^[A-Z][A-Z0-9_]{1,60}=", b[:20000])) >= 2,
-     "Vedd ki a webgyökérből, és cseréld le az összes benne lévő titkot."),
-    ("/.htpasswd", "magas", "A .htpasswd nyilvános (jelszó-hash-ek)",
+     "Move it out of the web root, and rotate every secret it contains."),
+    ("/.htpasswd", "high", "The .htpasswd is public (password hashes)",
      lambda b, c: re.match(rb"[^:\s<]{1,64}:(\$apr1\$|\$2[aby]\$|\{SHA\}|\$[56]\$)", b[:300]) is not None,
-     "Tiltsd le a .ht* fájlok kiszolgálását."),
-    ("/backup.sql", "magas", "Adatbázis-mentés nyilvános (backup.sql)", _SQL_DUMP, "Töröld a webgyökérből."),
-    ("/dump.sql", "magas", "Adatbázis-mentés nyilvános (dump.sql)", _SQL_DUMP, "Töröld a webgyökérből."),
-    ("/db.sql", "magas", "Adatbázis-mentés nyilvános (db.sql)", _SQL_DUMP, "Töröld a webgyökérből."),
-    ("/wp-config.php.bak", "magas", "WordPress-konfiguráció mentése nyilvános (adatbázis-jelszó)",
-     lambda b, c: b[:100].lstrip().startswith(b"<?php") and b"define(" in b and b"DB_PASSWORD" in b[:20000], "Töröld a .bak fájlt, és cseréld le az adatbázis-jelszót."),
-    ("/phpinfo.php", "közepes", "phpinfo() oldal nyilvános (teljes szerverkonfiguráció)",
-     lambda b, c: b"<title>phpinfo()</title>" in b[:5000] and b"PHP Version" in b, "Töröld a fájlt."),
-    ("/server-status", "közepes", "Az Apache server-status oldal nyilvános (látogatók IP-címei, kérések)",
-     lambda b, c: b"<title>Apache Status</title>" in b[:2000] and b"Apache Server Status for" in b, "Korlátozd helyi elérésre (Require local)."),
-    ("/.DS_Store", "alacsony", "A .DS_Store fájl nyilvános (a mappa fájlneveit elárulja)",
-     lambda b, c: b[:8] == b"\x00\x00\x00\x01Bud1", "Töröld, és tiltsd le a rejtett fájlok kiszolgálását."),
+     "Block serving of .ht* files."),
+    ("/backup.sql", "high", "Database dump is public (backup.sql)", _SQL_DUMP, "Delete it from the web root."),
+    ("/dump.sql", "high", "Database dump is public (dump.sql)", _SQL_DUMP, "Delete it from the web root."),
+    ("/db.sql", "high", "Database dump is public (db.sql)", _SQL_DUMP, "Delete it from the web root."),
+    ("/wp-config.php.bak", "high", "WordPress config backup is public (database password)",
+     lambda b, c: b[:100].lstrip().startswith(b"<?php") and b"define(" in b and b"DB_PASSWORD" in b[:20000], "Delete the .bak file, and change the database password."),
+    ("/phpinfo.php", "medium", "phpinfo() page is public (full server configuration)",
+     lambda b, c: b"<title>phpinfo()</title>" in b[:5000] and b"PHP Version" in b, "Delete the file."),
+    ("/server-status", "medium", "The Apache server-status page is public (visitor IPs, requests)",
+     lambda b, c: b"<title>Apache Status</title>" in b[:2000] and b"Apache Server Status for" in b, "Restrict to local access (Require local)."),
+    ("/.DS_Store", "low", "The .DS_Store file is public (reveals the folder's file names)",
+     lambda b, c: b[:8] == b"\x00\x00\x00\x01Bud1", "Delete it, and block serving of hidden files."),
     # ── source control, secrets, keys ──
-    ("/.git/config", "magas", "A .git/config nyilvános (a tároló címe, néha hozzáférési tokennel)",
-     lambda b, c: _NOT_HTML(b) and re.match(rb"\s*\[core\]", b[:200]) is not None, "Tiltsd le a /.git elérését."),
-    ("/.svn/wc.db", "magas", "A .svn mappa nyilvános: a forráskód letölthető",
-     lambda b, c: b[:16] == b"SQLite format 3\x00", "Tiltsd le a /.svn elérését."),
-    ("/.env.local", "magas", "A .env.local fájl nyilvános (jelszavak, API-kulcsok)", _ENV_FILE, "Vedd ki a webgyökérből, cseréld le a titkokat."),
-    ("/.env.production", "magas", "A .env.production fájl nyilvános (éles jelszavak)", _ENV_FILE, "Vedd ki a webgyökérből, cseréld le a titkokat."),
-    ("/.env.backup", "magas", "A .env.backup fájl nyilvános (jelszavak)", _ENV_FILE, "Töröld, és cseréld le a titkokat."),
-    ("/.aws/credentials", "magas", "AWS-hozzáférési kulcs nyilvános",
+    ("/.git/config", "high", "The .git/config is public (the repo URL, sometimes with an access token)",
+     lambda b, c: _NOT_HTML(b) and re.match(rb"\s*\[core\]", b[:200]) is not None, "Block access to /.git."),
+    ("/.svn/wc.db", "high", "The .svn folder is public: the source code can be downloaded",
+     lambda b, c: b[:16] == b"SQLite format 3\x00", "Block access to /.svn."),
+    ("/.env.local", "high", "The .env.local file is public (passwords, API keys)", _ENV_FILE, "Move it out of the web root, rotate the secrets."),
+    ("/.env.production", "high", "The .env.production file is public (production passwords)", _ENV_FILE, "Move it out of the web root, rotate the secrets."),
+    ("/.env.backup", "high", "The .env.backup file is public (passwords)", _ENV_FILE, "Delete it, and rotate the secrets."),
+    ("/.aws/credentials", "high", "AWS access key is public",
      lambda b, c: _NOT_HTML(b) and re.search(rb"(?im)^\s*aws_access_key_id\s*=", b[:5000]) is not None,
-     "Azonnal tiltsd le a kulcsot az AWS-konzolban, és vedd ki a webgyökérből."),
-    ("/.ssh/id_rsa", "magas", "Privát SSH-kulcs nyilvános", _PRIVATE_KEY, "Azonnal cseréld le a kulcsot mindenhol, és töröld a webgyökérből."),
-    ("/id_rsa", "magas", "Privát SSH-kulcs nyilvános", _PRIVATE_KEY, "Azonnal cseréld le a kulcsot mindenhol, és töröld."),
-    ("/.npmrc", "magas", "Az .npmrc nyilvános (npm hozzáférési token)",
-     lambda b, c: _NOT_HTML(b) and b"_authToken=" in b[:5000], "Vond vissza a tokent az npm-en, és töröld a fájlt."),
-    ("/.vscode/sftp.json", "magas", "A szerkesztő SFTP-beállítása nyilvános (szerver, felhasználó, jelszó)",
+     "Immediately disable the key in the AWS console, and move it out of the web root."),
+    ("/.ssh/id_rsa", "high", "Private SSH key is public", _PRIVATE_KEY, "Immediately rotate the key everywhere, and delete it from the web root."),
+    ("/id_rsa", "high", "Private SSH key is public", _PRIVATE_KEY, "Immediately rotate the key everywhere, and delete it."),
+    ("/.npmrc", "high", "The .npmrc is public (npm access token)",
+     lambda b, c: _NOT_HTML(b) and b"_authToken=" in b[:5000], "Revoke the token on npm, and delete the file."),
+    ("/.vscode/sftp.json", "high", "The editor's SFTP config is public (server, user, password)",
      lambda b, c: b.lstrip()[:1] == b"{" and b'"host"' in b[:5000] and (b'"password"' in b[:5000] or b'"privateKeyPath"' in b[:5000]),
-     "Töröld a webgyökérből, és cseréld le a jelszót."),
+     "Delete it from the web root, and change the password."),
     # ── config backups ──
-    ("/config.php.bak", "magas", "Konfiguráció-mentés nyilvános (config.php.bak)", _PHP_SECRETS, "Töröld, és cseréld le a benne lévő jelszavakat."),
-    ("/configuration.php.bak", "magas", "Joomla-konfiguráció mentése nyilvános", _PHP_SECRETS, "Töröld, és cseréld le a jelszavakat."),
-    ("/settings.php.bak", "magas", "Drupal-beállítások mentése nyilvános", _PHP_SECRETS, "Töröld, és cseréld le a jelszavakat."),
-    ("/wp-config.php.old", "magas", "WordPress-konfiguráció mentése nyilvános (wp-config.php.old)", _PHP_SECRETS,
-     "Töröld, és cseréld le az adatbázis-jelszót."),
-    ("/web.config", "közepes", "Az IIS web.config nyilvános (beállítások, kapcsolati adatok)",
+    ("/config.php.bak", "high", "Config backup is public (config.php.bak)", _PHP_SECRETS, "Delete it, and change the passwords it contains."),
+    ("/configuration.php.bak", "high", "Joomla config backup is public", _PHP_SECRETS, "Delete it, and change the passwords."),
+    ("/settings.php.bak", "high", "Drupal settings backup is public", _PHP_SECRETS, "Delete it, and change the passwords."),
+    ("/wp-config.php.old", "high", "WordPress config backup is public (wp-config.php.old)", _PHP_SECRETS,
+     "Delete it, and change the database password."),
+    ("/web.config", "medium", "The IIS web.config is public (settings, connection details)",
      lambda b, c: re.match(rb"\s*(<\?xml[^>]{0,100}>\s*)?<configuration", b[:300]) is not None and b"<system." in b[:20000],
-     "Tiltsd le a web.config kiszolgálását."),
-    ("/docker-compose.yml", "közepes", "A docker-compose.yml nyilvános (infrastruktúra, néha jelszavak)",
-     lambda b, c: _NOT_HTML(b) and re.search(rb"(?m)^services:\s*$", b[:20000]) is not None, "Vedd ki a webgyökérből."),
+     "Block serving of web.config."),
+    ("/docker-compose.yml", "medium", "The docker-compose.yml is public (infrastructure, sometimes passwords)",
+     lambda b, c: _NOT_HTML(b) and re.search(rb"(?m)^services:\s*$", b[:20000]) is not None, "Move it out of the web root."),
     # ── archives ──
-    ("/backup.zip", "magas", "Teljes mentés letölthető (backup.zip)", lambda b, c: b[:4] == b"PK\x03\x04", "Töröld a webgyökérből."),
-    ("/site.zip", "magas", "Teljes mentés letölthető (site.zip)", lambda b, c: b[:4] == b"PK\x03\x04", "Töröld a webgyökérből."),
-    ("/backup.tar.gz", "magas", "Teljes mentés letölthető (backup.tar.gz)", lambda b, c: b[:3] == b"\x1f\x8b\x08", "Töröld a webgyökérből."),
-    ("/database.sql", "magas", "Adatbázis-mentés nyilvános (database.sql)", _SQL_DUMP, "Töröld a webgyökérből."),
+    ("/backup.zip", "high", "Full backup is downloadable (backup.zip)", lambda b, c: b[:4] == b"PK\x03\x04", "Delete it from the web root."),
+    ("/site.zip", "high", "Full backup is downloadable (site.zip)", lambda b, c: b[:4] == b"PK\x03\x04", "Delete it from the web root."),
+    ("/backup.tar.gz", "high", "Full backup is downloadable (backup.tar.gz)", lambda b, c: b[:3] == b"\x1f\x8b\x08", "Delete it from the web root."),
+    ("/database.sql", "high", "Database dump is public (database.sql)", _SQL_DUMP, "Delete it from the web root."),
     # ── logs, debug, admin ──
-    ("/storage/logs/laravel.log", "magas", "A Laravel naplója nyilvános (hibák, gyakran titkok)",
+    ("/storage/logs/laravel.log", "high", "The Laravel log is public (errors, often secrets)",
      lambda b, c: re.match(rb"\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] \w+\.(ERROR|INFO|DEBUG|WARNING)", b[:200]) is not None,
-     "Tiltsd le a /storage elérését (a webgyökér a /public legyen)."),
-    ("/error_log", "közepes", "PHP-hibanapló nyilvános (fájlútvonalak, belső hibák)", _PHP_LOG, "Töröld, és ne a webgyökérbe naplózz."),
-    ("/php_errors.log", "közepes", "PHP-hibanapló nyilvános", _PHP_LOG, "Töröld, és ne a webgyökérbe naplózz."),
-    ("/info.php", "közepes", "phpinfo() oldal nyilvános (info.php)", _PHPINFO, "Töröld a fájlt."),
-    ("/test.php", "közepes", "phpinfo() oldal nyilvános (test.php)", _PHPINFO, "Töröld a fájlt."),
-    ("/server-info", "közepes", "Az Apache server-info oldal nyilvános (teljes konfiguráció)",
-     lambda b, c: b"Apache Server Information" in b[:5000], "Korlátozd helyi elérésre (Require local)."),
-    ("/actuator/env", "magas", "A Spring Boot /actuator/env nyilvános (környezeti változók, titkok)",
-     lambda b, c: b.lstrip()[:1] == b"{" and b'"propertySources"' in b[:50000], "Kapcsold ki vagy védd jelszóval az actuator végpontokat."),
-    ("/elmah.axd", "közepes", "Az ELMAH hibanapló nyilvános (kérések, sütik)",
-     lambda b, c: b"Error Log for" in b[:5000] and b"ELMAH" in b[:20000], "Korlátozd helyi elérésre (allowRemoteAccess=0)."),
-    ("/_profiler/", "közepes", "A Symfony profiler nyilvános (kérések, beállítások)",
-     lambda b, c: b"Symfony Profiler" in b[:5000], "Éles környezetben kapcsold ki (APP_ENV=prod)."),
-    ("/phpmyadmin/", "közepes", "A phpMyAdmin belépőoldala az internetről elérhető",
+     "Block access to /storage (the web root should be /public)."),
+    ("/error_log", "medium", "PHP error log is public (file paths, internal errors)", _PHP_LOG, "Delete it, and don't log into the web root."),
+    ("/php_errors.log", "medium", "PHP error log is public", _PHP_LOG, "Delete it, and don't log into the web root."),
+    ("/info.php", "medium", "phpinfo() page is public (info.php)", _PHPINFO, "Delete the file."),
+    ("/test.php", "medium", "phpinfo() page is public (test.php)", _PHPINFO, "Delete the file."),
+    ("/server-info", "medium", "The Apache server-info page is public (full configuration)",
+     lambda b, c: b"Apache Server Information" in b[:5000], "Restrict to local access (Require local)."),
+    ("/actuator/env", "high", "Spring Boot /actuator/env is public (environment variables, secrets)",
+     lambda b, c: b.lstrip()[:1] == b"{" and b'"propertySources"' in b[:50000], "Disable the actuator endpoints or protect them with a password."),
+    ("/elmah.axd", "medium", "The ELMAH error log is public (requests, cookies)",
+     lambda b, c: b"Error Log for" in b[:5000] and b"ELMAH" in b[:20000], "Restrict to local access (allowRemoteAccess=0)."),
+    ("/_profiler/", "medium", "The Symfony profiler is public (requests, settings)",
+     lambda b, c: b"Symfony Profiler" in b[:5000], "Disable it in production (APP_ENV=prod)."),
+    ("/phpmyadmin/", "medium", "The phpMyAdmin login page is reachable from the internet",
      lambda b, c: re.search(rb"<title>[^<]{0,40}phpMyAdmin", b[:5000], re.I) is not None,
-     "Tedd IP-szűrés vagy VPN mögé, vagy töröld."),
-    ("/adminer.php", "közepes", "Az Adminer adatbázis-kezelő az internetről elérhető",
+     "Put it behind IP filtering or a VPN, or delete it."),
+    ("/adminer.php", "medium", "The Adminer database manager is reachable from the internet",
      lambda b, c: b"Adminer" in b[:5000] and b"<form" in b[:20000] and b"auth[" in b[:20000],
-     "Töröld, vagy tedd IP-szűrés mögé."),
+     "Delete it, or put it behind IP filtering."),
     # ── information leaks ──
-    ("/wp-json/wp/v2/users", "alacsony", "A WordPress kiadja a felhasználóneveket (REST API)",
-     lambda b, c: b.lstrip()[:1] == b"[" and b'"slug":' in b[:20000], "Korlátozd a /wp-json/wp/v2/users végpontot (biztonsági bővítmény)."),
-    ("/xmlrpc.php", "alacsony", "A WordPress xmlrpc.php elérhető (jelszó-próbálgatásra használják)",
-     lambda b, c: b"XML-RPC server accepts POST requests only" in b[:500], "Tiltsd le, ha nem használod."),
-    ("/uploads/", "közepes", "Könyvtárlistázás: /uploads/", _DIR_LISTING, "Kapcsold ki a könyvtárlistázást (autoindex off / Options -Indexes)."),
-    ("/backup/", "közepes", "Könyvtárlistázás: /backup/", _DIR_LISTING, "Kapcsold ki a könyvtárlistázást, és ne tárolj mentést a webgyökérben."),
-    ("/files/", "közepes", "Könyvtárlistázás: /files/", _DIR_LISTING, "Kapcsold ki a könyvtárlistázást."),
+    ("/wp-json/wp/v2/users", "low", "WordPress exposes usernames (REST API)",
+     lambda b, c: b.lstrip()[:1] == b"[" and b'"slug":' in b[:20000], "Restrict the /wp-json/wp/v2/users endpoint (security plugin)."),
+    ("/xmlrpc.php", "low", "WordPress xmlrpc.php is reachable (used for password guessing)",
+     lambda b, c: b"XML-RPC server accepts POST requests only" in b[:500], "Disable it if you don't use it."),
+    ("/uploads/", "medium", "Directory listing: /uploads/", _DIR_LISTING, "Turn off directory listing (autoindex off / Options -Indexes)."),
+    ("/backup/", "medium", "Directory listing: /backup/", _DIR_LISTING, "Turn off directory listing, and don't store backups in the web root."),
+    ("/files/", "medium", "Directory listing: /files/", _DIR_LISTING, "Turn off directory listing."),
     # ── APIs, debuggers, dumps: what attackers try first ──
-    ("/swagger.json", "közepes", "Az API teljes leírása nyilvános (swagger.json): minden végpont és paraméter", _OPENAPI,
-     "Ha az API nem nyilvános, a leírást tedd belépés mögé."),
-    ("/openapi.json", "közepes", "Az API teljes leírása nyilvános (openapi.json): minden végpont és paraméter", _OPENAPI,
-     "Ha az API nem nyilvános, a leírást tedd belépés mögé."),
-    ("/v2/api-docs", "közepes", "Az API teljes leírása nyilvános (Springfox /v2/api-docs)", _OPENAPI, "Kapcsold ki élesben (springfox.documentation.enabled=false)."),
-    ("/v3/api-docs", "közepes", "Az API teljes leírása nyilvános (springdoc /v3/api-docs)", _OPENAPI, "Kapcsold ki élesben (springdoc.api-docs.enabled=false)."),
-    ("/swagger-ui.html", "alacsony", "Swagger UI nyilvános (az API kipróbálható a böngészőből)", _SWAGGER_UI, "Tedd belépés mögé vagy kapcsold ki élesben."),
-    ("/swagger-ui/index.html", "alacsony", "Swagger UI nyilvános (az API kipróbálható a böngészőből)", _SWAGGER_UI, "Tedd belépés mögé vagy kapcsold ki élesben."),
-    ("/graphql?query=%7B__schema%7BqueryType%7Bname%7D%7D%7D", "közepes", "GraphQL introspection bekapcsolva: az egész adatmodell lekérdezhető", _GRAPHQL,
-     "Kapcsold ki az introspectiont élesben."),
-    ("/api/graphql?query=%7B__schema%7BqueryType%7Bname%7D%7D%7D", "közepes", "GraphQL introspection bekapcsolva: az egész adatmodell lekérdezhető", _GRAPHQL,
-     "Kapcsold ki az introspectiont élesben."),
-    ("/console", "magas", "Werkzeug/Flask debug-konzol nyilvános: távoli kódfuttatás",
-     lambda b, c: b"Werkzeug" in b[:20000] and (b"__debugger__" in b or b"Interactive Console" in b), "Soha ne fuss debug=True módban élesben."),
-    ("/actuator/heapdump", "magas", "Java memóriakép (heapdump) letölthető: jelszavak, munkamenetek, kulcsok a memóriából",
-     lambda b, c: b[:12] == b"JAVA PROFILE", "Zárd le az actuator végpontokat (management.endpoints.web.exposure.include)."),
-    ("/actuator", "alacsony", "Spring Boot actuator végpontok listája nyilvános",
-     lambda b, c: (lambda j: bool(j) and isinstance(j.get("_links"), dict) and "self" in j["_links"])(_json_obj(b)), "Csak a health végpontot engedd ki."),
-    ("/debug/pprof/", "közepes", "Go pprof profilozó nyilvános (memória, gorutinok, parancssor)",
-     lambda b, c: b"Types of profiles available" in b[:20000], "Ne regisztráld a net/http/pprof-ot a nyilvános szerveren."),
-    ("/trace.axd", "közepes", "ASP.NET Trace nyilvános (kérések, sütik, munkamenetek)",
-     lambda b, c: b"Application Trace" in b[:20000], "Kapcsold ki: <trace enabled=\"false\" />."),
-    ("/wp-content/debug.log", "közepes", "WordPress hibanapló nyilvános (elérési utak, hibák)",
-     lambda b, c: re.search(rb"PHP (?:Notice|Warning|Fatal error|Deprecated|Parse error):", b[:65536]) is not None, "Töröld, és állítsd WP_DEBUG_LOG-ot a webgyökéren kívülre."),
-    ("/wp-admin/install.php", "magas", "Befejezetlen WordPress-telepítés: bárki átveheti az oldalt",
-     lambda b, c: b"WordPress" in b[:20000] and b"install.php?step=1" in b, "Fejezd be a telepítést most, vagy töröld a fájlokat."),
-    ("/.bash_history", "közepes", "Parancssori előzmények nyilvánosak (.bash_history)",
+    ("/swagger.json", "medium", "The full API description is public (swagger.json): every endpoint and parameter", _OPENAPI,
+     "If the API is not public, put the description behind a login."),
+    ("/openapi.json", "medium", "The full API description is public (openapi.json): every endpoint and parameter", _OPENAPI,
+     "If the API is not public, put the description behind a login."),
+    ("/v2/api-docs", "medium", "The full API description is public (Springfox /v2/api-docs)", _OPENAPI, "Disable it in production (springfox.documentation.enabled=false)."),
+    ("/v3/api-docs", "medium", "The full API description is public (springdoc /v3/api-docs)", _OPENAPI, "Disable it in production (springdoc.api-docs.enabled=false)."),
+    ("/swagger-ui.html", "low", "Swagger UI is public (the API can be tried from the browser)", _SWAGGER_UI, "Put it behind a login or disable it in production."),
+    ("/swagger-ui/index.html", "low", "Swagger UI is public (the API can be tried from the browser)", _SWAGGER_UI, "Put it behind a login or disable it in production."),
+    ("/graphql?query=%7B__schema%7BqueryType%7Bname%7D%7D%7D", "medium", "GraphQL introspection is enabled: the entire data model can be queried", _GRAPHQL,
+     "Disable introspection in production."),
+    ("/api/graphql?query=%7B__schema%7BqueryType%7Bname%7D%7D%7D", "medium", "GraphQL introspection is enabled: the entire data model can be queried", _GRAPHQL,
+     "Disable introspection in production."),
+    ("/console", "high", "Werkzeug/Flask debug console is public: remote code execution",
+     lambda b, c: b"Werkzeug" in b[:20000] and (b"__debugger__" in b or b"Interactive Console" in b), "Never run in debug=True mode in production."),
+    ("/actuator/heapdump", "high", "Java heap dump is downloadable: passwords, sessions, keys from memory",
+     lambda b, c: b[:12] == b"JAVA PROFILE", "Lock down the actuator endpoints (management.endpoints.web.exposure.include)."),
+    ("/actuator", "low", "Spring Boot actuator endpoint list is public",
+     lambda b, c: (lambda j: bool(j) and isinstance(j.get("_links"), dict) and "self" in j["_links"])(_json_obj(b)), "Expose only the health endpoint."),
+    ("/debug/pprof/", "medium", "Go pprof profiler is public (memory, goroutines, command line)",
+     lambda b, c: b"Types of profiles available" in b[:20000], "Don't register net/http/pprof on the public server."),
+    ("/trace.axd", "medium", "ASP.NET Trace is public (requests, cookies, sessions)",
+     lambda b, c: b"Application Trace" in b[:20000], "Disable it: <trace enabled=\"false\" />."),
+    ("/wp-content/debug.log", "medium", "WordPress error log is public (paths, errors)",
+     lambda b, c: re.search(rb"PHP (?:Notice|Warning|Fatal error|Deprecated|Parse error):", b[:65536]) is not None, "Delete it, and point WP_DEBUG_LOG outside the web root."),
+    ("/wp-admin/install.php", "high", "Unfinished WordPress install: anyone can take over the site",
+     lambda b, c: b"WordPress" in b[:20000] and b"install.php?step=1" in b, "Finish the install now, or delete the files."),
+    ("/.bash_history", "medium", "Command-line history is public (.bash_history)",
      lambda b, c: _NOT_HTML(b) and len(re.findall(rb"(?m)^(?:cd|ls|sudo|ssh|mysql|git|cat|vi|nano|rm|cp|mv|wget|curl) ", b[:20000])) >= 2,
-     "Töröld, és tiltsd le a rejtett fájlok kiszolgálását."),
-    ("/.idea/workspace.xml", "alacsony", "JetBrains projektfájl nyilvános (fájlnevek, elérési utak)",
-     lambda b, c: b"<project version=" in b[:500], "Töröld a .idea mappát a webgyökérből."),
-    ("/package.json", "alacsony", "package.json nyilvános (a függőségek és verzióik: ismert hibák kereshetők)", _PKG_JSON,
-     "Ne szolgáld ki a projektfájlokat."),
-    ("/composer.json", "alacsony", "composer.json nyilvános (PHP-függőségek és verzióik)", _PKG_JSON, "Ne szolgáld ki a projektfájlokat."),
-    ("/.gitlab-ci.yml", "alacsony", "CI-konfiguráció nyilvános (telepítési lépések, szerverek)",
-     lambda b, c: _NOT_HTML(b) and re.search(rb"(?m)^(?:stages|script|deploy|variables):", b[:20000]) is not None, "Töröld a webgyökérből."),
-    ("/nginx_status", "alacsony", "nginx állapotoldal nyilvános (forgalmi adatok)",
-     lambda b, c: b"Active connections:" in b[:500], "Korlátozd helyi elérésre (allow 127.0.0.1; deny all)."),
+     "Delete it, and block serving of hidden files."),
+    ("/.idea/workspace.xml", "low", "JetBrains project file is public (file names, paths)",
+     lambda b, c: b"<project version=" in b[:500], "Delete the .idea folder from the web root."),
+    ("/package.json", "low", "package.json is public (dependencies and their versions: known bugs can be looked up)", _PKG_JSON,
+     "Don't serve project files."),
+    ("/composer.json", "low", "composer.json is public (PHP dependencies and their versions)", _PKG_JSON, "Don't serve project files."),
+    ("/.gitlab-ci.yml", "low", "CI configuration is public (deploy steps, servers)",
+     lambda b, c: _NOT_HTML(b) and re.search(rb"(?m)^(?:stages|script|deploy|variables):", b[:20000]) is not None, "Delete it from the web root."),
+    ("/nginx_status", "low", "nginx status page is public (traffic data)",
+     lambda b, c: b"Active connections:" in b[:500], "Restrict to local access (allow 127.0.0.1; deny all)."),
     # ── login pages: not a bug in itself, but the attack surface for password guessing ──
-    ("/admin/", "alacsony", "Nyilvános admin-belépés (/admin/): jelszó-próbálgatással támadható", _LOGIN_FORM,
-     "Korlátozd IP-re / VPN-re, és kapcsolj be kétlépcsős belépést."),
-    ("/administrator/", "alacsony", "Nyilvános admin-belépés (/administrator/, Joomla)", _LOGIN_FORM, "Korlátozd IP-re, kapcsolj be kétlépcsős belépést."),
-    ("/wp-login.php", "alacsony", "Nyilvános WordPress-belépés (/wp-login.php)", _LOGIN_FORM, "Korlátozd IP-re vagy tegyél elé kétlépcsős belépést / próbálkozás-korlátot."),
-    ("/user/login", "alacsony", "Nyilvános belépés (/user/login, Drupal)", _LOGIN_FORM, "Kapcsolj be próbálkozás-korlátot és kétlépcsős belépést."),
-    ("/manager/html", "közepes", "Tomcat Manager nyilvános (alkalmazás-telepítés)",
-     lambda b, c: b"Tomcat" in b[:5000] and (b"Manager" in b[:5000] or b"401" in b[:200]), "Korlátozd helyi elérésre."),
-    ("/crossdomain.xml", "alacsony", "A crossdomain.xml bármely oldalnak engedélyt ad (Flash/PDF-kliensek)",
+    ("/admin/", "low", "Public admin login (/admin/): open to password guessing", _LOGIN_FORM,
+     "Restrict to IP / VPN, and enable two-factor login."),
+    ("/administrator/", "low", "Public admin login (/administrator/, Joomla)", _LOGIN_FORM, "Restrict to IP, enable two-factor login."),
+    ("/wp-login.php", "low", "Public WordPress login (/wp-login.php)", _LOGIN_FORM, "Restrict to IP or put two-factor login / a rate limit in front."),
+    ("/user/login", "low", "Public login (/user/login, Drupal)", _LOGIN_FORM, "Enable a rate limit and two-factor login."),
+    ("/manager/html", "medium", "Tomcat Manager is public (app deployment)",
+     lambda b, c: b"Tomcat" in b[:5000] and (b"Manager" in b[:5000] or b"401" in b[:200]), "Restrict to local access."),
+    ("/crossdomain.xml", "low", "crossdomain.xml grants access to any site (Flash/PDF clients)",
      lambda b, c: b"<cross-domain-policy" in b[:2000] and re.search(rb'allow-access-from\s+domain="\*"', b[:5000]) is not None,
-     "Szűkítsd a saját domainjeidre, vagy töröld."),
+     "Restrict it to your own domains, or delete it."),
 ]
 _WC_ORIGIN = "https://osint-vault-check.invalid"
-_WC_LEVELS = {"magas": 30, "közepes": 12, "alacsony": 4}
+_WC_LEVELS = {"high": 30, "medium": 12, "low": 4}
 
 
 _LOADED_LINK_RELS = {"stylesheet", "icon", "shortcut", "apple-touch-icon", "preload", "modulepreload", "manifest", "prefetch"}
@@ -2966,15 +2966,15 @@ def _wc_check_host(host: str) -> Tuple[List[str], Optional[str]]:
     try:
         infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except (socket.gaierror, UnicodeError, OSError):
-        return [], f"A domain nem oldható fel: {host}"
+        return [], f"The domain can't be resolved: {host}"
     ips: List[str] = []
     for info in infos:
         ip = ipaddress.ip_address(info[4][0].split("%")[0])
         if not ip.is_global or ip.is_multicast:
-            return [], f"Nem publikus cím ({ip}): biztonsági okból ezt nem ellenőrzöm."
+            return [], f"Non-public address ({ip}): I won't check this for safety reasons."
         if str(ip) not in ips:
             ips.append(str(ip))
-    return (ips, None) if ips else ([], f"A domain nem oldható fel: {host}")
+    return (ips, None) if ips else ([], f"The domain can't be resolved: {host}")
 
 
 def _wc_public_ip(host: str, allow_private: bool) -> Optional[str]:
@@ -3007,7 +3007,7 @@ def _pinned_socket(host: str, port: int, timeout):
         except OSError as e:
             errs.append(f"{ip}: {e.strerror or e}")
     if len(errs) == 1: raise OSError(errs[0])
-    raise OSError("egyik cím sem válaszolt (" + "; ".join(errs[:4]) + ")")
+    raise OSError("none of the addresses responded (" + "; ".join(errs[:4]) + ")")
 
 
 class _PinnedHTTP(http.client.HTTPConnection):
@@ -3038,7 +3038,7 @@ def _wc_fetch(url: str, allow_private: bool, timeout: float, verify: bool = True
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname or ""
     except ValueError:
-        return None, None, b"", "Érvénytelen cím."
+        return None, None, b"", "Invalid address."
     why = _wc_public_ip(host, allow_private)
     if why: return None, None, b"", why
     ctx = _wc_tls(verify)
@@ -3079,11 +3079,11 @@ def _wc_follow(url: str, allow_private: bool, timeout: float, verify: bool = Tru
             nxt = urllib.parse.urljoin(url, loc)
             scheme = urllib.parse.urlsplit(nxt).scheme
         except ValueError:
-            return chain, None, url, f"Érvénytelen átirányítás: {loc[:200]}"
+            return chain, None, url, f"Invalid redirect: {loc[:200]}"
         if scheme not in ("http", "https"):
             return chain, (st, h, body), url, None
         url = nxt
-    return chain, None, url, "Túl sok átirányítás."
+    return chain, None, url, "Too many redirects."
 
 
 def _wc_cert(host: str, port: int, timeout: float, allow_private: bool = False):
@@ -3108,25 +3108,25 @@ def _wc_cert(host: str, port: int, timeout: float, allow_private: bool = False):
 
 # ── what an attacker would look for in a page and its scripts ──
 SECRET_PATTERNS = (   # fixed prefixes and bounded lengths: linear time on any input
-    ("magas", "AWS hozzáférési kulcs", re.compile(r"(?<![A-Z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Z0-9])")),
-    ("magas", "Stripe éles titkos kulcs", re.compile(r"(?<![\w])(?:sk|rk)_live_[0-9a-zA-Z]{24,99}")),
-    ("magas", "GitHub token", re.compile(r"(?<![\w])gh[pousr]_[A-Za-z0-9]{36,80}(?![\w])|github_pat_[A-Za-z0-9_]{60,100}")),
-    ("magas", "Slack token", re.compile(r"(?<![\w-])xox[baprs]-[0-9A-Za-z-]{10,72}")),
-    ("magas", "Slack webhook", re.compile(r"https://hooks\.slack\.com/services/T[A-Z0-9]{6,12}/B[A-Z0-9]{6,12}/[A-Za-z0-9]{20,30}")),
-    ("magas", "Discord webhook", re.compile(r"https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d{15,22}/[\w-]{60,70}")),
-    ("magas", "Telegram bot token", re.compile(r"(?<![\w])\d{8,10}:AA[0-9A-Za-z_-]{33}(?![\w-])")),
-    ("magas", "OpenAI API-kulcs", re.compile(r"(?<![\w-])sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,64}T3BlbkFJ[A-Za-z0-9_-]{20,64}")),
-    ("magas", "Anthropic API-kulcs", re.compile(r"(?<![\w-])sk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{80,120}")),
-    ("magas", "SendGrid API-kulcs", re.compile(r"(?<![\w])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}")),
-    ("magas", "Privát kulcs", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----")),
-    ("magas", "Jelszó a kapcsolódási címben", re.compile(r"(?<![\w])(?:mysql|postgres(?:ql)?|mongodb(?:\+srv)?|redis|amqp|ftp)://[^\s:/@\"'<>]{1,64}:[^\s/@\"'<>]{3,64}@[\w.-]{3,253}")),
-    ("közepes", "Google API-kulcs (ha nincs korlátozva, mások a te számládra használhatják)", re.compile(r"(?<![\w-])AIza[0-9A-Za-z_-]{35}(?![\w-])")),
-    ("közepes", "Mailgun API-kulcs", re.compile(r"(?<![\w])key-[0-9a-f]{32}(?![\w])")),
+    ("high", "AWS access key", re.compile(r"(?<![A-Z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Z0-9])")),
+    ("high", "Stripe live secret key", re.compile(r"(?<![\w])(?:sk|rk)_live_[0-9a-zA-Z]{24,99}")),
+    ("high", "GitHub token", re.compile(r"(?<![\w])gh[pousr]_[A-Za-z0-9]{36,80}(?![\w])|github_pat_[A-Za-z0-9_]{60,100}")),
+    ("high", "Slack token", re.compile(r"(?<![\w-])xox[baprs]-[0-9A-Za-z-]{10,72}")),
+    ("high", "Slack webhook", re.compile(r"https://hooks\.slack\.com/services/T[A-Z0-9]{6,12}/B[A-Z0-9]{6,12}/[A-Za-z0-9]{20,30}")),
+    ("high", "Discord webhook", re.compile(r"https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d{15,22}/[\w-]{60,70}")),
+    ("high", "Telegram bot token", re.compile(r"(?<![\w])\d{8,10}:AA[0-9A-Za-z_-]{33}(?![\w-])")),
+    ("high", "OpenAI API key", re.compile(r"(?<![\w-])sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,64}T3BlbkFJ[A-Za-z0-9_-]{20,64}")),
+    ("high", "Anthropic API key", re.compile(r"(?<![\w-])sk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{80,120}")),
+    ("high", "SendGrid API key", re.compile(r"(?<![\w])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}")),
+    ("high", "Private key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----")),
+    ("high", "Password in connection string", re.compile(r"(?<![\w])(?:mysql|postgres(?:ql)?|mongodb(?:\+srv)?|redis|amqp|ftp)://[^\s:/@\"'<>]{1,64}:[^\s/@\"'<>]{3,64}@[\w.-]{3,253}")),
+    ("medium", "Google API key (if unrestricted, others can use it on your account)", re.compile(r"(?<![\w-])AIza[0-9A-Za-z_-]{35}(?![\w-])")),
+    ("medium", "Mailgun API key", re.compile(r"(?<![\w])key-[0-9a-f]{32}(?![\w])")),
 )
 
 
 def _mask(v: str) -> str:
-    return v if len(v) <= 12 else f"{v[:8]}…{v[-4:]} ({len(v)} karakter)"
+    return v if len(v) <= 12 else f"{v[:8]}…{v[-4:]} ({len(v)} chars)"
 
 
 def find_secrets(text: str, where: str = "") -> List[dict]:
@@ -3268,16 +3268,16 @@ def takeover_check(host: str, timeout: float = 8.0) -> Optional[dict]:
         if cname == suffix or cname.endswith("." + suffix):
             t = dns_query(cname, "A")
             if "error" not in t and t.get("nx"):
-                return {"host": host, "cname": cname, "service": suffix, "level": "magas",
-                        "evidence": f"{host} CNAME {cname} → a cél nem létezik (NXDOMAIN): bárki regisztrálhatja"}
+                return {"host": host, "cname": cname, "service": suffix, "level": "high",
+                        "evidence": f"{host} CNAME {cname} → the target doesn't exist (NXDOMAIN): anyone can register it"}
     for suffix, service, sig in TAKEOVER_FINGERPRINTS:
         if cname == suffix or cname.endswith("." + suffix) or suffix in cname:
             for scheme in ("https", "http"):
                 st, h, b, e = _wc_fetch(f"{scheme}://{host}/", False, timeout, verify=False, limit=100000)
                 if not e:
                     if sig.encode() in b:
-                        return {"host": host, "cname": cname, "service": service, "level": "magas",
-                                "evidence": f"{host} CNAME {cname}, a válaszban: „{sig}” (HTTP {st})"}
+                        return {"host": host, "cname": cname, "service": service, "level": "high",
+                                "evidence": f"{host} CNAME {cname}, in the response: „{sig}” (HTTP {st})"}
                     break
     return None
 
@@ -3288,7 +3288,7 @@ def tls_info(host: str, port: int = 443, timeout: float = 8.0, allow_private: bo
     try:
         raw = socket.create_connection((host, port), timeout=timeout) if allow_private else _pinned_socket(host, port, timeout)
     except OSError as e:
-        return {"error": f"Nem érhető el: {e}"}
+        return {"error": f"Can't be reached: {e}"}
     verified, verr = True, None
     try:
         with raw as sock:
@@ -3325,8 +3325,8 @@ def tls_info(host: str, port: int = 443, timeout: float = 8.0, allow_private: bo
     root = host[4:] if host.startswith("www.") else host
     out["other_domains"] = sorted({s.lstrip("*.") for s in out["sans"] if not (s.lstrip("*.") == root or s.lstrip("*.").endswith("." + root))})[:100]
     if out["sha256"]:
-        out["links"] = [("crt.sh (ez a tanúsítvány)", f"https://crt.sh/?q={out['sha256']}"),
-                        ("Censys (ugyanez a tanúsítvány más szervereken)", f"https://search.censys.io/search?resource=hosts&q=services.tls.certificates.leaf_data.fingerprint%3A{out['sha256']}"),
+        out["links"] = [("crt.sh (this certificate)", f"https://crt.sh/?q={out['sha256']}"),
+                        ("Censys (same certificate on other servers)", f"https://search.censys.io/search?resource=hosts&q=services.tls.certificates.leaf_data.fingerprint%3A{out['sha256']}"),
                         ("Shodan", f"https://www.shodan.io/search?query=ssl.cert.fingerprint%3A{out['sha256']}")]
     return out
 
@@ -3365,17 +3365,17 @@ def web_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> di
     evidence; what could not be checked is listed separately instead of being guessed."""
     import concurrent.futures
     u = refang((raw or "").strip())
-    if not u or re.search(r"\s", u) or len(u) > 2000: return {"error": "Érvénytelen cím."}
+    if not u or re.search(r"\s", u) or len(u) > 2000: return {"error": "Invalid address."}
     explicit = re.match(r"(?i)https?://", u) is not None
     if not explicit: u = "https://" + u
     try:
         p = urllib.parse.urlsplit(u)
         port = p.port
     except ValueError:
-        return {"error": "Érvénytelen cím vagy port."}
+        return {"error": "Invalid address or port."}
     host = (p.hostname or "").rstrip(".")
     if not host or ("." not in host and host != "localhost" and ":" not in host):
-        return {"error": "Érvénytelen cím."}
+        return {"error": "Invalid address."}
     findings, passed, unknown = [], [], []
     add = lambda level, title, evidence, fix, url: findings.append(
         {"level": level, "title": title, "evidence": evidence, "fix": fix, "url": url})
@@ -3389,11 +3389,11 @@ def web_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> di
         plain = "http://" + u[len("https://"):]
         chain2, resp2, final2, e2 = _wc_follow(plain, allow_private, timeout)
         if not e2:
-            add("magas", "Nincs működő HTTPS", f"GET {u} → {e}", "Telepíts érvényes tanúsítványt "
-                "(pl. ingyenes Let's Encrypt), és irányítsd át a HTTP-t HTTPS-re.", plain)
+            add("high", "No working HTTPS", f"GET {u} → {e}", "Install a valid certificate "
+                "(e.g. free Let's Encrypt), and redirect HTTP to HTTPS.", plain)
             chain, resp, final, e = chain2, resp2, final2, None
     if e or resp is None:
-        return {"error": f"Nem érhető el: {e}"}
+        return {"error": f"Can't be reached: {e}"}
     status, headers, body = resp
     fp = urllib.parse.urlsplit(final)
     origin = f"{fp.scheme}://{fp.netloc}"
@@ -3404,117 +3404,117 @@ def web_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> di
 
     # ── transport ──
     if cert_bad:
-        add("magas", "Érvénytelen TLS-tanúsítvány", cert_bad, "Cserélj érvényes, a domainre kiállított tanúsítványra.", u)
+        add("high", "Invalid TLS certificate", cert_bad, "Switch to a valid certificate issued for the domain.", u)
     if is_https and not cert_bad:
         c = _wc_cert(fp.hostname, fp.port or 443, timeout, allow_private)
         if c[0] == "invalid":
-            add("magas", "Érvénytelen TLS-tanúsítvány", c[1], "Cserélj érvényes, a domainre kiállított tanúsítványra.", final)
+            add("high", "Invalid TLS certificate", c[1], "Switch to a valid certificate issued for the domain.", final)
         elif c[0] == "ok":
             if c[1] <= 14:
-                add("közepes", f"A tanúsítvány {c[1]} nap múlva lejár", f"notAfter: {c[2]}",
-                    "Újítsd meg (vagy kapcsold be az automatikus megújítást).", final)
+                add("medium", f"The certificate expires in {c[1]} days", f"notAfter: {c[2]}",
+                    "Renew it (or enable automatic renewal).", final)
             else:
-                passed.append(f"Érvényes TLS-tanúsítvány ({c[3]}), lejár: {c[2]} ({c[1]} nap)")
+                passed.append(f"Valid TLS certificate ({c[3]}), expires: {c[2]} ({c[1]} days)")
         else:
-            unknown.append(f"Tanúsítvány lejárata: közvetlen TLS-kapcsolat nem sikerült ({c[1]})")
+            unknown.append(f"Certificate expiry: direct TLS connection failed ({c[1]})")
     if is_https and (fp.port in (None, 443)):
         st, h, _, e2 = _wc_fetch(f"http://{fp.hostname}/", allow_private, timeout)
         if e2:
-            unknown.append(f"HTTP → HTTPS átirányítás: a 80-as port nem válaszolt ({e2})")
+            unknown.append(f"HTTP → HTTPS redirect: port 80 didn't respond ({e2})")
         elif st in (301, 302, 307, 308) and (h.get("Location") or "").lower().startswith("https://"):
-            passed.append(f"A HTTP átirányít HTTPS-re ({st})")
+            passed.append(f"HTTP redirects to HTTPS ({st})")
         elif st and st < 400:
-            add("közepes", "HTTP-n titkosítatlanul is kiszolgál, nem irányít át HTTPS-re",
+            add("medium", "Serves content over plaintext HTTP, doesn't redirect to HTTPS",
                 f"GET http://{fp.hostname}/ → {st}" + (f", Location: {h.get('Location')}" if h.get("Location") else ""),
-                "Állíts be 301-es átirányítást minden HTTP-kérésre HTTPS-re.", f"http://{fp.hostname}/")
+                "Set up a 301 redirect from every HTTP request to HTTPS.", f"http://{fp.hostname}/")
         else:
-            passed.append(f"A titkosítatlan HTTP nem szolgál ki tartalmat ({st})")
+            passed.append(f"Plaintext HTTP serves no content ({st})")
     elif not is_https and not findings:
-        add("magas", "Az oldal titkosítatlan HTTP-n fut", f"Végső cím: {final}", "Állíts be HTTPS-t.", final)
+        add("high", "The site runs over plaintext HTTP", f"Final URL: {final}", "Set up HTTPS.", final)
 
     # ── headers ──
     if is_https:
         hsts = hv("Strict-Transport-Security")
         if not hsts:
-            add("közepes", "Hiányzik a HSTS fejléc", "Strict-Transport-Security: (nincs)",
+            add("medium", "Missing HSTS header", "Strict-Transport-Security: (none)",
                 "Strict-Transport-Security: max-age=31536000; includeSubDomains", final)
         else:
             m = re.search(r"max-age=(\d+)", hsts)
             if not m or int(m.group(1)) < 15552000:
-                add("alacsony", "Túl rövid HSTS-idő", f"Strict-Transport-Security: {hsts}", "max-age legyen legalább 15552000 (180 nap).", final)
+                add("low", "HSTS max-age too short", f"Strict-Transport-Security: {hsts}", "max-age should be at least 15552000 (180 days).", final)
             else:
-                passed.append("HSTS bekapcsolva")
+                passed.append("HSTS enabled")
     csp = hv("Content-Security-Policy") or ""
     if html:
         if not csp:
-            add("közepes", "Hiányzik a Content-Security-Policy", "Content-Security-Policy: (nincs)",
-                "Adj meg CSP-t (legalább default-src 'self'), ez a fő védelem az XSS ellen.", final)
+            add("medium", "Missing Content-Security-Policy", "Content-Security-Policy: (none)",
+                "Set a CSP (at least default-src 'self'); it's the main defense against XSS.", final)
         else:
-            passed.append("Van Content-Security-Policy")
+            passed.append("Has a Content-Security-Policy")
         xfo = (hv("X-Frame-Options") or "").upper()
         if xfo in ("DENY", "SAMEORIGIN") or "frame-ancestors" in csp:
-            passed.append("Clickjacking ellen védett (X-Frame-Options / frame-ancestors)")
+            passed.append("Protected against clickjacking (X-Frame-Options / frame-ancestors)")
         else:
-            add("közepes", "Kattintáseltérítés (clickjacking) ellen nem védett",
-                f"X-Frame-Options: {hv('X-Frame-Options') or '(nincs)'}; CSP frame-ancestors: (nincs)",
-                "X-Frame-Options: DENY vagy CSP: frame-ancestors 'self'", final)
+            add("medium", "Not protected against clickjacking",
+                f"X-Frame-Options: {hv('X-Frame-Options') or '(none)'}; CSP frame-ancestors: (none)",
+                "X-Frame-Options: DENY or CSP: frame-ancestors 'self'", final)
     if (hv("X-Content-Type-Options") or "").lower() != "nosniff":
-        add("alacsony", "Hiányzik az X-Content-Type-Options: nosniff",
-            f"X-Content-Type-Options: {hv('X-Content-Type-Options') or '(nincs)'}", "X-Content-Type-Options: nosniff", final)
+        add("low", "Missing X-Content-Type-Options: nosniff",
+            f"X-Content-Type-Options: {hv('X-Content-Type-Options') or '(none)'}", "X-Content-Type-Options: nosniff", final)
     else:
         passed.append("X-Content-Type-Options: nosniff")
     if not hv("Referrer-Policy"):
-        add("alacsony", "Hiányzik a Referrer-Policy", "Referrer-Policy: (nincs)", "Referrer-Policy: strict-origin-when-cross-origin", final)
+        add("low", "Missing Referrer-Policy", "Referrer-Policy: (none)", "Referrer-Policy: strict-origin-when-cross-origin", final)
     server, powered = hv("Server") or "", hv("X-Powered-By") or ""
     if re.search(r"\d", server):
-        add("alacsony", "A szerver elárulja a pontos verzióját", f"Server: {server}",
-            "Kapcsold ki a verziót (nginx: server_tokens off; Apache: ServerTokens Prod).", final)
+        add("low", "The server reveals its exact version", f"Server: {server}",
+            "Hide the version (nginx: server_tokens off; Apache: ServerTokens Prod).", final)
     if powered:
-        add("alacsony", "Az X-Powered-By elárulja a technológiát", f"X-Powered-By: {powered}", "Távolítsd el a fejlécet.", final)
+        add("low", "X-Powered-By reveals the technology", f"X-Powered-By: {powered}", "Remove the header.", final)
     acao, acac = hv("Access-Control-Allow-Origin") or "", (hv("Access-Control-Allow-Credentials") or "").lower()
     if acao == _WC_ORIGIN and acac == "true":
-        add("magas", "CORS: bármely idegen oldal bejelentkezett felhasználó nevében olvashatja a válaszokat",
+        add("high", "CORS: any foreign site can read the responses as a logged-in user",
             f"Origin: {_WC_ORIGIN} → Access-Control-Allow-Origin: {acao}, Access-Control-Allow-Credentials: true",
-            "Csak a megbízható originokat engedd (fix lista), ne tükrözd vissza a kérés Origin fejlécét.", final)
+            "Allow only trusted origins (a fixed list); don't reflect the request's Origin header.", final)
     elif acao == _WC_ORIGIN:
-        add("alacsony", "CORS: a szerver bármely Origin-t visszatükröz",
-            f"Origin: {_WC_ORIGIN} → Access-Control-Allow-Origin: {acao}", "Használj fix engedélyezési listát.", final)
+        add("low", "CORS: the server reflects any Origin",
+            f"Origin: {_WC_ORIGIN} → Access-Control-Allow-Origin: {acao}", "Use a fixed allowlist.", final)
     for ck in headers.get_all("Set-Cookie") or []:
         name = ck.split("=", 1)[0].strip()
         low = [a.strip().lower() for a in ck.split(";")[1:]]
         miss = [f for f, ok_ in (("Secure", "secure" in low or not is_https), ("HttpOnly", "httponly" in low),
                                  ("SameSite", any(a.startswith("samesite") for a in low))) if not ok_]
         if miss:
-            add("közepes" if "Secure" in miss or "HttpOnly" in miss else "alacsony",
-                f"A(z) „{name}” süti védőjelzők nélkül: {', '.join(miss)}", f"Set-Cookie: {ck[:200]}",
-                "Állítsd be: Secure; HttpOnly; SameSite=Lax", final)
+            add("medium" if "Secure" in miss or "HttpOnly" in miss else "low",
+                f"The '{name}' cookie is missing protective flags: {', '.join(miss)}", f"Set-Cookie: {ck[:200]}",
+                "Set: Secure; HttpOnly; SameSite=Lax", final)
 
     # ── page content ──
     text = body.decode("utf-8", "replace")
     if re.search(r"<title>\s*Index of /", text, re.I):
-        add("közepes", "Könyvtárlistázás be van kapcsolva", "<title>Index of /…</title>",
-            "Kapcsold ki (nginx: autoindex off; Apache: Options -Indexes).", final)
+        add("medium", "Directory listing is enabled", "<title>Index of /…</title>",
+            "Turn it off (nginx: autoindex off; Apache: Options -Indexes).", final)
     scan = _page_scan(text, (fp.hostname or "").lower()) if html else {"mixed": None, "no_sri": [], "password": False, "http_form": None}
     if is_https and scan["mixed"]:
         m = scan["mixed"]
-        add("alacsony", "Vegyes tartalom: HTTPS-oldal titkosítatlan HTTP-erőforrást tölt be",
-            f"<{m[0]} … {m[1][:150]}>", "Az összes erőforrást https://-sel töltsd be.", final)
+        add("low", "Mixed content: an HTTPS page loads a plaintext HTTP resource",
+            f"<{m[0]} … {m[1][:150]}>", "Load every resource over https://.", final)
     if not is_https and scan["password"]:
-        add("magas", "Jelszómező titkosítatlan (HTTP) oldalon: a jelszó lehallgatható", '<input type="password"> — ' + final,
-            "Csak HTTPS-en kérj jelszót.", final)
+        add("high", "Password field on a plaintext (HTTP) page: the password can be sniffed", '<input type="password"> — ' + final,
+            "Only ask for a password over HTTPS.", final)
     if is_https and scan["http_form"]:
-        add("közepes", "Űrlap titkosítatlan HTTP-címre küld adatot", f'<form action="{scan["http_form"]}">',
-            "Az action https:// legyen.", final)
+        add("medium", "Form submits data to a plaintext HTTP address", f'<form action="{scan["http_form"]}">',
+            "The action should be https://.", final)
     if scan["no_sri"]:
-        add("alacsony", f"Külső script integritás-ellenőrzés (SRI) nélkül ({len(scan['no_sri'])})",
+        add("low", f"External script without integrity check (SRI) ({len(scan['no_sri'])})",
             " | ".join(scan["no_sri"][:3]),
-            "Adj integrity=\"sha384-…\" és crossorigin attribútumot a külső scriptekhez (ha a CDN feltörik, ez véd).", final)
+            "Add integrity=\"sha384-…\" and crossorigin attributes to external scripts (this protects you if the CDN is compromised).", final)
     if csp and html:
         src = re.search(r"(?i)(?:^|;)\s*script-src\s+([^;]*)", csp) or re.search(r"(?i)(?:^|;)\s*default-src\s+([^;]*)", csp)
         val = src.group(1).lower() if src else ""
         if "'unsafe-inline'" in val and "'nonce-" not in val and "'sha" not in val and "'strict-dynamic'" not in val:
-            add("alacsony", "A CSP engedi az inline scripteket ('unsafe-inline'): XSS ellen alig véd",
-                f"Content-Security-Policy: {csp[:200]}", "Használj nonce-t vagy hash-t az 'unsafe-inline' helyett.", final)
+            add("low", "The CSP allows inline scripts ('unsafe-inline'): barely protects against XSS",
+                f"Content-Security-Policy: {csp[:200]}", "Use a nonce or hash instead of 'unsafe-inline'.", final)
     for level, title, ev, fix in outdated_software(headers, body):
         add(level, title, ev, fix, final)
 
@@ -3550,23 +3550,23 @@ def web_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> di
         if confirmed:
             hits += 1
             snippet = re.sub(r"[^\x20-\x7e]", "·", b[:120].decode("latin-1")).strip()
-            add(level, title, f"GET {path} → 200, tartalom: {snippet} (kontroll: {control_dir}{path} → nem ilyen)",
+            add(level, title, f"GET {path} → 200, content: {snippet} (control: {control_dir}{path} → not like this)",
                 fix, origin + path)
     if errors:
-        unknown.append(f"Nyilvános fájlok: {errors}/{len(WEBCHECK_PROBES)} kérés nem kapott választ")
+        unknown.append(f"Public files: {errors}/{len(WEBCHECK_PROBES)} requests got no response")
     if not hits:
-        passed.append(f"Nincs nyilvános érzékeny fájl ({len(WEBCHECK_PROBES) - errors} útvonal ellenőrizve)")
+        passed.append(f"No public sensitive files ({len(WEBCHECK_PROBES) - errors} paths checked)")
     if mail_job is not None:
         ms = mail_job.result()
         if "error" in ms:
-            unknown.append("E-mail-védelem (SPF/DMARC): " + ms["error"])
+            unknown.append("Email protection (SPF/DMARC): " + ms["error"])
         else:
             for f in ms["findings"]: add(f["level"], f["title"], f["evidence"], f["fix"], f["url"])
-            passed.extend(ms["passed"]); unknown.extend("E-mail-védelem: " + x for x in ms["unknown"])
+            passed.extend(ms["passed"]); unknown.extend("Email protection: " + x for x in ms["unknown"])
     mail_pool.shutdown(wait=False)
     st, h, b, e4 = _wc_fetch(origin + "/.well-known/security.txt", allow_private, timeout, verify=not cert_bad, limit=20000)
     if not e4 and st == 200 and re.search(rb"(?im)^Contact:", b):
-        passed.append("Van security.txt (hibabejelentési kapcsolat)")
+        passed.append("Has security.txt (vulnerability-reporting contact)")
 
     # ── what an attacker learns: page intel, secrets in the page and its scripts, source maps, TLS, takeover, favicon ──
     intel = site_intel(text, final) if html else None
@@ -3601,36 +3601,36 @@ def web_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> di
     for sct in secrets_found:
         if sct["value"] in seen_v: continue
         seen_v.add(sct["value"])
-        add(sct["level"], f"Kiszivárgott titok: {sct['kind']}", f"{sct['value']} — {sct['where']} ({sct['line']}. sor)",
-            "Azonnal érvénytelenítsd (cseréld le) a kulcsot, és vedd ki a nyilvános kódból: a titok a szerver oldalon a helye.",
+        add(sct["level"], f"Leaked secret: {sct['kind']}", f"{sct['value']} — {sct['where']} (line {sct['line']})",
+            "Immediately invalidate (rotate) the key, and remove it from the public code: the secret belongs on the server side.",
             sct["where"] or final)
     if maps:
-        add("közepes", f"Forráskód-térkép (source map) nyilvános ({len(maps)}): az eredeti forráskód visszaállítható",
-            " | ".join(maps[:3]), "Ne tedd ki a .map fájlokat az éles szerverre (vagy korlátozd az elérésüket).", maps[0])
+        add("medium", f"Source map is public ({len(maps)}): the original source code can be reconstructed",
+            " | ".join(maps[:3]), "Don't expose .map files on the production server (or restrict access to them).", maps[0])
     if intel:
         if intel["private_ips"]:
-            add("alacsony", "Belső hálózati IP-cím az oldal forrásában", ", ".join(intel["private_ips"]),
-                "Vedd ki a belső címeket a nyilvános kódból (a belső hálózat felépítését árulják el).", final)
+            add("low", "Internal network IP address in the page source", ", ".join(intel["private_ips"]),
+                "Remove the internal addresses from the public code (they reveal the internal network layout).", final)
         risky = [c for c in intel["comments"] if re.search(r"(?i)password|passwd|jelsz|secret|api[ _-]?key|token|private[ _-]?key", c)]
         if risky:
-            add("alacsony", "Árulkodó HTML-megjegyzés (jelszó / kulcs / token szó)", " | ".join(risky[:3]),
-                "Töröld a fejlesztői megjegyzéseket az éles oldalról.", final)
+            add("low", "Telltale HTML comment (password / key / token word)", " | ".join(risky[:3]),
+                "Remove developer comments from the production site.", final)
         for f in intel["forms"]:
             if f["upload"] and not f["password"]:
-                unknown.append(f"Fájlfeltöltő űrlap: {f['action']} – kézzel érdemes ellenőrizni (fájltípus-szűrés, méretkorlát)")
+                unknown.append(f"File-upload form: {f['action']} – worth checking manually (file-type filtering, size limit)")
                 break
     tls = tls_job.result() if tls_job else None
     if tls and "error" not in tls:
         if tls["other_domains"]:
-            unknown.append(f"A tanúsítvány {len(tls['other_domains'])} másik domaint is tartalmaz (ugyanaz az üzemeltető?): "
+            unknown.append(f"The certificate also contains {len(tls['other_domains'])} other domains (same operator?): "
                            + ", ".join(tls["other_domains"][:8]))
         if tls.get("bits") and tls["bits"] < 128:
-            add("közepes", f"Gyenge titkosítás ({tls['cipher']}, {tls['bits']} bit)", f"{tls['version']} {tls['cipher']}",
-                "Csak legalább 128 bites AEAD titkosítást engedj (pl. AES-GCM, ChaCha20).", final)
+            add("medium", f"Weak encryption ({tls['cipher']}, {tls['bits']} bit)", f"{tls['version']} {tls['cipher']}",
+                "Allow only at least 128-bit AEAD encryption (e.g. AES-GCM, ChaCha20).", final)
     to = to_job.result() if to_job else None
     if to:
-        add("magas", f"Aldomain-átvétel lehetséges ({to['service']})", to["evidence"],
-            "Töröld a gazdátlan CNAME-rekordot, vagy foglald vissza a szolgáltatásnál a nevet.", f"https://{page_host}/")
+        add("high", f"Subdomain takeover possible ({to['service']})", to["evidence"],
+            "Delete the dangling CNAME record, or reclaim the name at the service.", f"https://{page_host}/")
     side.shutdown(wait=False)
     fav = None
     if intel is not None or html:
@@ -3646,11 +3646,11 @@ def web_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> di
         intel["source_maps"] = maps
         intel["secrets"] = len(seen_v)
 
-    order = {"magas": 0, "közepes": 1, "alacsony": 2}
+    order = {"high": 0, "medium": 1, "low": 2}
     findings.sort(key=lambda f: order[f["level"]])
     score = max(0, 100 - sum(_WC_LEVELS[f["level"]] for f in findings))
     grade = "A" if score >= 90 else "B" if score >= 80 else "C" if score >= 65 else "D" if score >= 50 else "F"
-    if any(f["level"] == "magas" for f in findings) and grade in ("A", "B", "C"): grade = "D"
+    if any(f["level"] == "high" for f in findings) and grade in ("A", "B", "C"): grade = "D"
     return {"input": raw, "final_url": final, "status": status, "chain": chain, "grade": grade, "score": score,
             "risk": risk_percent(score),
             "findings": findings, "passed": passed, "unknown": unknown,
@@ -3660,29 +3660,29 @@ def web_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> di
 def intel_lines(i: Optional[dict]) -> List[str]:
     """What the site tells about itself, as terminal lines."""
     if not i: return []
-    L = [f"\n  {C.BOLD}Felderítés{C.RESET} {C.GRAY}(amit az oldal magáról elárul){C.RESET}"]
+    L = [f"\n  {C.BOLD}Recon{C.RESET} {C.GRAY}(what the site reveals about itself){C.RESET}"]
     row = lambda k, v: L.append(f"    {C.CYAN}{k + ':':<22}{C.RESET} {v}")
-    for k, v in (("Cím", i["title"]), ("Leírás", i["description"]), ("Motor", i["generator"])):
+    for k, v in (("Title", i["title"]), ("Description", i["description"]), ("Generator", i["generator"])):
         if v: row(k, v)
-    if i["emails"]: row("E-mail-címek", ", ".join(i["emails"][:10]))
-    if i["phones"]: row("Telefonszámok", ", ".join(i["phones"][:10]))
+    if i["emails"]: row("Email addresses", ", ".join(i["emails"][:10]))
+    if i["phones"]: row("Phone numbers", ", ".join(i["phones"][:10]))
     for s in i["social"][:10]: row(s["site"], s["url"])
-    if i["third_party"]: row("Külső szolgáltatók", ", ".join(f"{x['host']} ({x['count']})" for x in i["third_party"][:12]))
+    if i["third_party"]: row("Third-party providers", ", ".join(f"{x['host']} ({x['count']})" for x in i["third_party"][:12]))
     for f in i["forms"][:6]:
-        kind = "belépés" if f["password"] else "feltöltés" if f["upload"] else "űrlap"
-        row(f"Űrlap ({kind})", f"{f['method']} {f['action']} – {f['fields']} mező")
-    for c in i["comments"][:5]: row("HTML-megjegyzés", c)
-    if i["scripts"]: row("Saját scriptek", f"{len(i['scripts'])} átvizsgálva titkokra" + (f", {len(i['source_maps'])} source map" if i.get("source_maps") else ""))
+        kind = "login" if f["password"] else "upload" if f["upload"] else "form"
+        row(f"Form ({kind})", f"{f['method']} {f['action']} – {f['fields']} fields")
+    for c in i["comments"][:5]: row("HTML comment", c)
+    if i["scripts"]: row("Own scripts", f"{len(i['scripts'])} scanned for secrets" + (f", {len(i['source_maps'])} source map" if i.get("source_maps") else ""))
     t = i.get("tls")
     if t:
-        row("Tanúsítvány", f"{t.get('issuer') or '?'} · {t['version']} {t['cipher']} · lejár: {t.get('not_after') or '?'}")
-        if t["other_domains"]: row("Ugyanabban a tanúsítványban", ", ".join(t["other_domains"][:15]))
+        row("Certificate", f"{t.get('issuer') or '?'} · {t['version']} {t['cipher']} · expires: {t.get('not_after') or '?'}")
+        if t["other_domains"]: row("In the same certificate", ", ".join(t["other_domains"][:15]))
         for n, u in t.get("links", []): row(n, u)
     fv = i.get("favicon")
     if fv:
-        row("Favicon-lenyomat", f"mmh3 {fv['mmh3']} · md5 {fv['md5']}")
+        row("Favicon fingerprint", f"mmh3 {fv['mmh3']} · md5 {fv['md5']}")
         for n, u in fv["links"]: row(f"  {n}", u)
-    L.append(f"    {C.GRAY}Linkek: {i['links_internal']} belső, {i['links_external']} külső{C.RESET}")
+    L.append(f"    {C.GRAY}Links: {i['links_internal']} internal, {i['links_external']} external{C.RESET}")
     return L
 
 
@@ -3706,16 +3706,16 @@ def site_screenshot(raw: str, width: int = 1280, wait: float = 24.0, _sleep=None
     import time
     sleep = _sleep or time.sleep
     u = refang((raw or "").strip())
-    if not u or re.search(r"\s", u) or len(u) > 2000: return {"error": "Érvénytelen cím."}
+    if not u or re.search(r"\s", u) or len(u) > 2000: return {"error": "Invalid address."}
     if not re.match(r"(?i)https?://", u): u = "https://" + u
     try:
         p = urllib.parse.urlsplit(u)
         host = (p.hostname or "").rstrip(".")
         p.port
     except ValueError:
-        return {"error": "Érvénytelen cím."}
+        return {"error": "Invalid address."}
     if not host or "." not in host or p.username or p.password:
-        return {"error": "Érvénytelen cím."}
+        return {"error": "Invalid address."}
     why = _wc_check_host(host)[1]          # only public sites: no internal address ever leaves for the service
     if why: return {"error": why}
     width = max(320, min(1600, int(width or 1280)))
@@ -4008,39 +4008,39 @@ def risk_percent(score: int) -> int:
 
 
 def risk_label(pct: int) -> str:
-    return ("nagyon magas" if pct >= 50 else "magas" if pct >= 35 else "közepes" if pct >= 20
-            else "alacsony" if pct >= 10 else "minimális")
+    return ("very high" if pct >= 50 else "high" if pct >= 35 else "medium" if pct >= 20
+            else "low" if pct >= 10 else "minimal")
 
 
 def action_webcheck(raw: Optional[str] = None, result: Optional[dict] = None):
     header()
-    print(f"{C.BOLD}  WEBOLDAL-ELLENŐRZŐ{C.RESET} {C.GRAY}— csak ellenőrzött tények, bizonyítékkal{C.RESET}\n")
-    print(f"  {C.GRAY}Csak saját vagy engedéllyel vizsgált oldalt ellenőrizz. Néhány szokásos GET-kérést küld, támadást nem.{C.RESET}\n")
+    print(f"{C.BOLD}  WEBSITE CHECKER{C.RESET} {C.GRAY}— verified facts only, with evidence{C.RESET}\n")
+    print(f"  {C.GRAY}Only check a site you own or are authorized to test. It sends a few ordinary GET requests, not an attack.{C.RESET}\n")
     if raw is None:
         raw = prompt("Weboldal (pl. example.com, 0 = vissza):")
         if raw in ("0", ""): return
-    if result is None: print(f"  {C.GRAY}Ellenőrzés…{C.RESET}\n")
+    if result is None: print(f"  {C.GRAY}Checking…{C.RESET}\n")
     r = result or web_check(raw, allow_private=True)
     if "error" in r:
         err(r["error"]); pause(); return
     hops = " → ".join(f"{u} ({s})" for s, u in r["chain"])
-    print(f"  {C.GRAY}Lánc:{C.RESET} {hops}")
+    print(f"  {C.GRAY}Chain:{C.RESET} {hops}")
     rc = C.RED if r["risk"] >= 35 else C.YELLOW if r["risk"] >= 10 else C.GREEN
-    print(f"  {C.BOLD}Értékelés: {r['grade']}{C.RESET} {C.GRAY}({r['score']}/100){C.RESET}   "
-          f"{C.BOLD}Sebezhetőség: {rc}{r['risk']}%{C.RESET} {C.GRAY}({risk_label(r['risk'])}){C.RESET}\n")
-    color = {"magas": C.RED, "közepes": C.YELLOW, "alacsony": C.CYAN}
+    print(f"  {C.BOLD}Grade: {r['grade']}{C.RESET} {C.GRAY}({r['score']}/100){C.RESET}   "
+          f"{C.BOLD}Vulnerability: {rc}{r['risk']}%{C.RESET} {C.GRAY}({risk_label(r['risk'])}){C.RESET}\n")
+    color = {"high": C.RED, "medium": C.YELLOW, "low": C.CYAN}
     for f in r["findings"]:
         print(f"  {color[f['level']]}[{f['level'].upper()}]{C.RESET} {C.BOLD}{f['title']}{C.RESET}")
-        print(f"      {C.GRAY}Bizonyíték:{C.RESET} {f['evidence']}")
-        print(f"      {C.GRAY}Javítás:{C.RESET} {f['fix']}")
-        print(f"      {C.GRAY}Hol:{C.RESET} {f['url']}")
+        print(f"      {C.GRAY}Evidence:{C.RESET} {f['evidence']}")
+        print(f"      {C.GRAY}Fix:{C.RESET} {f['fix']}")
+        print(f"      {C.GRAY}Where:{C.RESET} {f['url']}")
     if not r["findings"]:
-        ok("Nem találtam ellenőrzött hibát.")
+        ok("No verified issues found.")
     print()
     for x in r["passed"]: ok(x)
-    for x in r["unknown"]: info("Nem ellenőrizhető: " + x)
+    for x in r["unknown"]: info("Couldn't verify: " + x)
     if r.get("tech"):
-        print(f"\n  {C.BOLD}Technológiák{C.RESET} {C.GRAY}(amit a válasz maga elárul){C.RESET}")
+        print(f"\n  {C.BOLD}Technologies{C.RESET} {C.GRAY}(what the response itself reveals){C.RESET}")
         for t in r["tech"]: print(f"    {C.CYAN}{t['name']:<26}{C.RESET} {C.GRAY}{t['evidence']}{C.RESET}")
     for line in intel_lines(r.get("intel")): print(line)
     print()
@@ -4118,9 +4118,9 @@ def detect_tech(headers, body: bytes) -> List[dict]:
     for needle, name in _TECH_BODY:
         j = low.find(needle.lower())
         if j >= 0:
-            add(name, "Forrásban: …" + b[max(0, j - 20):j + len(needle) + 30].decode("utf-8", "replace").replace("\n", " ") + "…")
+            add(name, "In source: …" + b[max(0, j - 20):j + len(needle) + 30].decode("utf-8", "replace").replace("\n", " ") + "…")
     m = re.search(rb"jquery[.-]?(\d{1,2}\.\d{1,2}\.\d{1,2})(?:\.min)?\.js", low)
-    if m: add(f"jQuery {m.group(1).decode()}", f"Forrásban: {m.group(0).decode()}")
+    if m: add(f"jQuery {m.group(1).decode()}", f"In source: {m.group(0).decode()}")
     return out
 
 
@@ -4165,8 +4165,8 @@ def _http_get(url: str, timeout: float = 25.0, limit: int = 8000000, cache: bool
             return hit[1], None
         return None, reason
     if st["until"] > now:
-        return stale(f"A szolgáltatás ({host}) átmenetileg nem elérhető: {st['error']} "
-                     f"– automatikus újrapróbálás {int(st['until'] - now) + 1} s múlva.")
+        return stale(f"The service ({host}) is temporarily unavailable: {st['error']} "
+                     f"– automatic retry in {int(st['until'] - now) + 1} s.")
     err, body = None, None
     for attempt in range(retries + 1):
         t0, code = time.time(), None
@@ -4180,11 +4180,11 @@ def _http_get(url: str, timeout: float = 25.0, limit: int = 8000000, cache: bool
             break
         except urllib.error.HTTPError as e:
             code = e.code
-            err = f"A szolgáltatás hibát adott (HTTP {e.code}). Próbáld újra később."
+            err = f"The service returned an error (HTTP {e.code}). Try again later."
         except urllib.error.URLError as e:
-            err = f"A szolgáltatás nem érhető el: {e.reason}"
+            err = f"The service is unreachable: {e.reason}"
         except Exception as e:      # timeouts, resets
-            err = f"A szolgáltatás nem érhető el: {type(e).__name__}: {e}"
+            err = f"The service is unreachable: {type(e).__name__}: {e}"
         slow = time.time() - t0 > timeout * 0.6           # a hanging source is not retried: the user would wait too long
         if attempt == retries or not _transient(code) or slow: break
         time.sleep(min(0.6 * 3 ** attempt, 4.0))
@@ -4198,7 +4198,7 @@ def _http_get(url: str, timeout: float = 25.0, limit: int = 8000000, cache: bool
         return stale(err)
     with _SOURCE_LOCK:
         st.update(fails=0, until=0.0, error=None, ok=time.time())
-    if len(body) > limit: return None, "Túl nagy válasz (nagyon sok adat): próbálj egy szűkebb domaint."
+    if len(body) > limit: return None, "Response too large (too much data): try a narrower domain."
     if cache:
         if len(_EXT_CACHE) > 200:
             for k in sorted(_EXT_CACHE, key=lambda k: _EXT_CACHE[k][0])[:100]: _EXT_CACHE.pop(k, None)
@@ -4234,24 +4234,24 @@ def outdated_software(headers, body: bytes, today: Optional[str] = None) -> List
         key = m.group(1) if m.group(1) == "5" else f"{m.group(1)}.{m.group(2)}"
         eol = PHP_EOL.get(key) or ("2018-12-31" if int(m.group(1)) < 5 else None)
         if eol and eol < today:
-            out.append(("közepes", f"Elavult PHP {m.group(1)}.{m.group(2)}: már nem kap biztonsági javítást (vége: {eol})",
-                        f"X-Powered-By: {powered[:100]}", "Frissíts támogatott PHP-verzióra (php.net/supported-versions)."))
+            out.append(("medium", f"Outdated PHP {m.group(1)}.{m.group(2)}: no longer receives security patches (end: {eol})",
+                        f"X-Powered-By: {powered[:100]}", "Upgrade to a supported PHP version (php.net/supported-versions)."))
     low = (body or b"")[:300000].lower()
     for rx, name, vulnerable, why, fix in (
         (rb"jquery[.-]?(\d{1,2}\.\d{1,2}\.\d{1,2})(?:\.slim)?(?:\.min)?\.js", "jQuery", lambda v: v < (3, 5, 0),
-         "ismert XSS-hibák (CVE-2020-11022, CVE-2020-11023)", "Frissíts jQuery 3.5.0 vagy újabbra."),
+         "known XSS bugs (CVE-2020-11022, CVE-2020-11023)", "Upgrade to jQuery 3.5.0 or newer."),
         (rb"jquery@(\d{1,2}\.\d{1,2}\.\d{1,2})", "jQuery", lambda v: v < (3, 5, 0),
-         "ismert XSS-hibák (CVE-2020-11022, CVE-2020-11023)", "Frissíts jQuery 3.5.0 vagy újabbra."),
+         "known XSS bugs (CVE-2020-11022, CVE-2020-11023)", "Upgrade to jQuery 3.5.0 or newer."),
         (rb"bootstrap[@/-](\d\.\d{1,2}\.\d{1,2})", "Bootstrap", lambda v: v < (3, 4, 1) or (4, 0, 0) <= v < (4, 3, 1),
-         "ismert XSS-hiba (CVE-2019-8331)", "Frissíts Bootstrap 3.4.1 / 4.3.1 vagy újabbra."),
+         "known XSS bug (CVE-2019-8331)", "Upgrade to Bootstrap 3.4.1 / 4.3.1 or newer."),
         (rb"angular(?:js)?[@/.-](1\.\d{1,2}\.\d{1,2})", "AngularJS", lambda v: v[0] == 1,
-         "az AngularJS 1.x támogatása 2021 végén megszűnt, ismert hibái javítatlanok", "Válts támogatott keretrendszerre."),
+         "AngularJS 1.x support ended in late 2021; its known bugs are unpatched", "Switch to a supported framework."),
     ):
         mm = re.search(rx, low)
         if not mm: continue
         ver = mm.group(1).decode()
         if vulnerable(_vt(ver)):
-            out.append(("közepes", f"Elavult {name} {ver}: {why}", f"Forrásban: {mm.group(0).decode()}", fix))
+            out.append(("medium", f"Outdated {name} {ver}: {why}", f"In source: {mm.group(0).decode()}", fix))
     return out
 
 
@@ -4329,28 +4329,28 @@ def mail_security(domain: str, dkim: bool = False) -> dict:
         unknown.append("SPF: " + r["txt"]["error"])
     elif not spf:
         if accepts:
-            add("közepes", "Nincs SPF-rekord: bárki küldhet e-mailt a domain nevében", f"TXT {domain}: nincs v=spf1 rekord",
+            add("medium", "Nincs SPF-rekord: bárki küldhet e-mailt a domain nevében", f"TXT {domain}: nincs v=spf1 rekord",
                 "Adj meg SPF-et a valódi levelezőidre, pl.: v=spf1 include:_spf.google.com -all")
         else:
-            add("alacsony", "Nincs SPF-rekord (a domain nem fogad levelet, mégis hamisítható a feladó)",
+            add("low", "Nincs SPF-rekord (a domain nem fogad levelet, mégis hamisítható a feladó)",
                 f"TXT {domain}: nincs v=spf1 rekord", "Levelet nem küldő domainre: v=spf1 -all")
     elif len(spf) > 1:
-        add("közepes", "Több SPF-rekord: érvénytelen, a levelezők figyelmen kívül hagyják", " | ".join(x[:150] for x in spf),
+        add("medium", "Több SPF-rekord: érvénytelen, a levelezők figyelmen kívül hagyják", " | ".join(x[:150] for x in spf),
             "Vond össze egyetlen v=spf1 rekordba.")
     else:
         rec = spf[0]
         m = re.search(r"(?i)(?:^|\s)([+?~-]?)all(?:\s|$)", rec)
         q = (m.group(1) or "+") if m else None
         if q == "+":
-            add("magas", "SPF „+all”: kifejezetten bárkinek engedi a levélküldést a domain nevében", rec[:200], "Cseréld -all-ra.")
+            add("high", "SPF „+all”: kifejezetten bárkinek engedi a levélküldést a domain nevében", rec[:200], "Cseréld -all-ra.")
         elif q == "?":
-            add("közepes", "SPF „?all”: semleges, nem véd a hamisítás ellen", rec[:200], "Használj ~all-t vagy -all-t.")
+            add("medium", "SPF „?all”: semleges, nem véd a hamisítás ellen", rec[:200], "Használj ~all-t vagy -all-t.")
         elif q in ("~", "-"):
             passed.append(f"SPF rendben ({q}all): {rec[:120]}")
         elif "redirect=" in rec.lower():
             passed.append(f"SPF (átirányítva): {rec[:120]}")
         else:
-            add("alacsony", "Az SPF nem zárul „all” szabállyal (nem mondja meg, mi legyen a többi feladóval)", rec[:200],
+            add("low", "Az SPF nem zárul „all” szabállyal (nem mondja meg, mi legyen a többi feladóval)", rec[:200],
                 "Tedd a végére: -all (vagy ~all).")
     dm = [t for t in r["dmarc"].get("answers", []) if t.lower().startswith("v=dmarc1")]
     where = "_dmarc." + domain
@@ -4360,7 +4360,7 @@ def mail_security(domain: str, dkim: bool = False) -> dict:
     if "error" in r["dmarc"]:
         unknown.append("DMARC: " + r["dmarc"]["error"])
     elif not dm:
-        add("közepes" if accepts or spf else "alacsony",
+        add("medium" if accepts or spf else "low",
             "Nincs DMARC-rekord: a hamis feladójú leveleket a címzettek nem utasítják el",
             f"TXT _dmarc.{domain}: nincs v=DMARC1 rekord",
             f"Kezdd így: v=DMARC1; p=none; rua=mailto:dmarc@{org} — majd szigoríts p=quarantine / p=reject-re.")
@@ -4371,10 +4371,10 @@ def mail_security(domain: str, dkim: bool = False) -> dict:
         if pol in ("quarantine", "reject"):
             passed.append(f"DMARC rendben (p={pol}, {where})")
         elif pol == "none":
-            add("alacsony", "A DMARC csak megfigyel (p=none): a hamis leveleket nem szűri", f"{where}: {rec[:200]}",
+            add("low", "A DMARC csak megfigyel (p=none): a hamis leveleket nem szűri", f"{where}: {rec[:200]}",
                 "Ha a jelentések rendben vannak: p=quarantine, majd p=reject.")
         else:
-            add("közepes", "Hibás DMARC-rekord (hiányzik a p= szabály)", f"{where}: {rec[:200]}", "Adj meg p=none/quarantine/reject értéket.")
+            add("medium", "Hibás DMARC-rekord (hiányzik a p= szabály)", f"{where}: {rec[:200]}", "Adj meg p=none/quarantine/reject értéket.")
     dkim_found = []
     if dkim:
         for sel in DKIM_SELECTORS:
@@ -4583,16 +4583,16 @@ _SITEMAP_LOC = re.compile(rb"<loc>\s*([^<\s]+)\s*</loc>", re.I)
 
 def _origin_of(raw: str) -> Tuple[Optional[str], Optional[str], bool]:
     u = refang((raw or "").strip())
-    if not u or re.search(r"\s", u) or len(u) > 2000: return None, "Érvénytelen cím.", False
+    if not u or re.search(r"\s", u) or len(u) > 2000: return None, "Invalid address.", False
     explicit = re.match(r"(?i)https?://", u) is not None
     if not explicit: u = "https://" + u
     try:
         p = urllib.parse.urlsplit(u)
         _ = p.port
     except ValueError:
-        return None, "Érvénytelen cím vagy port.", False
+        return None, "Invalid address or port.", False
     host = (p.hostname or "").rstrip(".")
-    if not host or ("." not in host and host != "localhost" and ":" not in host): return None, "Érvénytelen cím.", False
+    if not host or ("." not in host and host != "localhost" and ":" not in host): return None, "Invalid address.", False
     return f"{p.scheme.lower()}://{p.netloc}", None, explicit
 
 
@@ -4605,7 +4605,7 @@ def robots_check(raw: str, allow_private: bool = False, timeout: float = 8.0) ->
     if e and not explicit and origin.startswith("https://"):
         origin = "http://" + origin[8:]
         st, h, b, e = _wc_fetch(origin + "/robots.txt", allow_private, timeout, limit=500000)
-    if e: return {"error": f"Nem érhető el: {e}"}
+    if e: return {"error": f"Can't be reached: {e}"}
     out = {"origin": origin, "robots_url": origin + "/robots.txt", "robots_status": st, "rules": [],
            "sitemaps": [], "urls": [], "total_urls": 0, "interesting_urls": [], "unknown": []}
     text = b.decode("utf-8", "replace") if st == 200 else ""
@@ -4767,14 +4767,14 @@ def action_mailsec(domain: Optional[str] = None):
     r = mail_security(domain, dkim=True)
     if "error" in r: err(r["error"]); pause(); return
     print(f"  {C.CYAN}MX:{C.RESET}    {', '.join(r['mx']) or '(nincs: nem fogad levelet)'}")
-    print(f"  {C.CYAN}SPF:{C.RESET}   {' | '.join(r['spf']) or '(nincs)'}")
-    print(f"  {C.CYAN}DMARC:{C.RESET} {' | '.join(r['dmarc']) or '(nincs)'}" + (f" {C.GRAY}({r['dmarc_at']}){C.RESET}" if r["dmarc_at"] else ""))
+    print(f"  {C.CYAN}SPF:{C.RESET}   {' | '.join(r['spf']) or '(none)'}")
+    print(f"  {C.CYAN}DMARC:{C.RESET} {' | '.join(r['dmarc']) or '(none)'}" + (f" {C.GRAY}({r['dmarc_at']}){C.RESET}" if r["dmarc_at"] else ""))
     print(f"  {C.CYAN}DKIM:{C.RESET}  " + (", ".join(d["selector"] for d in r["dkim"]) or f"{C.GRAY}nem találtam a {len(r['dkim_checked'])} szokásos szelektorral (ettől még lehet){C.RESET}"))
     print()
-    color = {"magas": C.RED, "közepes": C.YELLOW, "alacsony": C.CYAN}
+    color = {"high": C.RED, "medium": C.YELLOW, "low": C.CYAN}
     for f in r["findings"]:
         print(f"  {color[f['level']]}[{f['level'].upper()}]{C.RESET} {C.BOLD}{f['title']}{C.RESET}")
-        print(f"      {C.GRAY}Bizonyíték:{C.RESET} {f['evidence']}\n      {C.GRAY}Javítás:{C.RESET} {f['fix']}")
+        print(f"      {C.GRAY}Evidence:{C.RESET} {f['evidence']}\n      {C.GRAY}Fix:{C.RESET} {f['fix']}")
     for x in r["passed"]: ok(x)
     for x in r["unknown"]: info("Nem sikerült: " + x)
     pause()
@@ -4858,7 +4858,7 @@ def password_strength(pw: str) -> dict:
     bits = max(bits, 1.0)
     score = 0 if bits < 28 else 1 if bits < 36 else 2 if bits < 60 else 3 if bits < 80 else 4
     secs = 2.0 ** min(bits, 200) / 2 / 1e10  # offline attack, 10 billion guesses per second
-    return {"bits": round(bits, 1), "score": score, "label": ("nagyon gyenge", "gyenge", "közepes", "erős", "nagyon erős")[score],
+    return {"bits": round(bits, 1), "score": score, "label": ("nagyon gyenge", "gyenge", "medium", "erős", "nagyon erős")[score],
             "crack": _duration(secs), "notes": notes}
 
 
@@ -5552,7 +5552,7 @@ def domain_report(domain: str, allow_private: bool = False) -> dict:
     import datetime
     r = _pool({"dns": (dns_records, domain), "mail": (mail_security, domain), "whois": (rdap_lookup, domain),
                "subs": (subdomains, domain), "wayback": (wayback, domain), "web": (web_check, "https://" + domain, allow_private)})
-    sev = {"magas": 0, "közepes": 1, "alacsony": 2}
+    sev = {"high": 0, "medium": 1, "low": 2}
     key = []
     for part in ("web", "mail"):
         for f in r[part].get("findings", []) if "error" not in r[part] else []:
@@ -5561,14 +5561,14 @@ def domain_report(domain: str, allow_private: bool = False) -> dict:
     w = r["whois"]
     if "error" not in w:
         for kind, msg in w.get("notes", []):
-            key.append({"level": "közepes", "title": msg, "source": "WHOIS"})
+            key.append({"level": "medium", "title": msg, "source": "WHOIS"})
     s = r["subs"]
     if "error" not in s and s.get("interesting"):
         names = [x["name"] for x in s["subdomains"] if x["interesting"]][:8]
-        key.append({"level": "alacsony", "title": f"{s['interesting']} érzékeny nevű aldomain: " + ", ".join(names), "source": "aldomainek"})
+        key.append({"level": "low", "title": f"{s['interesting']} érzékeny nevű aldomain: " + ", ".join(names), "source": "aldomainek"})
     wb = r["wayback"]
     if "error" not in wb and wb.get("files"):
-        key.append({"level": "közepes", "title": f"{len(wb['files'])} archivált dokumentum / mentés / konfigurációs fájl a Wayback Machine-ben",
+        key.append({"level": "medium", "title": f"{len(wb['files'])} archivált dokumentum / mentés / konfigurációs fájl a Wayback Machine-ben",
                     "source": "archívum"})
     key.sort(key=lambda f: sev.get(f["level"], 3))
     return {"domain": domain, "generated_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
@@ -5611,7 +5611,7 @@ def report_markdown(rep: dict) -> str:
     L += ["", "## Weboldal", ""]
     if "error" in wc: L.append(f"_Nem sikerült: {esc(wc['error'])}_")
     else:
-        L.append(f"- Végső cím: {esc(wc['final_url'])} (HTTP {wc['status']}), értékelés: **{esc(wc['grade'])}** ({wc['score']}/100), sebezhetőség: **{risk_percent(wc['score'])}%** ({risk_label(risk_percent(wc['score']))})")
+        L.append(f"- Final URL: {esc(wc['final_url'])} (HTTP {wc['status']}), értékelés: **{esc(wc['grade'])}** ({wc['score']}/100), sebezhetőség: **{risk_percent(wc['score'])}%** ({risk_label(risk_percent(wc['score']))})")
         if wc.get("tech"): L.append("- Technológiák: " + ", ".join(esc(t["name"] if isinstance(t, dict) else t[0]) for t in wc["tech"]))
         for f in wc["findings"]:
             L.append(f"- **{f['level'].upper()}**: {esc(f['title'])}")
@@ -5655,8 +5655,8 @@ def action_report(domain: Optional[str] = None, out: Optional[str] = None):
         err(str(e)); pause(); return
     print()
     for f in rep["key_findings"][:15]:
-        (err if f["level"] == "magas" else warn if f["level"] == "közepes" else info)(f"[{f['source']}] {f['title']}")
-    if not rep["key_findings"]: ok("Nem találtam ellenőrzött hibát.")
+        (err if f["level"] == "high" else warn if f["level"] == "medium" else info)(f"[{f['source']}] {f['title']}")
+    if not rep["key_findings"]: ok("No verified issues found.")
     for k, e in rep["errors"].items(): warn(f"{k}: nem sikerült ({e})")
     print(); ok(f"Riport mentve: {out}")
     pause()
@@ -5829,7 +5829,7 @@ def favicon_lookup(raw: str, allow_private: bool = False, timeout: float = 10.0)
     if not re.match(r"(?i)https?://", url): url = "https://" + url
     if not _http_url_ok(url): return {"error": "Érvénytelen URL."}
     st, h, body, e = _wc_fetch(url, allow_private, timeout, verify=False, limit=2000000)
-    if e: return {"error": f"Nem érhető el: {e}"}
+    if e: return {"error": f"Can't be reached: {e}"}
     ct = (h.get("Content-Type") or "").lower() if h else ""
     icon = url
     if st == 200 and ("html" in ct or b"<html" in body[:2000].lower()):
@@ -8237,7 +8237,7 @@ def self_update(path: Optional[str] = None) -> Tuple[bool, str]:
 def action_update():
     header()
     print(f"{C.BOLD}  FRISSÍTÉS{C.RESET} {C.GRAY}— a legújabb, minden tesztet teljesítő verzió a GitHubról{C.RESET}\n")
-    print(f"  {C.GRAY}Ellenőrzés…{C.RESET}")
+    print(f"  {C.GRAY}Checking…{C.RESET}")
     r = check_update()
     if "error" in r: err(r["error"]); pause(); return
     if r["status"] == "same": ok(f"Naprakész (v{VERSION})."); pause(); return
@@ -8566,10 +8566,10 @@ main{padding:22px 28px 48px;min-width:0}
 .grade{display:flex;align-items:center;gap:14px}
 .riskcard .risk-top{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
 .risk-pct{font-size:34px;line-height:1;font-weight:800;font-variant-numeric:tabular-nums}
-.risk-pct.magas{color:var(--err)}.risk-pct.közepes{color:var(--warn)}.risk-pct.alacsony{color:var(--ok)}
+.risk-pct.high{color:var(--err)}.risk-pct.medium{color:var(--warn)}.risk-pct.low{color:var(--ok)}
 .meter{height:10px;border-radius:99px;background:var(--surface-2);border:1px solid var(--line);overflow:hidden;margin:10px 0 6px}
 .meter i{display:block;height:100%;border-radius:99px}
-.meter i.magas{background:var(--err)}.meter i.közepes{background:var(--warn)}.meter i.alacsony{background:var(--ok)}
+.meter i.high{background:var(--err)}.meter i.medium{background:var(--warn)}.meter i.low{background:var(--ok)}
 figure.shot{margin:0 0 12px}
 .g-wrap{position:relative;border:1px solid var(--line);border-radius:var(--radius);background:
   radial-gradient(circle at 1px 1px,var(--line) 1px,transparent 0) 0 0/22px 22px,var(--surface);overflow:hidden;margin-bottom:12px}
@@ -8603,11 +8603,11 @@ figure.shot img{display:block;width:100%;height:auto;border-radius:10px;border:1
 .grade .g.C,.grade .g.D{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
 .grade .g.F{background:color-mix(in srgb,var(--err) 18%,transparent);color:var(--err)}
 .finding{border-left:4px solid var(--mute)}
-.finding.magas{border-left-color:var(--err)}.finding.közepes{border-left-color:var(--warn)}.finding.alacsony{border-left-color:var(--accent)}
+.finding.high{border-left-color:var(--err)}.finding.medium{border-left-color:var(--warn)}.finding.low{border-left-color:var(--accent)}
 .lvl{display:inline-block;padding:1px 8px;border-radius:99px;font-size:11.5px;font-weight:700;letter-spacing:.04em;margin-right:6px;vertical-align:1px}
-.lvl.magas{background:color-mix(in srgb,var(--err) 18%,transparent);color:var(--err)}
-.lvl.közepes{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
-.lvl.alacsony{background:var(--accent-soft);color:var(--accent)}
+.lvl.high{background:color-mix(in srgb,var(--err) 18%,transparent);color:var(--err)}
+.lvl.medium{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.lvl.low{background:var(--accent-soft);color:var(--accent)}
 
 .icon-btn{display:inline-flex;align-items:center;justify-content:center;flex:none;width:38px;height:38px;padding:0;border-radius:10px;
   border:1px solid var(--line-strong);background:var(--surface);color:var(--text);cursor:pointer;transition:all .2s}
@@ -8727,9 +8727,9 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font:13px/1.55 va
 .issues li::before{content:"";position:absolute;left:4px;top:9px;width:8px;height:8px;border-radius:50%;background:var(--mute)}
 .issues li.error::before{background:var(--err)}.issues li.warn::before{background:var(--warn)}.issues li.ok::before{background:var(--ok)}
 .risk{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12.5px;font-weight:600;margin-left:8px;vertical-align:2px}
-.risk.alacsony{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
-.risk.közepes{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
-.risk.magas{background:color-mix(in srgb,var(--err) 18%,transparent);color:var(--err)}
+.risk.low{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.risk.medium{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.risk.high{background:color-mix(in srgb,var(--err) 18%,transparent);color:var(--err)}
 .kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;align-items:baseline}
 .kv .k{color:var(--mute);font-size:13px;font-weight:400}
 .kv .v{font:13.5px/1.5 var(--mono);overflow-wrap:anywhere}
@@ -10053,12 +10053,12 @@ const IOC_URL = {
 function renderIntel(i, out) {
   out.appendChild(el("div", "cat", "Felderítés: amit az oldal magáról elárul"));
   const kvs = [["Cím", i.title], ["Leírás", i.description], ["Motor", i.generator],
-               ["E-mail-címek", i.emails.join(", ")], ["Telefonszámok", i.phones.join(", ")],
+               ["Email addresses", i.emails.join(", ")], ["Phone numbers", i.phones.join(", ")],
                ["Linkek", `${i.links_internal} belső, ${i.links_external} külső`],
-               ["Saját scriptek", i.scripts.length ? `${i.scripts.length} átvizsgálva titkokra` + (i.source_maps.length ? `, ${i.source_maps.length} source map` : "") : ""]];
-  if (i.tls) kvs.push(["Tanúsítvány", `${i.tls.issuer || "?"} · ${i.tls.version} ${i.tls.cipher} · lejár: ${i.tls.not_after || "?"}`],
-                      ["Ugyanabban a tanúsítványban", i.tls.other_domains.slice(0, 30).join(", ")]);
-  if (i.favicon) kvs.push(["Favicon-lenyomat", `mmh3 ${i.favicon.mmh3} · md5 ${i.favicon.md5}`]);
+               ["Own scripts", i.scripts.length ? `${i.scripts.length} scanned for secrets` + (i.source_maps.length ? `, ${i.source_maps.length} source map` : "") : ""]];
+  if (i.tls) kvs.push(["Certificate", `${i.tls.issuer || "?"} · ${i.tls.version} ${i.tls.cipher} · expires: ${i.tls.not_after || "?"}`],
+                      ["In the same certificate", i.tls.other_domains.slice(0, 30).join(", ")]);
+  if (i.favicon) kvs.push(["Favicon fingerprint", `mmh3 ${i.favicon.mmh3} · md5 ${i.favicon.md5}`]);
   out.appendChild(kv(kvs));
   if (i.social.length) links(out, "Közösségi profilok", i.social.map((x) => ({name: x.site, url: x.url})));
   if (i.third_party.length) listCard(out, `Külső szolgáltatók (${i.third_party.length})`, i.third_party.map((x) => `${x.host} (${x.count}×)`));
@@ -10085,7 +10085,7 @@ async function runWebcheck(ev) {
     info.append(el("div", "", n ? `${n} ellenőrzött hiba` : "Nem találtam ellenőrzött hibát"),
                 el("div", "desc", `${d.score}/100 · ` + d.chain.map((c) => `${c.url} (${c.status})`).join(" → ")));
     head.append(g, info); out.appendChild(head);
-    const rk = el("div", "card riskcard"), top = el("div", "risk-top"), lvl = d.risk >= 35 ? "magas" : d.risk >= 10 ? "közepes" : "alacsony";
+    const rk = el("div", "card riskcard"), top = el("div", "risk-top"), lvl = d.risk >= 35 ? "high" : d.risk >= 10 ? "medium" : "low";
     top.append(el("b", "risk-pct " + lvl, d.risk + "%"), el("span", "", `Sebezhetőség: ${d.risk_label}`));
     const bar = el("div", "meter"), fill = el("i", lvl); bar.appendChild(fill);
     requestAnimationFrame(() => requestAnimationFrame(() => { fill.style.width = Math.max(2, d.risk) + "%"; }));
@@ -10094,7 +10094,7 @@ async function runWebcheck(ev) {
       const step = (now) => { const k = Math.min(1, (now - t0) / 1000); pctEl.textContent = Math.round(d.risk * (1 - Math.pow(1 - k, 3))) + "%"; if (k < 1) requestAnimationFrame(step); };
       pctEl.textContent = "0%"; requestAnimationFrame(step);
     }
-    rk.append(top, bar, el("div", "desc", `${cnt("magas")} magas · ${cnt("közepes")} közepes · ${cnt("alacsony")} alacsony kockázatú hiba. A százalék az ellenőrzött hibák súlyából számol (100 − pontszám); 0% nem jelenti, hogy az oldal feltörhetetlen.`));
+    rk.append(top, bar, el("div", "desc", `${cnt("high")} magas · ${cnt("medium")} közepes · ${cnt("low")} alacsony kockázatú hiba. A százalék az ellenőrzött hibák súlyából számol (100 − pontszám); 0% nem jelenti, hogy az oldal feltörhetetlen.`));
     const ra = el("div", "acts");
     ra.append(copyBtn(`${d.final_url}\nSebezhetőség: ${d.risk}% (${d.risk_label}), értékelés: ${d.grade} (${d.score}/100)\n` +
       d.findings.map((f) => `- [${f.level}] ${f.title}`).join("\n")));
@@ -10370,7 +10370,7 @@ function pwStrength(pw) {
   if (pool <= 36 && cps.length < 16) notes.push("Kevés karaktertípus: keverj kis- és nagybetűt, számot, jelet – vagy legyen hosszabb.");
   bits = Math.max(bits, 1);
   const score = bits < 28 ? 0 : bits < 36 ? 1 : bits < 60 ? 2 : bits < 80 ? 3 : 4;
-  return {bits: Math.round(bits * 10) / 10, score, label: ["nagyon gyenge", "gyenge", "közepes", "erős", "nagyon erős"][score],
+  return {bits: Math.round(bits * 10) / 10, score, label: ["nagyon gyenge", "gyenge", "medium", "erős", "nagyon erős"][score],
           crack: fmtDur(2 ** bits / 2 / 1e10), notes};
 }
 function renderPw() {
@@ -10388,7 +10388,7 @@ async function checkPwned() {
   const pw = $("pw-q").value, msg = $("pw-msg"), t = ticket("pw");
   if (!pw) { msg.className = "msg"; msg.textContent = "Írj be egy jelszót."; return; }
   if (!crypto.subtle) { msg.className = "msg"; msg.textContent = "A böngésző csak HTTPS-en vagy localhoston engedi a SHA-1 számítást."; return; }
-  msg.className = "msg okmsg"; msg.textContent = "Ellenőrzés…";
+  msg.className = "msg okmsg"; msg.textContent = "Checking…";
   try {
     const h = hex(await crypto.subtle.digest("SHA-1", new TextEncoder().encode(pw))).toUpperCase();
     const d = await api(`/api/pwned?prefix=${h.slice(0, 5)}`);
@@ -10490,8 +10490,8 @@ const renderLinks = (title) => (d, out) => links(out, title, d.links);
 
 function renderReport(d, out) {
   const k = d.key_findings, st = el("div", "stats");
-  st.append(stat(k.filter((f) => f.level === "magas").length, "súlyos"), stat(k.filter((f) => f.level === "közepes").length, "közepes"),
-            stat(k.filter((f) => f.level === "alacsony").length, "alacsony"), stat(6 - Object.keys(d.errors).length + "/6", "forrás sikerült"));
+  st.append(stat(k.filter((f) => f.level === "high").length, "súlyos"), stat(k.filter((f) => f.level === "medium").length, "medium"),
+            stat(k.filter((f) => f.level === "low").length, "low"), stat(6 - Object.keys(d.errors).length + "/6", "forrás sikerült"));
   out.appendChild(st);
   const a = el("div", "acts"), dl = el("a", "btn primary", "Riport letöltése (.md)");
   dl.href = URL.createObjectURL(new Blob([d.markdown], {type: "text/markdown"}));
@@ -10501,9 +10501,9 @@ function renderReport(d, out) {
   if (k.length) {
     out.appendChild(el("div", "cat", "Legfontosabb megállapítások"));
     const c = el("div", "card"), ul = el("ul", "issues");
-    k.forEach((f) => ul.appendChild(el("li", f.level === "magas" ? "error" : f.level === "közepes" ? "warn" : "", `[${f.source}] ${f.title}`)));
+    k.forEach((f) => ul.appendChild(el("li", f.level === "high" ? "error" : f.level === "medium" ? "warn" : "", `[${f.source}] ${f.title}`)));
     c.appendChild(ul); out.appendChild(c);
-  } else out.appendChild(el("p", "msg okmsg", "Nem találtam ellenőrzött hibát."));
+  } else out.appendChild(el("p", "msg okmsg", "No verified issues found."));
   for (const [kk, e] of Object.entries(d.errors)) out.appendChild(el("p", "msg", `${kk}: nem sikerült (${e})`));
   out.appendChild(el("div", "cat", "Riport"));
   const pre = el("pre", "report", d.markdown); out.appendChild(pre);
@@ -10791,7 +10791,7 @@ async function stegoFile() {
 // ── system health ──
 async function healthCheck(fix) {
   const out = $("health-out"), msg = $("health-msg"), t = ticket("health");
-  out.replaceChildren(); msg.className = "msg okmsg"; msg.textContent = "Ellenőrzés… (10–20 másodperc)";
+  out.replaceChildren(); msg.className = "msg okmsg"; msg.textContent = "Checking… (10–20 másodperc)";
   $("health-go").disabled = $("health-fix").disabled = true;
   try {
     const d = await api("/api/health" + (fix ? "?fix=1" : ""));
@@ -11308,7 +11308,7 @@ async function loadUrl() {
     if (!d.flags.length) ul.appendChild(el("li", "ok", "No suspicious signs found. (This is no guarantee that it is safe.)"));
     head.appendChild(ul);
     const ha = el("div", "acts"), href = safeHref(d.url);
-    if (href) ha.appendChild(extLink(href, d.risk === "alacsony" ? "Megnyitás" : "Megnyitás (óvatosan)", "btn small"));
+    if (href) ha.appendChild(extLink(href, d.risk === "low" ? "Megnyitás" : "Megnyitás (óvatosan)", "btn small"));
     ha.appendChild(copyBtn(d.url));
     head.appendChild(ha);
     out.appendChild(head);
@@ -12484,7 +12484,7 @@ def web_route(path: str):
             r = site_screenshot(q, width=1280)
         finally:
             _EXT_SLOTS.release()
-        if "error" in r: return bad(r["error"], 400 if "Érvénytelen" in r["error"] or "publikus" in r["error"] else 502)
+        if "error" in r: return bad(r["error"], 400 if "Invalid address" in r["error"] or "Non-public" in r["error"] else 502)
         return 200, r["type"], r["image"], {"Cache-Control": "private, max-age=1800"}
     if route in ("/api/takeover", "/api/tls", "/api/favicon", "/api/emailcheck"):
         q = arg("q")
@@ -13610,7 +13610,7 @@ def cli_main():
         r = web_check(args[1], allow_private=True)
         if "error" in r: err(r["error"]); return 1
         action_webcheck(args[1], r)
-        return 2 if any(f["level"] == "magas" for f in r["findings"]) else 0
+        return 2 if any(f["level"] == "high" for f in r["findings"]) else 0
     if cmd == "--strip":
         if len(args) < 2: err("Használat: --strip kep.jpg [tiszta.jpg]"); return 1
         try:
@@ -13784,7 +13784,7 @@ def cli_main():
         r = dns_records(d) if cmd == "--dns" else mail_security(d)
         if "error" in r: err(r["error"]); return 1
         (action_dns if cmd == "--dns" else action_mailsec)(d)
-        return 2 if cmd == "--mailsec" and any(f["level"] == "magas" for f in r["findings"]) else 0
+        return 2 if cmd == "--mailsec" and any(f["level"] == "high" for f in r["findings"]) else 0
     if cmd in ("--subdomains", "--wayback", "--robots"):
         if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz cím kell."); return 1
         if cmd == "--robots":

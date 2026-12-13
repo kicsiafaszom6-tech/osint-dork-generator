@@ -1183,9 +1183,9 @@ class TestLintUrlHash(unittest.TestCase):
 
     def test_url_analysis(self):
         a = dork.analyze_url("https://www.paypal.com/signin")
-        self.assertEqual((a["risk"], a["flags"]), ("alacsony", []))
+        self.assertEqual((a["risk"], a["flags"]), ("low", []))
         a = dork.analyze_url("hxxp://paypal-login.secure-update[.]xyz:8080/a?next=https://evil.com")
-        self.assertEqual(a["risk"], "magas")
+        self.assertEqual(a["risk"], "high")
         f = self.flags("hxxp://paypal-login.secure-update[.]xyz:8080/a?next=https://evil.com")
         for needle in ("8080", "HTTP", ".xyz", "paypal", "next"):
             self.assertIn(needle, f)
@@ -1226,7 +1226,7 @@ class TestLintUrlHash(unittest.TestCase):
         self.assertEqual(get("/api/lint?q=site%3A+x")["issues"][0]["level"], "error")
         self.assertEqual(get("/api/lint?q=site%3Ax.com")["issues"], [])
         u = get("/api/url?u=" + urllib.parse.quote("https://bit.ly/x?a=1"))
-        self.assertEqual((u["risk"], u["params"]), ("közepes", [{"name": "a", "value": "1"}]))
+        self.assertEqual((u["risk"], u["params"]), ("medium", [{"name": "a", "value": "1"}]))
         get("/api/url?u=nope", 400)
         h = get("/api/hash?text=hello")
         self.assertEqual((h["bytes"], h["hashes"][0]["value"]), (5, "5d41402abc4b2a76b9719d911017c592"))
@@ -1848,7 +1848,7 @@ class TestStrongerChecks(unittest.TestCase):
     def test_webcheck_includes_mail_security(self):
         base = TestWebCheck.site("good")
         port = base.rsplit(":", 1)[1]
-        fake_mail = {"findings": [{"level": "közepes", "title": "Nincs DMARC-rekord: x", "evidence": "TXT", "fix": "f", "url": "https://dns.google/query?name=bolt.test"}],
+        fake_mail = {"findings": [{"level": "medium", "title": "Nincs DMARC-rekord: x", "evidence": "TXT", "fix": "f", "url": "https://dns.google/query?name=bolt.test"}],
                      "passed": ["SPF rendben (-all): v=spf1 -all"], "unknown": []}
         with mock.patch.object(dork, "_wc_check_host", lambda h: (["127.0.0.1"], None)), \
                 mock.patch.object(dork, "mail_security", lambda d: dict(fake_mail, domain=d)) as ms, \
@@ -2026,7 +2026,7 @@ class TestNewSources(unittest.TestCase):
             self.assertEqual(dork._http_get("https://x.test/a"), (b"ok", None))
             self.assertEqual(len(opened), 1)                                       # second answer from cache
             self.assertEqual(dork._http_get("https://x.test/a", cache=False), (b"ok", None))
-            self.assertIn("Túl nagy", dork._http_get("https://x.test/big", limit=10)[1])
+            self.assertIn("Response too large", dork._http_get("https://x.test/big", limit=10)[1])
             self.assertIn("offline", dork._http_get("https://x.test/down")[1])
         dork._EXT_CACHE.clear()
 
@@ -2138,25 +2138,25 @@ class TestWebCheck(unittest.TestCase):
     def test_real_flaws_found_with_evidence(self):
         r = dork.web_check(self.site("vuln") + "/", allow_private=True, timeout=5)
         t = " | ".join(self.titles(r))
-        for needle in (".git", ".env", "backup.sql", "phpinfo", ".DS_Store", "CORS", "Könyvtárlistázás",
-                       "Content-Security-Policy", "clickjacking", "session", "X-Powered-By", "titkosítatlan"):
+        for needle in (".git", ".env", "backup.sql", "phpinfo", ".DS_Store", "CORS", "Directory listing",
+                       "Content-Security-Policy", "clickjacking", "session", "X-Powered-By", "plaintext"):
             self.assertIn(needle, t)
         self.assertEqual(r["grade"], "F")
         git = next(f for f in r["findings"] if ".git" in f["title"])
-        self.assertEqual(git["level"], "magas")
+        self.assertEqual(git["level"], "high")
         self.assertIn("ref: refs/heads/main", git["evidence"])
         self.assertTrue(git["url"].endswith("/.git/HEAD"))
         for f in r["findings"]:
             self.assertTrue(f["evidence"] and f["fix"] and f["url"].startswith("http"), f)
-        for needle in (".git/config", ".env.production", "Privát SSH-kulcs", "backup.zip", "Laravel", "phpMyAdmin",
-                       "Könyvtárlistázás: /uploads/", "Jelszómező titkosítatlan", "Elavult jQuery 1.12.4",
-                       "integritás-ellenőrzés (SRI)", "Elavult PHP 7.4"):
+        for needle in (".git/config", ".env.production", "Private SSH key", "backup.zip", "Laravel", "phpMyAdmin",
+                       "Directory listing: /uploads/", "Password field on a plaintext", "Outdated jQuery 1.12.4",
+                       "integrity check (SRI)", "Outdated PHP 7.4"):
             self.assertIn(needle, t)
-        self.assertNotIn("Vegyes tartalom", t)                     # canonical link is not a loaded resource
+        self.assertNotIn("Mixed content", t)                     # canonical link is not a loaded resource
         sri = next(f for f in r["findings"] if "SRI" in f["title"])
         self.assertIn("code.jquery.com/jquery-1.12.4.min.js", sri["evidence"])
-        for needle in ("swagger.json", "GraphQL introspection", "admin-belépés (/admin/)", "AWS hozzáférési kulcs",
-                       "Stripe éles titkos kulcs", "source map", "Belső hálózati IP", "Árulkodó HTML-megjegyzés"):
+        for needle in ("swagger.json", "GraphQL introspection", "admin login (/admin/)", "AWS access key",
+                       "Stripe live secret key", "Source map", "Internal network IP", "Telltale HTML comment"):
             self.assertIn(needle, t)
         aws = next(f for f in r["findings"] if "AWS" in f["title"])
         self.assertNotIn("AKIAQWERTYUIOPASDFGH", aws["evidence"])            # masked: the report never repeats the secret
@@ -2175,13 +2175,13 @@ class TestWebCheck(unittest.TestCase):
         urls = [f["url"] for f in r["findings"]]
         for path, *_ in dork.WEBCHECK_PROBES:
             self.assertFalse(any(u.endswith(path) for u in urls), path)
-        self.assertTrue(any("Nincs nyilvános érzékeny fájl" in x for x in r["passed"]))
+        self.assertTrue(any("No public sensitive files" in x for x in r["passed"]))
 
     def test_good_site(self):
         r = dork.web_check(self.site("good") + "/start", allow_private=True, timeout=5)
         self.assertEqual([st for st, _ in r["chain"]], [301, 200])
-        self.assertEqual(self.titles(r), ["Az oldal titkosítatlan HTTP-n fut"])   # only plain HTTP remains
-        self.assertIn("Van Content-Security-Policy", r["passed"])
+        self.assertEqual(self.titles(r), ["The site runs over plaintext HTTP"])   # only plain HTTP remains
+        self.assertIn("Has a Content-Security-Policy", r["passed"])
 
     @unittest.skipUnless(shutil.which("openssl"), "openssl not installed")
     def test_invalid_certificate(self):
@@ -2194,13 +2194,13 @@ class TestWebCheck(unittest.TestCase):
         ctx.load_cert_chain(crt, key)
         r = dork.web_check(self.site("good", ctx) + "/", allow_private=True, timeout=5)
         f = r["findings"][0]
-        self.assertEqual((f["level"], f["title"]), ("magas", "Érvénytelen TLS-tanúsítvány"))
+        self.assertEqual((f["level"], f["title"]), ("high", "Invalid TLS certificate"))
         self.assertIn("self", f["evidence"])
-        self.assertIn("Hiányzik a HSTS fejléc", self.titles(r))       # headers still checked
+        self.assertIn("Missing HSTS header", self.titles(r))       # headers still checked
 
     def test_private_targets_refused(self):
         for u in ("http://127.0.0.1:1/", "localhost", "http://10.0.0.1/", "http://[::1]/", "http://169.254.169.254/"):
-            self.assertIn("Nem publikus cím", dork.web_check(u)["error"], u)
+            self.assertIn("Non-public address", dork.web_check(u)["error"], u)
         for u in ("", "not a url", "http://x", "http://x.com:99999/"):
             self.assertIn("error", dork.web_check(u))
 
@@ -2218,7 +2218,7 @@ class TestWebCheck(unittest.TestCase):
         real = dork._wc_check_host
         with mock.patch.object(dork, "_wc_check_host", lambda h: (["127.0.0.1"], None) if h == "127.0.0.1" else real(h)):
             r = dork.web_check(f"http://127.0.0.1:{srv.server_address[1]}/")
-        self.assertIn("Nem publikus cím (10.1.2.3)", r["error"])
+        self.assertIn("Non-public address (10.1.2.3)", r["error"])
 
     def test_dns_rebinding_pinned(self):
         """The connection goes to the address that passed the check, never to a second DNS answer."""
@@ -2236,7 +2236,7 @@ class TestWebCheck(unittest.TestCase):
                 mock.patch.object(dork.urllib.request, "getproxies", lambda: {}):
             st, h, body, e = dork._wc_fetch(f"http://rebind.example:{srv.server_address[1]}/", False, 3)
         self.assertIsNone(st)
-        self.assertIn("Nem publikus cím (127.0.0.1)", e)
+        self.assertIn("Non-public address (127.0.0.1)", e)
 
     def test_malformed_urls_never_crash(self):
         """'http://[' is not a valid URL: clean error, no exception -- also from a hostile redirect."""
@@ -2248,7 +2248,7 @@ class TestWebCheck(unittest.TestCase):
         with mock.patch.object(dork, "_wc_fetch", lambda *a, **k: next(hops)):
             chain, resp, url, err = dork._wc_follow("https://example.com/", False, 3)
         self.assertIsNone(resp)
-        self.assertIn("Érvénytelen átirányítás", err)
+        self.assertIn("Invalid redirect", err)
 
     def test_pinned_socket_tries_every_address(self):
         """An unreachable first address (e.g. IPv6 on an IPv4-only network) must not fail the check."""
@@ -2293,7 +2293,7 @@ class TestWebCheck(unittest.TestCase):
         r = run(["--webcheck", base + "/"])
         self.assertEqual(r.returncode, 2)                     # 2 = high-severity flaw found
         out = r.stdout.decode("utf-8")
-        self.assertIn("Bizonyíték:", out)
+        self.assertIn("Evidence:", out)
         self.assertIn(base + "/.git/HEAD", out)
         self.assertEqual(run(["--webcheck", "not a url"]).returncode, 1)
         self.assertEqual(run(["--webcheck"]).returncode, 1)
@@ -2512,7 +2512,7 @@ class TestMaxTools(unittest.TestCase):
                             "dnssec": True, "exists": True, "errors": []},
             "mail_security": {"domain": "example.com", "mx": ["mail.example.com"], "null_mx": False, "spf": "v=spf1 -all", "dmarc": None,
                               "dmarc_at": None, "dkim": [], "dkim_checked": [], "passed": [], "unknown": [],
-                              "findings": [{"level": "magas", "title": "Nincs DMARC", "evidence": "-", "fix": "Tegyél be DMARC-ot", "url": ""}]},
+                              "findings": [{"level": "high", "title": "Nincs DMARC", "evidence": "-", "fix": "Tegyél be DMARC-ot", "url": ""}]},
             "rdap_lookup": {"kind": "domain", "query": "example.com", "registrar": "RESERVED-IANA", "registrant": None, "abuse": None,
                             "events": {"registration": "1995-08-14"}, "nameservers": ["a.iana-servers.net"], "status": [], "age_days": 11000,
                             "notes": [("warn", "Nagyon új domain (3 napos)")], "source": "x"},
@@ -2521,8 +2521,8 @@ class TestMaxTools(unittest.TestCase):
             "wayback": {"domain": "example.com", "first": {"date": "2002-01-01", "url": "https://web.archive.org/web/2002/x"}, "last": None, "years": [],
                         "files": [{"name": "https://example.com/db.sql", "date": "2014-01-01", "type": "sql", "url": "https://web.archive.org/web/2014/x"}], "unknown": [], "links": {}},
             "web_check": {"input": "https://example.com", "final_url": "https://example.com/", "status": 200, "chain": [], "grade": "C", "score": 60,
-                          "findings": [{"level": "magas", "title": "Nincs DMARC", "evidence": "-", "fix": "-", "url": ""},
-                                       {"level": "közepes", "title": "Hiányzik a CSP", "evidence": "Content-Security-Policy: (nincs)", "fix": "Adj meg CSP-t", "url": "https://example.com/"}],
+                          "findings": [{"level": "high", "title": "Nincs DMARC", "evidence": "-", "fix": "-", "url": ""},
+                                       {"level": "medium", "title": "Hiányzik a CSP", "evidence": "Content-Security-Policy: (nincs)", "fix": "Adj meg CSP-t", "url": "https://example.com/"}],
                           "passed": ["HSTS bekapcsolva"], "unknown": [], "server": "nginx", "tech": []}}
         patches = [mock.patch.object(dork, name, (lambda v: (lambda *a, **k: {"error": "offline"}))(v) if name in broken else (lambda v: (lambda *a, **k: v))(v))
                    for name, v in parts.items()]
@@ -2532,7 +2532,7 @@ class TestMaxTools(unittest.TestCase):
         self.fake_parts()
         rep = dork.domain_report("example.com")
         self.assertEqual(rep["errors"], {})
-        self.assertEqual(rep["key_findings"][0]["level"], "magas")                 # most severe first
+        self.assertEqual(rep["key_findings"][0]["level"], "high")                 # most severe first
         titles = " ".join(f["title"] for f in rep["key_findings"])
         for part in ("Nincs DMARC", "Hiányzik a CSP", "Nagyon új", "admin.example.com", "archivált"):
             self.assertIn(part, titles)
@@ -2788,7 +2788,7 @@ class TestSelfHealing(unittest.TestCase):
             n = len(calls)
             body, e = dork._http_get("https://down.example/x")
             self.assertEqual(len(calls), n)                               # rested: no request at all
-            self.assertIn("automatikus újrapróbálás", e)
+            self.assertIn("automatic retry", e)
             dork._SOURCES["down.example"]["until"] = time.time() - 1      # cooldown over
             self.assertEqual(dork._http_get("https://down.example/y"), (b"back", None))
         self.assertEqual(dork._SOURCES["down.example"]["fails"], 0)
@@ -2824,8 +2824,8 @@ class TestAttackerView(unittest.TestCase):
         txt = ('a="AKIAQWERTYUIOPASDFGH" b="ghp_' + "a" * 36 + '" c="xoxb-123456789012-abcdefghij" '
                'd="AIza' + "B" * 35 + '" e="sk_live_' + "c" * 24 + '" mongodb+srv://admin:s3cret@db.example.net/x')
         kinds = {f["kind"].split(" (")[0] for f in dork.find_secrets(txt, "x.js")}
-        self.assertEqual(kinds, {"AWS hozzáférési kulcs", "GitHub token", "Slack token", "Google API-kulcs", "Stripe éles titkos kulcs",
-                                 "Jelszó a kapcsolódási címben"})
+        self.assertEqual(kinds, {"AWS access key", "GitHub token", "Slack token", "Google API key", "Stripe live secret key",
+                                 "Password in connection string"})
         for f in dork.find_secrets(txt): self.assertNotIn("QWERTYUIOPASDFGH", f["value"])
         for clean in ("pk_live_" + "x" * 24, "AKIA123", "sk_test_" + "x" * 30, "https://user@example.com/", "no secrets here"):
             self.assertEqual(dork.find_secrets(clean), [], clean)
@@ -3227,7 +3227,7 @@ class TestScreenshotRisk(unittest.TestCase):
         dork._SHOT_CACHE.clear()
         self.calls = []
         self._orig = (dork._http_get, dork._wc_check_host)
-        dork._wc_check_host = lambda h: (["93.184.216.34"], None) if h != "intra.local" else ([], "Nem publikus cím (10.0.0.1): biztonsági okból ezt nem ellenőrzöm.")
+        dork._wc_check_host = lambda h: (["93.184.216.34"], None) if h != "intra.local" else ([], "Non-public address (10.0.0.1): biztonsági okból ezt nem ellenőrzöm.")
 
     def tearDown(self):
         dork._http_get, dork._wc_check_host = self._orig
@@ -3243,9 +3243,9 @@ class TestScreenshotRisk(unittest.TestCase):
         self.assertEqual(dork.risk_percent(100), 0)
         self.assertEqual(dork.risk_percent(62), 38)
         self.assertEqual(dork.risk_percent(-5), 100)
-        self.assertEqual(dork.risk_label(0), "minimális")
-        self.assertEqual(dork.risk_label(38), "magas")
-        self.assertEqual(dork.risk_label(70), "nagyon magas")
+        self.assertEqual(dork.risk_label(0), "minimal")
+        self.assertEqual(dork.risk_label(38), "high")
+        self.assertEqual(dork.risk_label(70), "very high")
 
     def test_waits_for_mshots_then_returns_jpeg(self):
         self.fake([(self.GIF, None), (self.GIF, None), (self.JPG, None)])
