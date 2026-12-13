@@ -760,6 +760,7 @@ def action_help():
         ("--decode <text>", "Base64/URL/hex/binary/HTML/JWT/ROT13 + hash type"),
         ("--encode <text>", "encode into every format"),
         ("--iocs <text|->", "extract IOCs (IP, domain, URL, e-mail, hash, CVE)"),
+        ("--psdeobf <text|->", "deobfuscate PowerShell: Base64/-enc, Gzip, concat, [char], backticks"),
         ("--defang / --refang", "defang / refang indicators"),
         ("--ip <address|CIDR>", "IP type, network math, recon links"),
         ("--lint <dork>", "check a query (syntax, removed operators)"),
@@ -1743,6 +1744,218 @@ def _ip_kind(ip) -> str:
                        ("is_reserved", "reserved"), ("is_private", "private (not public)")):
         if getattr(ip, attr): return name
     return "public" if ip.is_global else "special-purpose"
+
+
+_PS_SUSPICIOUS = [
+    ("high", "Invoke-Expression / IEX — runs a string as code", re.compile(r"(?i)\b(?:invoke-expression|iex)\b")),
+    ("high", "Downloads and runs code (DownloadString)", re.compile(r"(?i)downloadstring")),
+    ("high", "Downloads a file (DownloadFile / DownloadData)", re.compile(r"(?i)download(?:file|data)")),
+    ("high", "In-memory Base64 blob (FromBase64String)", re.compile(r"(?i)frombase64string")),
+    ("high", "Reflectively loads an assembly ([Reflection.Assembly])", re.compile(r"(?i)reflection\.assembly|\[system\.reflection")),
+    ("high", "Shellcode primitives (VirtualAlloc / CreateThread / memcpy)", re.compile(r"(?i)virtualalloc|createthread|\bmemcpy\b|ntallocatevirtualmemory")),
+    ("high", "Hidden window (-WindowStyle Hidden)", re.compile(r"(?i)-w(?:indowstyle)?\s+hidden")),
+    ("high", "Bypasses the execution policy", re.compile(r"(?i)-(?:ep|exec(?:utionpolicy)?)\s+bypass")),
+    ("medium", "Encoded command (-EncodedCommand)", re.compile(r"(?i)-e(?:nc(?:odedcommand)?)?\s+[A-Za-z0-9+/=]{20,}")),
+    ("medium", "No profile (-NoProfile / -nop)", re.compile(r"(?i)-nop(?:rofile)?\b")),
+    ("medium", "Web client (Net.WebClient)", re.compile(r"(?i)net\.webclient")),
+    ("medium", "Web request (Invoke-WebRequest / iwr / curl / wget)", re.compile(r"(?i)\b(?:invoke-webrequest|iwr|curl|wget)\b")),
+    ("medium", "Starts a process (Start-Process)", re.compile(r"(?i)start-process")),
+    ("medium", "Defender tampering (Add/Set-MpPreference)", re.compile(r"(?i)(?:add|set)-mppreference")),
+    ("medium", "Living-off-the-land binary (mshta / rundll32 / regsvr32 / certutil / bitsadmin)", re.compile(r"(?i)\b(?:mshta|rundll32|regsvr32|certutil|bitsadmin)\b")),
+    ("medium", "Persistence (schtasks / scheduled task / Run key)", re.compile(r"(?i)schtasks|new-scheduledtask|currentversion\\+run")),
+    ("low", "Creates a .NET object (New-Object)", re.compile(r"(?i)new-object")),
+    ("low", "Host/user enumeration", re.compile(r"(?i)env:computername|\bwhoami\b|\[environment\]::")),
+]
+
+
+def _ps_printable_ratio(s: str) -> float:
+    if not s: return 0.0
+    ok = sum(1 for c in s if c in "\t\n\r" or 32 <= ord(c) < 127 or ord(c) > 160)
+    return ok / len(s)
+
+
+def _ps_b64_bytes(tok: str):
+    import base64
+    t = re.sub(r"\s+", "", tok or "")
+    if len(t) < 8: return None
+    try:
+        return base64.b64decode(t + "=" * ((-len(t)) % 4), validate=False)
+    except Exception:
+        return None
+
+
+def _ps_bytes_to_text(raw):
+    if not raw: return None
+    if len(raw) >= 4 and raw[1::2].count(0) > len(raw) // 4:          # looks like UTF-16LE
+        try:
+            s = raw.decode("utf-16-le")
+            if _ps_printable_ratio(s) > 0.85: return s
+        except Exception:
+            pass
+    for enc in ("utf-8", "latin-1"):
+        try:
+            s = raw.decode(enc)
+            if _ps_printable_ratio(s) > 0.85: return s
+        except Exception:
+            pass
+    return None
+
+
+def _ps_chr(tok: str) -> str:
+    try:
+        return "'" + chr(int(tok, 0)).replace("'", "''") + "'"
+    except Exception:
+        return "[char]" + tok
+
+
+def _ps_pass_enc(s):
+    m = re.search(r"(?i)(?:-e(?:nc(?:odedcommand)?|c)?)\s+([A-Za-z0-9+/=]{20,})", s)
+    if not m: return s, None
+    txt = _ps_bytes_to_text(_ps_b64_bytes(m.group(1)))
+    if not txt: return s, None
+    return s[:m.start()] + txt + s[m.end():], "Decoded -EncodedCommand (Base64/UTF-16LE)"
+
+
+def _ps_pass_frombase64(s):
+    import zlib
+    m = re.search(r"(?i)frombase64string\(\s*['\"]([A-Za-z0-9+/=\s]{16,})['\"]\s*\)", s)
+    if not m: return s, None
+    raw = _ps_b64_bytes(m.group(1))
+    if raw is None: return s, None
+    note, decoded = "Decoded FromBase64String", None
+    ctx = s[max(0, m.start() - 160):m.start()]
+    if raw[:2] == b"\x1f\x8b" or re.search(r"(?i)gzip", ctx):
+        try:
+            decoded = zlib.decompress(raw, 16 + 15); note = "Decoded FromBase64String + Gzip"
+        except Exception:
+            decoded = None
+    if decoded is None and re.search(r"(?i)deflate", ctx):
+        try:
+            decoded = zlib.decompress(raw, -15); note = "Decoded FromBase64String + Deflate"
+        except Exception:
+            decoded = None
+    txt = _ps_bytes_to_text(decoded if decoded is not None else raw)
+    if not txt: return s, None
+    return s[:m.start()] + txt + s[m.end():], note
+
+
+def _ps_pass_backtick(s):
+    new = re.sub(r"`(?![nrtbav0`])", "", s)
+    return (new, "Removed obfuscation backticks") if new != s else (s, None)
+
+
+def _ps_pass_char(s):
+    new = re.sub(r"(?i)\[char\]\s*(0x[0-9a-f]+|\d+)", lambda m: _ps_chr(m.group(1)), s)
+
+    def arr(m):
+        nums = re.findall(r"0x[0-9a-fA-F]+|\d+", m.group(1))
+        try:
+            return "'" + "".join(chr(int(n, 0)) for n in nums).replace("'", "''") + "'"
+        except Exception:
+            return m.group(0)
+
+    new = re.sub(r"(?i)\[char\[\]\]\s*\(([0-9xa-f,\s]+)\)", arr, new)
+    return (new, "Decoded [char] codes") if new != s else (s, None)
+
+
+def _ps_pass_format(s):
+    def repl(m):
+        tmpl, argstr = m.group("t"), m.group("a")
+        vals = [a or b or c for a, b, c in re.findall(r"'([^']*)'|\"([^\"]*)\"|(-?\d+)", argstr)]
+        out = tmpl
+        for i, v in enumerate(vals):
+            out = out.replace("{" + str(i) + "}", v)
+        return "'" + out + "'"
+
+    pat = re.compile(r"""['"](?P<t>[^'"]*\{\d+\}[^'"]*)['"]\s*-f\s*(?P<a>(?:\s*(?:'[^']*'|"[^"]*"|-?\d+)\s*,?)+)""")
+    new = pat.sub(repl, s)
+    return (new, "Resolved -f format operator") if new != s else (s, None)
+
+
+def _ps_pass_concat(s):
+    new = re.sub(r"'([^'\\]*)'\s*\+\s*'([^'\\]*)'", lambda m: "'" + m.group(1) + m.group(2) + "'", s)
+    new = re.sub(r'"([^"\\]*)"\s*\+\s*"([^"\\]*)"', lambda m: '"' + m.group(1) + m.group(2) + '"', new)
+    return (new, "Joined concatenated strings") if new != s else (s, None)
+
+
+def _ps_pass_replace(s):
+    def repl(m):
+        return "'" + m.group(1).replace(m.group(2), m.group(3)) + "'"
+
+    new = re.sub(r"'([^']*)'\.replace\(\s*'([^']*)'\s*,\s*'([^']*)'\s*\)", repl, s, flags=re.I)
+    return (new, "Applied .Replace()") if new != s else (s, None)
+
+
+def _ps_pass_b64_blob(s):
+    for m in re.finditer(r"[A-Za-z0-9+/]{40,}={0,2}", s):
+        txt = _ps_bytes_to_text(_ps_b64_bytes(m.group(0)))
+        if txt and _ps_printable_ratio(txt) > 0.95 and (" " in txt or re.search(r"(?i)iex|http|char|invoke|-f\b", txt)):
+            return s[:m.start()] + txt + s[m.end():], "Decoded a Base64 blob"
+    return s, None
+
+
+def deobfuscate_powershell(text: str, max_rounds: int = 25) -> dict:
+    """Peel common PowerShell obfuscation layers (Base64/-enc, Gzip/Deflate,
+    concatenation, -f format, [char] codes, backticks, .Replace) until stable,
+    then extract IOCs and flag suspicious behaviour. Best-effort, static only."""
+    original = text or ""
+    s = original
+    passes = [_ps_pass_enc, _ps_pass_frombase64, _ps_pass_backtick, _ps_pass_char,
+              _ps_pass_format, _ps_pass_concat, _ps_pass_replace, _ps_pass_b64_blob]
+    layers = []
+    for _ in range(max_rounds):
+        changed = False
+        for p in passes:
+            s2, note = p(s)
+            if note and s2 != s and len(s2) < 400000:
+                layers.append(note); s = s2; changed = True
+        if not changed:
+            break
+    iocs = extract_iocs(s)
+    flags = [(lvl, msg) for lvl, msg, rx in _PS_SUSPICIOUS if rx.search(s) or rx.search(original)]
+    grouped = []
+    for l in layers:
+        if grouped and grouped[-1][0] == l:
+            grouped[-1][1] += 1
+        else:
+            grouped.append([l, 1])
+    return {"original_len": len(original), "decoded": s, "changed": s != original,
+            "layers": [{"method": m, "count": c} for m, c in grouped],
+            "iocs": iocs, "ioc_total": sum(len(v) for v in iocs.values()),
+            "flags": [{"level": l, "message": m} for l, m in flags]}
+
+
+def action_psdeobf(text: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  POWERSHELL DEOBFUSCATOR{C.RESET} {C.GRAY}— peel Base64/-enc, Gzip, concat, [char], backticks{C.RESET}\n")
+    if text is None:
+        print(f"  {C.GRAY}Paste the script; an empty line ends it.{C.RESET}")
+        lines = []
+        while True:
+            line = prompt("")
+            if line in ("", "0") or _INPUT_CLOSED: break
+            lines.append(line)
+        text = "\n".join(lines)
+        if not text: return
+    d = deobfuscate_powershell(text)
+    if d["layers"]:
+        print(f"  {C.BOLD}Layers peeled:{C.RESET}")
+        for l in d["layers"]:
+            print(f"    {C.CYAN}{l['method']}{C.RESET}" + (f" {C.GRAY}×{l['count']}{C.RESET}" if l["count"] > 1 else ""))
+    else:
+        print(f"  {C.GRAY}No known obfuscation layer detected.{C.RESET}")
+    print(f"\n  {C.BOLD}Deobfuscated:{C.RESET}\n")
+    for line in d["decoded"].splitlines() or [d["decoded"]]:
+        print(f"    {line}")
+    if d["flags"]:
+        print(f"\n  {C.BOLD}Suspicious:{C.RESET}")
+        for f in d["flags"]:
+            col = C.RED if f["level"] == "high" else (C.YELLOW if f["level"] == "medium" else C.GRAY)
+            print(f"    {col}[{f['level']}]{C.RESET} {f['message']}")
+    if d["ioc_total"]:
+        print(f"\n  {C.GRAY}{d['ioc_total']} IOC(s): " +
+              ", ".join(defang(v) for vs in d["iocs"].values() for v in vs) + f"{C.RESET}")
+    pause()
 
 
 def action_iocs(text: Optional[str] = None):
@@ -8929,6 +9142,7 @@ nav.side button:hover{padding-left:16px}
   <div class="nav-group" data-desc="What you've already found: links, files, data">Analysis</div>
   <button data-tab="webcheck" data-desc="Real issues on a website, with evidence"><svg class="i"><use href="#i-scan"/></svg>Website scanner</button>
   <button data-tab="ioc" data-desc="IPs, domains, hashes, CVEs from text"><svg class="i"><use href="#i-shield"/></svg>IOC extractor</button>
+  <button data-tab="psdeobf" data-desc="Peel Base64/-enc, Gzip, concat obfuscation from a PowerShell script"><svg class="i"><use href="#i-code"/></svg>PowerShell deobfuscator</button>
   <button data-tab="url" data-desc="Suspicious link? Phishing signs, risk"><svg class="i"><use href="#i-link"/></svg>URL analyzer</button>
   <button data-tab="exif" data-desc="Image metadata: camera, date, GPS"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
   <button data-tab="reverse-image" data-desc="Reverse image search: Google, TinEye, Yandex, Bing"><svg class="i"><use href="#i-search"/></svg>Image search</button>
@@ -9165,6 +9379,18 @@ nav.side button:hover{padding-left:16px}
   <p class="msg" id="ioc-msg"></p>
   <div class="acts" id="ioc-acts"></div>
   <div id="ioc-out"></div>
+</section>
+
+<section id="tab-psdeobf" hidden>
+  <div class="sec-head"><h2>PowerShell deobfuscator</h2>
+    <p>Paste an obfuscated PowerShell one-liner or script. It peels common layers — -EncodedCommand / Base64 (UTF-16LE), Gzip/Deflate, string concatenation, the -f format operator, [char] codes, backticks and .Replace() — then flags suspicious behaviour and extracts IOCs. Static only: nothing is run.</p></div>
+  <div class="panel">
+    <label for="psd-text">PowerShell</label>
+    <textarea id="psd-text" rows="6" placeholder="powershell -nop -w hidden -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoA… " spellcheck="false"></textarea>
+  </div>
+  <p class="msg" id="psd-msg"></p>
+  <div class="acts" id="psd-acts"></div>
+  <div id="psd-out"></div>
 </section>
 
 <section id="tab-url" hidden>
@@ -11249,7 +11475,7 @@ async function loadIp() {
 async function loadIocs() {
   const text = $("ioc-text").value, out = $("ioc-out"), msg = $("ioc-msg"), acts = $("ioc-acts"), t = ticket("ioc");
   if (!text.trim()) { out.replaceChildren(); acts.replaceChildren(); msg.textContent = ""; return; }
-  if (text.length > 15000) { msg.className = "msg"; msg.textContent = "Csak az első 15 000 karaktert dolgozom fel."; }
+  if (text.length > 15000) { msg.className = "msg"; msg.textContent = "Only the first 15,000 characters are processed."; }
   try {
     const d = await api(`/api/iocs?text=${enc(text.slice(0, 15000))}`);
     if (stale("ioc", t)) return;
@@ -11279,9 +11505,47 @@ async function loadIocs() {
     acts.append(df, dl);
   } catch (e) { if (!stale("ioc", t)) { msg.className = "msg"; msg.textContent = e.message; } }
 }
+async function loadPsdeobf() {
+  const text = $("psd-text").value, out = $("psd-out"), msg = $("psd-msg"), acts = $("psd-acts"), t = ticket("psd");
+  if (!text.trim()) { out.replaceChildren(); acts.replaceChildren(); msg.textContent = ""; return; }
+  const capped = text.slice(0, 40000);
+  try {
+    const d = await api(`/api/psdeobf?text=${enc(capped)}`);
+    if (stale("psd", t)) return;
+    out.replaceChildren(); acts.replaceChildren();
+    const layerN = d.layers.reduce((n, l) => n + l.count, 0);
+    msg.className = "msg okmsg";
+    msg.textContent = d.changed ? `Peeled ${layerN} layer${layerN > 1 ? "s" : ""}` : "No known obfuscation layer detected.";
+    if (d.layers.length) {
+      const lc = el("div", "card"); lc.appendChild(el("div", "cat", "Layers peeled"));
+      const ul = el("ul", "issues");
+      for (const l of d.layers) ul.appendChild(el("li", "ok", l.method + (l.count > 1 ? ` ×${l.count}` : "")));
+      lc.appendChild(ul); out.appendChild(lc);
+    }
+    const dc = el("div", "card"); dc.appendChild(el("div", "cat", "Deobfuscated"));
+    dc.appendChild(el("pre", "wrap", d.decoded));
+    const da = el("div", "acts"); da.appendChild(copyBtn(d.decoded)); dc.appendChild(da);
+    out.appendChild(dc);
+    if (d.flags.length) {
+      const fc = el("div", "card"); fc.appendChild(el("div", "cat", "Suspicious"));
+      const ul = el("ul", "issues"); renderIssues(ul, d.flags, false);
+      fc.appendChild(ul); out.appendChild(fc);
+    }
+    if (d.ioc_total) {
+      const ic = el("div", "card"); ic.appendChild(el("div", "cat", `IOCs · ${d.ioc_total}`));
+      ic.appendChild(caution());
+      for (const g of d.iocs) {
+        ic.appendChild(el("div", "", `${g.label} · ${g.values.length}`));
+        if (IOC_URL[g.type]) ic.appendChild(linkList(g.values, IOC_URL[g.type]));
+        else ic.appendChild(el("pre", "wrap", g.values.join("\n")));
+      }
+      out.appendChild(ic);
+    }
+  } catch (e) { if (!stale("psd", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+}
 function renderIssues(ul, issues, showOk) {
   ul.replaceChildren();
-  if (!issues.length && showOk) { ul.appendChild(el("li", "ok", "Nem találtam hibát.")); return; }
+  if (!issues.length && showOk) { ul.appendChild(el("li", "ok", "No issues found.")); return; }
   for (const i of issues) ul.appendChild(el("li", i.level, i.message));
 }
 async function loadLint() {
@@ -12113,6 +12377,7 @@ async function init() {
   $("hash-text").addEventListener("input", () => { $("hash-file").value = ""; debounce("hash", loadHashText); });
   $("hash-file").addEventListener("change", () => { $("hash-text").value = ""; hashFile(); });
   $("ioc-text").addEventListener("input", () => debounce("ioc", loadIocs));
+  $("psd-text").addEventListener("input", () => debounce("psd", loadPsdeobf));
   document.querySelectorAll("input[name=cd-mode]").forEach((r) => r.addEventListener("change", loadCodec));
   $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); loadTypo(); loadPhone(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
   loadDorks();
@@ -12363,6 +12628,13 @@ def web_route(path: str):
         return js({"types": [{"key": k, "label": l} for k, l in IOC_TYPES], "iocs": found,
                    "defanged": defang(text), "refanged": refang(text),
                    "total": sum(len(v) for v in found.values())})
+    if route == "/api/psdeobf":
+        text = (qs.get("text", [""])[0] or "")[:40000]
+        d = deobfuscate_powershell(text)
+        return js({"decoded": d["decoded"], "changed": d["changed"], "layers": d["layers"],
+                   "flags": d["flags"], "ioc_total": d["ioc_total"],
+                   "iocs": [{"type": k, "label": l, "values": d["iocs"][k]}
+                            for k, l in IOC_TYPES if d["iocs"][k]]})
     if route == "/api/lint":
         q = (qs.get("q", [""])[0] or "")[:4000]
         return js({"q": q, "issues": [{"level": l, "message": m} for l, m in lint_dork(q)]})
@@ -13591,6 +13863,11 @@ def cli_main():
         if not any(extract_iocs(text).values()):
             warn("Nem találtam indikátort."); return 1
         action_iocs(text); return 0
+    if cmd == "--psdeobf":
+        if len(args) < 2: err("The --psdeobf option needs a script (or - for standard input)."); return 1
+        text = sys.stdin.read() if args[1:] == ["-"] else " ".join(args[1:])
+        action_psdeobf(text)
+        return 2 if any(f["level"] == "high" for f in deobfuscate_powershell(text)["flags"]) else 0
     if cmd in ("--lint", "--url", "--hash"):
         if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
         val = " ".join(args[1:])
