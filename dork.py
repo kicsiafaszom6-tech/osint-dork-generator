@@ -124,21 +124,21 @@ USECASES = [
 ]
 
 WORKFLOW = [
-    ("Precíz lekérdezés a Generatorral", "Válaszd ki a célt, az eszköz kezeli a szintaxist."),
-    ("Futtatás a Google-ben", "Illeszd be a generált lekérdezést."),
-    ("Továbbítás Multi-Search Launcherrel", "theosintvault.io/multi-search-launcher.html"),
-    ("Bizonyíték rögzítése Bookmarklet Library-vel", "theosintvault.io/osint-bookmarklet-library.html"),
-    ("Dokumentálás Report Composerben", "theosintvault.io/report-composer.html"),
+    ("Precise query with the Generator", "Pick the target; the tool handles the syntax."),
+    ("Run it in Google", "Paste the generated query."),
+    ("Forward it with the Multi-Search Launcher", "theosintvault.io/multi-search-launcher.html"),
+    ("Capture evidence with the Bookmarklet Library", "theosintvault.io/osint-bookmarklet-library.html"),
+    ("Document it in the Report Composer", "theosintvault.io/report-composer.html"),
 ]
 
 METHODOLOGY = [
-    ("01 · SOURCING", "Forrásolás", "Saját, valós munkában használt, vagy megbízható gyakorló által ajánlott eszközök. Nincs tömeges import."),
-    ("02 · TESTING", "Tesztelés", "Ismert teszt-célon futtatás: visszaadja-e amit állít, nincs-e rejtett fizetés, nem gyűjti-e a lekérdezést."),
-    ("03 · OMERTÀ", "Verdiktek", "Confirmed = pozitív egyezés. Uncertain = valós jelzés, nem elég. Manual = kézi ellenőrzés."),
-    ("04 · OSINT GRID", "Hivatalos források", "Kormányzati és köznyilvántartási források, működő URL ellenőrzéssel."),
-    ("05 · MONEY", "Pénz", "Nincs szponzorált elhelyezés. A rangsor nem eladó."),
-    ("06 · PRIVACY", "Adatvédelem", "Nincs harmadik féltől származó analitika. Minden kliensoldalon fut."),
-    ("07 · CORRECTIONS", "Javítások", "Hibás link/állítás jelezhető. Ellenőrzött javítás a következő körben."),
+    ("01 · SOURCING", "Sourcing", "Tools used in real work of my own, or recommended by a trusted practitioner. No bulk import."),
+    ("02 · TESTING", "Testing", "Run against a known test target: does it return what it claims, is there a hidden paywall, does it harvest the query."),
+    ("03 · OMERTÀ", "Verdicts", "Confirmed = positive match. Uncertain = a real signal, not enough. Manual = manual verification."),
+    ("04 · OSINT GRID", "Official sources", "Government and public-record sources, with a working-URL check."),
+    ("05 · MONEY", "Money", "No sponsored placement. The ranking is not for sale."),
+    ("06 · PRIVACY", "Privacy", "No third-party analytics. Everything runs client-side."),
+    ("07 · CORRECTIONS", "Corrections", "Broken links/claims can be reported. Verified fixes in the next round."),
 ]
 
 # ══════════════════════════════════════════════════════
@@ -177,55 +177,55 @@ OSINT_FRAMEWORK = [
 
 OSINT_TOOLS = [
     ("Shodan Search Engine", "https://www.shodan.io", "Infra / Recon",
-        "Domain, IP, port, device és IT-infrastruktúra részletek."),
+        "Domain, IP, port, device and IT-infrastructure details."),
     ("DomainTools WHOIS", "https://whois.domaintools.com", "Infra / Recon",
-        "Domain és IP részletes adatok (WHOIS, DNS)."),
+        "Detailed domain and IP data (WHOIS, DNS)."),
     ("ZoomEye", "https://www.zoomeye.org", "Infra / Recon",
-        "Kívülről elérhető eszközök, OS + verzió, geolokáció."),
+        "Externally reachable devices, OS + version, geolocation."),
     ("Have I Been Pwned", "https://haveibeenpwned.com", "Credentials",
-        "Fiókok, jelszavak, telefonszámok ellenőrzése."),
+        "Check accounts, passwords, phone numbers."),
     ("Dehashed", "https://www.dehashed.com", "Credentials",
-        "Fiókok, jelszavak, jelszó-hashek."),
+        "Accounts, passwords, password hashes."),
     ("MaxMind", "https://www.maxmind.com", "Reputation",
-        "E-mail reputáció, IP geolokáció, VPN/proxy."),
+        "E-mail reputation, IP geolocation, VPN/proxy."),
     ("Abuse.ch", "https://abuse.ch", "Threat Intel",
-        "Botnet-interakció, kompromittálódási azonosítók."),
+        "Botnet interaction, indicators of compromise."),
     ("AlienVault OTX", "https://otx.alienvault.com", "Threat Intel",
-        "Kompromittálódási azonosítók, botnet-kapcsolatok."),
+        "Indicators of compromise, botnet connections."),
     ("GreyNoise", "https://www.greynoise.io", "Threat Intel",
-        "Intranet-eszközök botnet-interakciójának detektálása."),
+        "Detect intranet devices interacting with botnets."),
     ("Wigle", "https://wigle.net", "Wireless",
-        "Vezeték nélküli hálózatok keresése és lokalizálása."),
+        "Search for and locate wireless networks."),
     ("Hunter", "https://hunter.io", "Identity / Email",
-        "Erőforrások céges e-mail regisztrációval."),
+        "Resources registered with corporate e-mail."),
     ("Master Name", "https://www.mastername.ru", "Domain Defense",
-        "A célhoz hasonló szabad/foglalt domainek."),
+        "Free/taken domains similar to the target."),
     ("Website Informer", "https://website.informer.com", "Infra / Recon",
-        "Webhely-részletek: kapcsolattartók, IP-címek."),
+        "Website details: contacts, IP addresses."),
     ("Cert Spotter", "https://sslmate.com/certspotter", "Certificates",
-        "Tanúsítvány-ellenőrzés: helyettesítés, visszavonás."),
+        "Certificate check: substitution, revocation."),
     ("VirusTotal", "https://www.virustotal.com", "File / Link",
-        "Adathalász linkek és fájlok ellenőrzése."),
+        "Check phishing links and files."),
     ("SpiderFoot", "https://www.spiderfoot.net", "Automation",
-        "Cél-domain/IP keresése: szolgáltatások, szoftververziók."),
+        "Search a target domain/IP: services, software versions."),
     ("Maltego", "https://www.maltego.com", "Automation",
-        "Automatizált OSINT-gráf építés."),
+        "Automated OSINT graph building."),
     ("theHarvester", "https://www.kali.org/tools/theharvester", "Automation",
-        "E-mailek, subdomainek, hostok, alkalmazotti nevek."),
+        "E-mails, subdomains, hosts, employee names."),
 ]
 
 PAPER_RECS = [
-    "IDPS, firewall, SIEM beállítása intranet-szkennelés detektálására.",
-    "Rendszeres intranet sebezhetőség-szkennelés.",
-    "Intranet-topológia és IT-infrastruktúra rendszeres elemzése.",
-    "Többfaktoros hitelesítés (MFA) + jelszókísérletek korlátozása.",
-    "E-mail biztonság + URL-validáció (rövidített linkek is).",
-    "Kívülről elérhető információ minimalizálása.",
-    "Megtévesztő rendszer üzemeltetése.",
-    "Social media feltöltések kontrollja/szűrése.",
-    "A sajáthoz hasonló domainek lefoglalása.",
-    "Internet-erőforrások reputációjának figyelése.",
-    "Folyamatos munkatárs-képzés social engineering ellen.",
+    "Configure IDPS, firewall and SIEM to detect intranet scanning.",
+    "Regular intranet vulnerability scanning.",
+    "Regular analysis of intranet topology and IT infrastructure.",
+    "Multi-factor authentication (MFA) + limiting password attempts.",
+    "E-mail security + URL validation (including shortened links).",
+    "Minimize externally reachable information.",
+    "Operate a deception system.",
+    "Control/filter social-media uploads.",
+    "Register domains similar to your own.",
+    "Monitor the reputation of internet resources.",
+    "Ongoing staff training against social engineering.",
 ]
 
 # ══════════════════════════════════════════════════════
@@ -255,100 +255,100 @@ BOOK_CHAPTERS = [
 ]
 
 TI_TYPES = [
-    ("Strategic", "Board / felső vezetés", "Hosszú távú: fenyegetések, geopolitika, megfelelés (HIPAA, PCI DSS)."),
-    ("Tactical", "Architect / admin", "TTP-k, malware-családok, phishing, exploit-kitek."),
-    ("Operational", "Defenders", "Konkrét támadás: támadóprofil, motiváció, idővonal."),
-    ("Technical", "SOC / IR", "IOC-k: rosszindulatú IP-k, hash-ek, domainek."),
+    ("Strategic", "Board / senior management", "Long-term: threats, geopolitics, compliance (HIPAA, PCI DSS)."),
+    ("Tactical", "Architect / admin", "TTPs, malware families, phishing, exploit kits."),
+    ("Operational", "Defenders", "A specific attack: attacker profile, motivation, timeline."),
+    ("Technical", "SOC / IR", "IOCs: malicious IPs, hashes, domains."),
 ]
 
 TI_LIFECYCLE = [
-    ("1. Planning", "Intelligence requirements, risk profile, védendő assetek."),
-    ("2. Collection", "Logok, ingyenes TI feedek (OTX, Phishtank), kereskedelmi platformok, OSINT, darknet."),
-    ("3. Processing", "Nyers adat → strukturált információ."),
-    ("4. Analysis", "Malware-elemzés, IOC-elemzés, emberi interpretáció."),
-    ("5. Dissemination", "Jelentés stakeholdereknek."),
-    ("6. Feedback", "Hiányosságok azonosítása, következő kör javítása."),
+    ("1. Planning", "Intelligence requirements, risk profile, assets to protect."),
+    ("2. Collection", "Logs, free TI feeds (OTX, Phishtank), commercial platforms, OSINT, darknet."),
+    ("3. Processing", "Raw data -> structured information."),
+    ("4. Analysis", "Malware analysis, IOC analysis, human interpretation."),
+    ("5. Dissemination", "Reporting to stakeholders."),
+    ("6. Feedback", "Identify gaps, improve the next round."),
 ]
 
 PYRAMID_OF_PAIN = [
-    ("Hash value", "Könnyen módosítható — legalacsonyabb érték."),
-    ("IP address", "Geolokáció — VPN/TOR mögé rejthető."),
-    ("Domain name", "C2 / phishing infrastruktúra."),
-    ("Network/host artifacts", "Logok, forgalmi minták, konfig."),
-    ("Tools", "Exploit-kitek, Mimikatz."),
-    ("TTP", "Legnehezebb megkerülni."),
+    ("Hash value", "Easily changed — the lowest value."),
+    ("IP address", "Geolocation — can be hidden behind VPN/TOR."),
+    ("Domain name", "C2 / phishing infrastructure."),
+    ("Network/host artifacts", "Logs, traffic patterns, config."),
+    ("Tools", "Exploit kits, Mimikatz."),
+    ("TTP", "Hardest to work around."),
 ]
 
 KILL_CHAIN = ["Reconnaissance", "Weaponization", "Delivery", "Exploitation",
     "Installation", "Command and Control", "Action on Objectives"]
 
 TI_SHARING = [
-    ("STIX", "Structured Threat Information Expression — fenyegetés-adatok strukturált leírása."),
-    ("CybOX", "Cyber Observable Expression — megfigyelhető kiber-adatok leírása."),
-    ("TAXII", "Trusted Automated Exchange of Indicator Information — biztonságos IOC-csere."),
+    ("STIX", "Structured Threat Information Expression — structured description of threat data."),
+    ("CybOX", "Cyber Observable Expression — description of observable cyber data."),
+    ("TAXII", "Trusted Automated Exchange of Indicator Information — secure IOC exchange."),
 ]
 
 TI_FREE_SOURCES = [
-    ("AlienVault OTX", "https://otx.alienvault.com", "Nyílt fenyegetés-csere platform."),
-    ("Phishtank", "https://www.phishtank.com", "Adathalász URL-ek gyűjteménye."),
-    ("OpenCTI", "https://github.com/OpenCTI-Platform/opencti", "TI-vizualizáció (open source)."),
-    ("AbuseIPDB", "https://www.abuseipdb.com", "Rosszindulatú IP-k jelentése."),
-    ("Binary Defense Artillery", "https://www.binarydefense.com/banlist.txt", "Ingyenes TI feed."),
-    ("Mimikatz", "https://github.com/gentilkiwi/mimikatz", "Hitelesítő adat kinyerése (támadói eszköz)."),
+    ("AlienVault OTX", "https://otx.alienvault.com", "Open threat-exchange platform."),
+    ("Phishtank", "https://www.phishtank.com", "A collection of phishing URLs."),
+    ("OpenCTI", "https://github.com/OpenCTI-Platform/opencti", "TI visualization (open source)."),
+    ("AbuseIPDB", "https://www.abuseipdb.com", "Reporting of malicious IPs."),
+    ("Binary Defense Artillery", "https://www.binarydefense.com/banlist.txt", "A free TI feed."),
+    ("Mimikatz", "https://github.com/gentilkiwi/mimikatz", "Credential extraction (attacker tool)."),
 ]
 
 TRACKING_METHODS = [
-    ("IP Address", "Geolokáció, szolgáltató, szervezeti hovatartozás."),
-    ("Cookies", "Session-, tracking- és third-party cookie-k."),
-    ("ETag", "Cache-alapú követés — cookie-törlés után is működik."),
-    ("Browser Fingerprinting", "User-agent, képernyő, fontok, pluginok, canvas."),
+    ("IP Address", "Geolocation, ISP, organizational affiliation."),
+    ("Cookies", "Session, tracking and third-party cookies."),
+    ("ETag", "Cache-based tracking — works even after clearing cookies."),
+    ("Browser Fingerprinting", "User-agent, screen, fonts, plugins, canvas."),
 ]
 
 TRACKING_COUNTERMEASURES = [
-    ("OS védelem", "Frissítés, full-disk encryption, elkülönített VM."),
-    ("Biztonságos böngészés", "HTTPS-only, privát mód, NoScript, uBlock, DoH."),
-    ("Anti-tracking", "Cookie-törlés, Privacy Badger, Canvas Blocker, UA-switcher."),
-    ("Anonimitás", "TOR Browser, VPN+TOR, Tails / Whonix."),
+    ("OS protection", "Updates, full-disk encryption, an isolated VM."),
+    ("Safe browsing", "HTTPS-only, private mode, NoScript, uBlock, DoH."),
+    ("Anti-tracking", "Clearing cookies, Privacy Badger, Canvas Blocker, UA switcher."),
+    ("Anonymity", "TOR Browser, VPN+TOR, Tails / Whonix."),
 ]
 
 PRACTICAL_STEPS = [
-    ("Technical Investigation", "WHOIS, DNS, IP, headerek, robots.txt, sitemap.xml."),
-    ("Analytics and Tracking", "Google Analytics ID-k, Facebook Pixel (Bellingcat-módszer)."),
-    ("Website History", "Wayback Machine, archive.today (a Google cache 2024-ben megszűnt)."),
+    ("Technical Investigation", "WHOIS, DNS, IP, headers, robots.txt, sitemap.xml."),
+    ("Analytics and Tracking", "Google Analytics IDs, Facebook Pixel (Bellingcat method)."),
+    ("Website History", "Wayback Machine, archive.today (Google cache was discontinued in 2024)."),
     ("Subdomain Discovery", "crt.sh, SecurityTrails, Sublist3r, Amass."),
     ("Infrastructure Types & Versions", "Shodan, Censys, ZoomEye."),
-    ("Harvest Digital Files", "site:+filetype: dorkok, wget-mirror."),
-    ("File Metadata", "EXIF, PDF, Office-metaadat."),
+    ("Harvest Digital Files", "site:+filetype: dorks, wget mirror."),
+    ("File Metadata", "EXIF, PDF, Office metadata."),
     ("Metadata Tools", "ExifTool, FOCA, Metagoofil, PDFinfo, mat2, Metadata2Go."),
 ]
 
 METADATA_TOOLS = [
-    ("ExifTool", "https://exiftool.org", "Legteljesebb metadata-kinyerő."),
-    ("FOCA", "https://github.com/ElevenPaths/FOCA", "Metadata + hálózati topológia."),
-    ("Metagoofil", "https://github.com/laramies/metagoofil", "Domain-ről dokumentum-metaadat."),
-    ("PDFinfo", "https://poppler.freedesktop.org", "PDF-metaadat (poppler-utils)."),
-    ("mat2", "https://0xacab.org/jvoisin/mat2", "Metadata eltávolítása (anonimizálás)."),
-    ("Metadata2Go", "https://www.metadata2go.com", "Online metadata-viewer."),
+    ("ExifTool", "https://exiftool.org", "The most complete metadata extractor."),
+    ("FOCA", "https://github.com/ElevenPaths/FOCA", "Metadata + network topology."),
+    ("Metagoofil", "https://github.com/laramies/metagoofil", "Document metadata from a domain."),
+    ("PDFinfo", "https://poppler.freedesktop.org", "PDF metadata (poppler-utils)."),
+    ("mat2", "https://0xacab.org/jvoisin/mat2", "Metadata removal (anonymization)."),
+    ("Metadata2Go", "https://www.metadata2go.com", "Online metadata viewer."),
 ]
 
 AI_OSINT = [
-    ("Data Collection & Scraping", "Automatizált adatgyűjtés weboldalakról, API-król."),
-    ("Unstructured Text Analysis", "NLP: entitás-kinyerés, kapcsolatok."),
-    ("Multimedia Analysis", "Kép/videóelemzés, AI-generált tartalom detektálása."),
-    ("Content Summarization", "Hosszú szövegek automatikus összefoglalása."),
-    ("Social Network Analysis", "Gráf-alapú kapcsolatfeltárás."),
+    ("Data Collection & Scraping", "Automated data collection from websites and APIs."),
+    ("Unstructured Text Analysis", "NLP: entity extraction, relationships."),
+    ("Multimedia Analysis", "Image/video analysis, detecting AI-generated content."),
+    ("Content Summarization", "Automatic summarization of long texts."),
+    ("Social Network Analysis", "Graph-based relationship discovery."),
 ]
 
 SOCMINT = [
-    ("Privacy issues", "Személyes adatok, GDPR-megfelelés, etikai korlátok."),
-    ("OSINT roadmap", "Platform-specifikus lépések: FB, X, LinkedIn, Instagram, TikTok."),
-    ("Eszközök", "Maltego, Sociallinks, Twint (archivált), Instaloader, Sherlock."),
+    ("Privacy issues", "Personal data, GDPR compliance, ethical limits."),
+    ("OSINT roadmap", "Platform-specific steps: FB, X, LinkedIn, Instagram, TikTok."),
+    ("Tools", "Maltego, Sociallinks, Twint (archived), Instaloader, Sherlock."),
 ]
 
 WEB_LAYERS = [
-    ("Surface Web", "Indexelt, keresőmotorokkal elérhető."),
-    ("Deep Web", "Nem indexelt: adatbázisok, portálok, paywall-ok."),
-    ("Darknet", "Csak speciális szoftverrel (TOR, I2P, Freenet)."),
+    ("Surface Web", "Indexed, reachable with search engines."),
+    ("Deep Web", "Not indexed: databases, portals, paywalls."),
+    ("Darknet", "Only with special software (TOR, I2P, Freenet)."),
 ]
 
 TOR_SEARCH_ENGINES = [
@@ -359,17 +359,17 @@ TOR_SEARCH_ENGINES = [
 ]
 
 FORENSICS_PROCESS = [
-    ("1. Identification", "Digitális bizonyíték azonosítása."),
-    ("2. Preservation", "Bizonyíték megőrzése — hash, write-blocker, chain of custody."),
-    ("3. Analysis", "Adatok elemzése, idővonal, artefaktumok."),
-    ("4. Reporting", "Szakértői jelentés, bírósági felhasználhatóság."),
+    ("1. Identification", "Identifying digital evidence."),
+    ("2. Preservation", "Preserving evidence — hash, write-blocker, chain of custody."),
+    ("3. Analysis", "Analyzing data, timeline, artifacts."),
+    ("4. Reporting", "Expert report, admissibility in court."),
 ]
 
 OSINT_FOR_FORENSICS = [
-    ("Individual Intelligence", "Személyek nyilvános adatainak gyűjtése."),
-    ("Social Networking Sites", "Profilok, kapcsolatok, posztok, geolokáció."),
-    ("File Metadata", "EXIF, PDF, Office — idő, hely, szerző, eszköz."),
-    ("Darknet Credentials", "Szivárgott hitelesítő adatok keresése."),
+    ("Individual Intelligence", "Collecting people's public data."),
+    ("Social Networking Sites", "Profiles, connections, posts, geolocation."),
+    ("File Metadata", "EXIF, PDF, Office — time, place, author, device."),
+    ("Darknet Credentials", "Searching for leaked credentials."),
 ]
 
 LEGAL_APAC = [
@@ -383,7 +383,7 @@ LEGAL_APAC = [
 LEGAL_INTL = [
     ("APEC Privacy Framework", "https://www.apec.org/Publications/2017/08/APEC-Privacy-Framework-(2015)"),
     ("GDPR (EU)", "https://gdpr-info.eu"),
-    ("UNCTAD adatvédelem", "https://unctad.org/page/data-protection-and-privacy-legislation-worldwide"),
+    ("UNCTAD data protection", "https://unctad.org/page/data-protection-and-privacy-legislation-worldwide"),
 ]
 
 
@@ -515,7 +515,7 @@ def header():
         clear_screen()
     hr('═', color=C.CYAN)
     print(f"{C.BOLD}{C.CYAN}  THE OSINT VAULT {C.RESET}{C.GRAY}—{C.RESET} {C.BOLD}Google Dork Generator v{VERSION}{C.RESET}")
-    print(f"  {C.GRAY}CLI · Helyi futtatás · Khera 2024 + Stodelov 2022 · Kereső: {engine_name()}{C.RESET}")
+    print(f"  {C.GRAY}CLI · Local run · Khera 2024 + Stodelov 2022 · Engine: {engine_name()}{C.RESET}")
     hr('═', color=C.CYAN)
 
 
@@ -543,7 +543,7 @@ def pause(msg: str = "Enter..."):
         prompt(msg)
 
 
-def invalid(m="Érvénytelen választás."):
+def invalid(m="Invalid choice."):
     warn(m)
     pause()
 
@@ -561,24 +561,24 @@ def handle_dork(dork: str, desc: str = ""):
     print(f"\n{C.BOLD}Dork:{C.RESET} {C.CYAN}{dork}{C.RESET}")
     if desc: print(f"{C.GRAY}{desc}{C.RESET}")
     print()
-    if copy_to_clipboard(dork): ok("Vágólapra másolva.")
-    else: warn("Vágólap nem elérhető — másold kézzel.")
-    if prompt(f"Megnyitod: {engine_name()}? (i/n):").lower() in ("i", "igen", "y", "yes"):
-        if open_google(dork): ok("Böngésző megnyitva.")
-        else: warn("Nem sikerült böngészőt nyitni.")
-    pause("Enter a folytatáshoz...")
+    if copy_to_clipboard(dork): ok("Copied to clipboard.")
+    else: warn("Clipboard unavailable — copy it manually.")
+    if prompt(f"Open it: {engine_name()}? (y/n):").lower() in ("i", "igen", "y", "yes"):
+        if open_google(dork): ok("Browser opened.")
+        else: warn("Couldn't open a browser.")
+    pause("Enter to continue...")
 
 
 def action_dork_library():
     while True:
         header()
         total = sum(len(c[2]) for c in CATEGORIES)
-        print(f"{C.BOLD}  DORK LIBRARY — {total} példa{C.RESET}\n")
+        print(f"{C.BOLD}  DORK LIBRARY — {total} examples{C.RESET}\n")
         for i, (n, hu, items) in enumerate(CATEGORIES, 1):
             print(f"  {C.YELLOW}[{i}]{C.RESET} {C.BOLD}{n}{C.RESET} {C.GRAY}({hu}){C.RESET} — {len(items)}")
-        print(f"\n  {C.GRAY}[0]{C.RESET} Vissza")
+        print(f"\n  {C.GRAY}[0]{C.RESET} Back")
         hr()
-        ch = prompt("Kategória:")
+        ch = prompt("Category:")
         if ch == "0": return
         try:
             i = int(ch) - 1
@@ -596,7 +596,7 @@ def action_category(cat):
         for i, (dork, desc) in enumerate(items, 1):
             print(f"  {C.YELLOW}[{i}]{C.RESET} {C.CYAN}{dork}{C.RESET}")
             print(f"      {C.GRAY}{desc}{C.RESET}\n")
-        print(f"  {C.GRAY}[0]{C.RESET} Vissza")
+        print(f"  {C.GRAY}[0]{C.RESET} Back")
         hr()
         ch = prompt(f"Dork (0-{len(items)}):")
         if ch == "0": return
@@ -646,26 +646,26 @@ def build_query(site: str = "", filetype: str = "", intitle: str = "", inurl: st
 def action_builder():
     header()
     print(f"{C.BOLD}  CUSTOM DORK BUILDER{C.RESET}")
-    print(f"  {C.GRAY}Enter (vagy 0) = mező kihagyása.{C.RESET}\n")
+    print(f"  {C.GRAY}Enter (or 0) = skip the field.{C.RESET}\n")
     fields = {}
-    for key, label in (("site", "site: domain/aldomain (example.com)"),
+    for key, label in (("site", "site: domain/subdomain (example.com)"),
                        ("filetype", "filetype: (pdf/xlsx/docx/sql/env/log/txt/pptx/csv)"),
-                       ("intitle", "intitle: címben keresett szó (index of)"),
-                       ("inurl", "inurl: URL-ben keresett szó (admin)"),
-                       ("phrase", '"pontos kifejezés" (idézőjel nélkül)'),
-                       ("or_", "OR alternatíva"),
-                       ("exclude", "kizárandó szavak (-szó, vesszővel)"),
-                       ("extra", "extra szabad szöveg")):
+                       ("intitle", "intitle: word to find in the title (index of)"),
+                       ("inurl", "inurl: word to find in the URL (admin)"),
+                       ("phrase", '"exact phrase" (without quotes)'),
+                       ("or_", "OR alternative"),
+                       ("exclude", "words to exclude (-word, comma-separated)"),
+                       ("extra", "extra free text")):
         v = prompt(label + ":")
         fields[key] = "" if _INPUT_CLOSED else v
     q = build_query(**fields)
     if _INPUT_CLOSED and not q:
         return
     if not q:
-        warn("Üres lekérdezés."); pause("Enter..."); return
+        warn("Empty query."); pause("Enter..."); return
     print()
     hr()
-    print(f"{C.BOLD}Eredmény:{C.RESET}\n  {C.CYAN}{q}{C.RESET}")
+    print(f"{C.BOLD}Result:{C.RESET}\n  {C.CYAN}{q}{C.RESET}")
     for level, msg in lint_dork(q):
         (err if level == "error" else warn if level == "warn" else info)(msg)
     hr()
@@ -674,7 +674,7 @@ def action_builder():
 
 def action_operators():
     header()
-    print(f"{C.BOLD}  OPERÁTOR-REFERENCIA{C.RESET}\n")
+    print(f"{C.BOLD}  OPERATOR REFERENCE{C.RESET}\n")
     for op, ex, desc in OPERATORS:
         print(f"  {C.YELLOW}{op:<22}{C.RESET} {C.GRAY}{desc}{C.RESET}")
         print(f"  {C.CYAN}{ex}{C.RESET}\n")
@@ -691,7 +691,7 @@ def action_usecases():
 
 def action_workflow():
     header()
-    print(f"{C.BOLD}  NYOMOZÁSI LÁNC{C.RESET}\n")
+    print(f"{C.BOLD}  INVESTIGATION CHAIN{C.RESET}\n")
     for i, (t, d) in enumerate(WORKFLOW, 1):
         print(f"  {C.CYAN}({i}){C.RESET} {C.BOLD}{t}{C.RESET}")
         print(f"      {C.GRAY}{d}{C.RESET}\n")
@@ -700,7 +700,7 @@ def action_workflow():
 
 def action_methodology():
     header()
-    print(f"{C.BOLD}  METODOLÓGIA — „vetted”{C.RESET}\n")
+    print(f"{C.BOLD}  METHODOLOGY — vetted{C.RESET}\n")
     for n, t, d in METHODOLOGY:
         print(f"  {C.CYAN}{n}{C.RESET} {C.BOLD}{t}{C.RESET}")
         print(f"      {C.GRAY}{d}{C.RESET}\n")
@@ -711,32 +711,32 @@ def action_methodology():
 
 def action_help():
     header()
-    print(f"{C.BOLD}  SÚGÓ{C.RESET}\n")
+    print(f"{C.BOLD}  HELP{C.RESET}\n")
     b = os.path.basename(sys.argv[0])
     py = "python" if os.name == "nt" else "python3"
-    print(f"{C.CYAN}▸ Interaktív:{C.RESET} {py} {b}\n")
-    print(f"{C.CYAN}▸ CLI flagek:{C.RESET}")
+    print(f"{C.CYAN}▸ Interactive:{C.RESET} {py} {b}\n")
+    print(f"{C.CYAN}▸ CLI flags:{C.RESET}")
     rows = [
-        ("--list", "28 dork listázása"),
-        ("--category <Név|1-6>", "egy kategória (Identity/Document/Infra/Exposure/Records/Cloud)"),
-        ("--build", "interaktív dork builder"),
-        ("--search <dork>", "vágólapra másol + Google megnyit"),
-        ("--copy <dork>", "csak vágólap"),
-        ("--open <dork>", "csak böngésző"),
-        ("--operators", "operátor-referencia"),
-        ("--usecases", "high-value use case-ek"),
-        ("--workflow", "nyomozási lánc"),
-        ("--methodology", "metodológia & szerző"),
-        ("--examples", "példák"),
-        ("--selftest", "környezet-ellenőrzés"),
-        ("--tools", "18 OSINT eszköz (Stodelov)"),
+        ("--list", "list all 28 dorks"),
+        ("--category <Name|1-6>", "one category (Identity/Document/Infra/Exposure/Records/Cloud)"),
+        ("--build", "interactive dork builder"),
+        ("--search <dork>", "copy to clipboard + open Google"),
+        ("--copy <dork>", "clipboard only"),
+        ("--open <dork>", "browser only"),
+        ("--operators", "operator reference"),
+        ("--usecases", "high-value use cases"),
+        ("--workflow", "investigation chain"),
+        ("--methodology", "methodology & author"),
+        ("--examples", "examples"),
+        ("--selftest", "environment check"),
+        ("--tools", "18 OSINT tools (Stodelov)"),
         ("--mitre", "MITRE ATT&CK Recon (10)"),
         ("--framework", "OSINT Framework (32)"),
-        ("--recs", "11 ajánlás"),
+        ("--recs", "11 recommendations"),
         ("--paper", "Stodelov 2022 info"),
         ("--ti", "Threat Intelligence (Khera)"),
         ("--tracking", "Online tracking + counter"),
-        ("--practical", "8 gyakorlati OSINT lépés"),
+        ("--practical", "8 practical OSINT steps"),
         ("--metadata", "6 metadata tool"),
         ("--ai", "AI in OSINT"),
         ("--socmint", "SOCMINT"),
@@ -744,85 +744,85 @@ def action_help():
         ("--forensics", "Digital Forensics"),
         ("--legal", "Legal APAC"),
         ("--book", "Khera 2024 info"),
-        ("--target <domain>", "célzott dork-csomag (--list/--category/--export mellé is)"),
-        ("--recon <domain>", "passzív domain-recon linkek"),
-        ("--username <név>", "profil-linkek 14 platformon"),
-        ("--strip <kép> [kimenet]", "metaadat (EXIF, GPS, XMP, IPTC) törlése JPEG/PNG/WebP képből, minőségvesztés nélkül"),
-        ("--crypto <btc-vagy-eth-cím>", "Bitcoin vagy Ethereum cím lookup – egyenleg, tranzakciók"),
-        ("--ocr <kép> [--lang hun+eng]", "szöveges felismerés (OCR) képekből – Tesseract"),
-        ("--reverse-image <kép-vagy-URL>", "fordított képkeresés (Google, TinEye, Yandex, Bing)"),
-        ("--sun <lat,lon> <dátum> [óó:pp]", "nap állása és árnyékok egy helyen (mikor/hol készült a fotó)"),
-        ("--userscan <név> [--cat k]", "létezik-e a fiók ~600 oldalon (WhatsMyName-lista, valódi ellenőrzés)"),
-        ("--find <szó>", "keresés a dorkok és operátorok között"),
-        ("--export <fájl>", "mentés .txt/.md/.csv/.json fájlba"),
-        ("--engine <név>", "google / bing / ddg / yandex"),
-        ("--emails <név> <domain>", "lehetséges e-mail-címek + kereső dorkok"),
-        ("--decode <szöveg>", "Base64/URL/hex/bináris/HTML/JWT/ROT13 + hash-típus"),
-        ("--encode <szöveg>", "kódolás az összes formátumba"),
-        ("--iocs <szöveg|->", "IOC-k kinyerése (IP, domain, URL, e-mail, hash, CVE)"),
-        ("--defang / --refang", "indikátorok hatástalanítása / visszaállítása"),
-        ("--ip <cím|CIDR>", "IP típusa, hálózat-számítás, recon-linkek"),
-        ("--lint <dork>", "lekérdezés ellenőrzése (szintaxis, megszűnt operátorok)"),
-        ("--url <url>", "URL részekre bontása + adathalászat-jelek"),
-        ("--hash <fájl|szöveg|->", "MD5 / SHA-1 / SHA-256 / SHA-512"),
-        ("--typo <domain>", "elgépelt / megtévesztő domainváltozatok (typosquatting)"),
-        ("--phone <szám>", "telefonszám: formátumok, ország, dorkok"),
-        ("--exif <kép>", "EXIF: kamera, dátum, GPS + térképlinkek"),
-        ("--time <érték>", "időbélyeg: Unix, FILETIME, WebKit, ISO, e-mail dátum, most"),
-        ("--note <szöveg>", "bejegyzés a nyomozási naplóba (--notes: kiírja)"),
-        ("--webcheck <url>", "weboldal biztonsági ellenőrzése: csak ellenőrzött hibák, bizonyítékkal"),
-        ("--screenshot <url> [fájl]", "képernyőkép egy weboldalról (ingyenes külső szolgáltatás készíti)"),
-        ("--subdomains <domain>", "aldomainek tanúsítvány-naplókból (crt.sh)"),
-        ("--wayback <domain>", "Wayback Machine: első/utolsó mentés, évek, elfelejtett fájlok"),
-        ("--robots <url>", "robots.txt szabályok + sitemap URL-ek, érdekes útvonalak"),
-        ("--dns <domain>", "DNS-rekordok (A, AAAA, MX, NS, TXT, CAA, SOA) + DNSSEC"),
-        ("--mailsec <domain>", "e-mail-biztonság: SPF, DMARC, DKIM – hamisítható-e a feladó"),
-        ("--whois <domain|IP>", "regisztrációs adatok (RDAP): kor, lejárat, regisztrátor, IP-tulajdonos"),
-        ("--password", "jelszó erőssége + kiszivárgott-e (k-anonim HIBP-ellenőrzés)"),
-        ("--mailheaders <fájl|->", "e-mail fejléc: útvonal, küldő IP, SPF/DKIM/DMARC, adathalász-jelek"),
-        ("--geo <koordináta|link>", "koordináta-formátumok, Plus Code, 10 térkép, távolság"),
-        ("--crypto <cím>", "kriptó-cím: lánc, típus, ellenőrzőösszeg, böngészők"),
-        ("--iban <IBAN>", "IBAN-ellenőrzés, magyar bank és számlaszám"),
-        ("--imgsearch <kép-URL>", "fordított képkeresés 5 keresőben"),
-        ("--useragent <UA>", "User-Agent: böngésző, rendszer, eszköz, bot"),
-        ("--evidence <fájl> [leírás]", "bizonyíték-mentés: hash + metaadat manifest (.evidence.json)"),
-        ("--verify <manifest>", "ellenőrzi, hogy a fájl azóta nem változott"),
-        ("--archive <url>", "weboldal archiválása (Wayback, archive.today)"),
-        ("--report <domain> [fájl]", "teljes domain-riport Markdownban (WHOIS, DNS, e-mail, web, aldomainek, archívum)"),
-        ("--idtime <ID|link>", "létrehozás ideje Discord / X / Instagram / TikTok azonosítóból"),
-        ("--textinspect <szöveg|->", "láthatatlan karakterek, hasonmás betűk, rejtett szöveg, punycode"),
-        ("--takeover <domain>", "aldomain-átvétel: gazdátlan CNAME az összes aktív aldomainen"),
-        ("--tls <host>", "TLS-tanúsítvány: kiadó, lejárat, titkosítás, más domainek rajta"),
-        ("--favicon <url>", "favicon-lenyomat (mmh3): ugyanaz az ikon más szervereken"),
-        ("--emailcheck <cím>", "e-mail-cím: MX, fogad-e levelet, eldobható, szerepkör, Gravatar, keresések"),
-        ("--puzzle <szöveg|-> [--key K]", "rejtvény-labor: kódolások, Caesar, Atbash, Vigenère-törés, XOR, rúnák, PGP"),
-        ("--runes <szöveg> [--key K]", "Gematria Primus (Cicada 3301): rúna ↔ latin, prímösszegek, eltolások"),
-        ("--pgp <fájl|->", "PGP-blokk: aláíró kulcs, dátum, algoritmus, aláírt szöveg"),
-        ("--stego <fájl>", "szteganográfia: adat a fájl vége után, metaadat, beágyazott archívum, LSB"),
-        ("--doctor", "rendszerállapot: minden külső forrás + önteszt, automatikus javítás"),
-        ("--update", "frissítés a legújabb tesztelt verzióra (--check-update: csak ellenőrzés)"),
-        ("--totp-setup", "kétlépcsős belépés kulcsának létrehozása a webes felülethez"),
-        ("--serve", "webes felület (--host, --port; jelszó: OSINT_VAULT_PASSWORD)"),
-        ("--version", "verzió"),
-        ("-h, --help", "ez a súgó"),
+        ("--target <domain>", "targeted dork pack (also with --list/--category/--export)"),
+        ("--recon <domain>", "passive domain-recon links"),
+        ("--username <name>", "profile links on 14 platforms"),
+        ("--strip <image> [output]", "strip metadata (EXIF, GPS, XMP, IPTC) from a JPEG/PNG/WebP image, without quality loss"),
+        ("--crypto <btc-or-eth-address>", "Bitcoin or Ethereum address lookup - balance, transactions"),
+        ("--ocr <image> [--lang hun+eng]", "text recognition (OCR) from images - Tesseract"),
+        ("--reverse-image <image-or-URL>", "reverse image search (Google, TinEye, Yandex, Bing)"),
+        ("--sun <lat,lon> <date> [hh:mm]", "sun position and shadows at a place (when/where a photo was taken)"),
+        ("--userscan <name> [--cat k]", "whether the account exists on ~600 sites (WhatsMyName list, real check)"),
+        ("--find <word>", "search across the dorks and operators"),
+        ("--export <file>", "save to a .txt/.md/.csv/.json file"),
+        ("--engine <name>", "google / bing / ddg / yandex"),
+        ("--emails <name> <domain>", "likely e-mail addresses + search dorks"),
+        ("--decode <text>", "Base64/URL/hex/binary/HTML/JWT/ROT13 + hash type"),
+        ("--encode <text>", "encode into every format"),
+        ("--iocs <text|->", "extract IOCs (IP, domain, URL, e-mail, hash, CVE)"),
+        ("--defang / --refang", "defang / refang indicators"),
+        ("--ip <address|CIDR>", "IP type, network math, recon links"),
+        ("--lint <dork>", "check a query (syntax, removed operators)"),
+        ("--url <url>", "split a URL into parts + phishing signals"),
+        ("--hash <file|text|->", "MD5 / SHA-1 / SHA-256 / SHA-512"),
+        ("--typo <domain>", "mistyped / deceptive domain variants (typosquatting)"),
+        ("--phone <number>", "phone number: formats, country, dorks"),
+        ("--exif <image>", "EXIF: camera, date, GPS + map links"),
+        ("--time <value>", "timestamp: Unix, FILETIME, WebKit, ISO, e-mail date, now"),
+        ("--note <text>", "add an entry to the investigation journal (--notes: print it)"),
+        ("--webcheck <url>", "website security check: only verified issues, with evidence"),
+        ("--screenshot <url> [file]", "screenshot of a website (made by a free external service)"),
+        ("--subdomains <domain>", "subdomains from certificate logs (crt.sh)"),
+        ("--wayback <domain>", "Wayback Machine: first/last snapshot, years, forgotten files"),
+        ("--robots <url>", "robots.txt rules + sitemap URLs, interesting paths"),
+        ("--dns <domain>", "DNS records (A, AAAA, MX, NS, TXT, CAA, SOA) + DNSSEC"),
+        ("--mailsec <domain>", "e-mail security: SPF, DMARC, DKIM - can the sender be spoofed"),
+        ("--whois <domain|IP>", "registration data (RDAP): age, expiry, registrar, IP owner"),
+        ("--password", "password strength + whether it leaked (k-anonymous HIBP check)"),
+        ("--mailheaders <file|->", "e-mail header: route, sender IP, SPF/DKIM/DMARC, phishing signals"),
+        ("--geo <coordinate|link>", "coordinate formats, Plus Code, 10 maps, distance"),
+        ("--crypto <address>", "crypto address: chain, type, checksum, explorers"),
+        ("--iban <IBAN>", "IBAN check, (for Hungarian) bank and account number"),
+        ("--imgsearch <image-URL>", "reverse image search in 5 engines"),
+        ("--useragent <UA>", "User-Agent: browser, system, device, bot"),
+        ("--evidence <file> [description]", "evidence preservation: hash + metadata manifest (.evidence.json)"),
+        ("--verify <manifest>", "verify the file has not changed since"),
+        ("--archive <url>", "archive a website (Wayback, archive.today)"),
+        ("--report <domain> [file]", "full domain report in Markdown (WHOIS, DNS, e-mail, web, subdomains, archive)"),
+        ("--idtime <ID|link>", "creation time from a Discord / X / Instagram / TikTok ID"),
+        ("--textinspect <text|->", "invisible characters, look-alike letters, hidden text, punycode"),
+        ("--takeover <domain>", "subdomain takeover: dangling CNAME across all active subdomains"),
+        ("--tls <host>", "TLS certificate: issuer, expiry, cipher, other domains on it"),
+        ("--favicon <url>", "favicon fingerprint (mmh3): the same icon on other servers"),
+        ("--emailcheck <address>", "e-mail address: MX, accepts mail, disposable, role, Gravatar, searches"),
+        ("--puzzle <text|-> [--key K]", "puzzle lab: encodings, Caesar, Atbash, Vigenère cracking, XOR, runes, PGP"),
+        ("--runes <text> [--key K]", "Gematria Primus (Cicada 3301): rune <-> Latin, prime sums, shifts"),
+        ("--pgp <file|->", "PGP block: signing key, date, algorithm, signed text"),
+        ("--stego <file>", "steganography: data after the end of a file, metadata, embedded archive, LSB"),
+        ("--doctor", "system health: every external source + self-test, automatic repair"),
+        ("--update", "update to the latest tested version (--check-update: check only)"),
+        ("--totp-setup", "create the two-factor login key for the web interface"),
+        ("--serve", "web interface (--host, --port; password: OSINT_VAULT_PASSWORD)"),
+        ("--version", "version"),
+        ("-h, --help", "this help"),
     ]
     for flag, desc in rows:
         print(f"  {C.YELLOW}{flag:<22}{C.RESET} {C.GRAY}{desc}{C.RESET}")
     print(f"\n{C.CYAN}▸ Platform:{C.RESET} {platform.system()} {platform.release()}")
     print(f"{C.CYAN}▸ Python:{C.RESET} {sys.version.split()[0]}")
-    print(f"{C.CYAN}▸ Vágólap:{C.RESET} {'elérhető' if clipboard_available() else 'NEM'}")
+    print(f"{C.CYAN}▸ Clipboard:{C.RESET} {'available' if clipboard_available() else 'NO'}")
     pause("\nEnter...")
 
 
 def action_examples():
     header()
-    print(f"{C.BOLD}  PÉLDÁK{C.RESET}\n")
+    print(f"{C.BOLD}  EXAMPLES{C.RESET}\n")
     ex = [
-        ("Összes dork", "python dork.py --list"),
-        ("Exposure kategória", "python dork.py --category Exposure"),
-        ("Keresés + másolás", "python dork.py --search 'site:example.com filetype:pdf intitle:confidential'"),
+        ("All dorks", "python dork.py --list"),
+        ("Exposure category", "python dork.py --category Exposure"),
+        ("Search + copy", "python dork.py --search 'site:example.com filetype:pdf intitle:confidential'"),
         ("Builder", "python dork.py --build"),
-        ("Önteszt", "python dork.py --selftest"),
+        ("Self-test", "python dork.py --selftest"),
         ("OSINT tools", "python dork.py --tools"),
         ("TI (Khera)", "python dork.py --ti"),
         ("Forensics", "python dork.py --forensics"),
@@ -835,16 +835,16 @@ def action_examples():
 
 def action_selftest():
     header()
-    print(f"{C.BOLD}  ÖNTESZT{C.RESET}\n")
+    print(f"{C.BOLD}  SELF-TEST{C.RESET}\n")
     print(f"  {C.GRAY}Python:{C.RESET} {sys.version.split()[0]}", end=" ")
-    print("(OK)" if sys.version_info >= (3, 7) else "(3.7+ kell)")
+    print("(OK)" if sys.version_info >= (3, 7) else "(needs 3.7+)")
     print(f"  {C.GRAY}Platform:{C.RESET} {platform.system()} {platform.release()}")
-    print(f"  {C.GRAY}Vágólap:{C.RESET} ", end="")
-    if clipboard_available(): ok("elérhető")
-    else: warn("NEM elérhető")
-    print(f"  {C.GRAY}Vágólap teszt:{C.RESET} ", end="")
-    if copy_to_clipboard("osint_selftest"): ok("működik")
-    else: warn("nem működik")
+    print(f"  {C.GRAY}Clipboard:{C.RESET} ", end="")
+    if clipboard_available(): ok("available")
+    else: warn("NOT available")
+    print(f"  {C.GRAY}Clipboard test:{C.RESET} ", end="")
+    if copy_to_clipboard("osint_selftest"): ok("works")
+    else: warn("doesn't work")
     pause("\nEnter...")
 
 
@@ -859,9 +859,9 @@ def action_tools():
         print(f"       {C.CYAN}{url}{C.RESET}")
         print(f"       {C.GRAY}{desc}{C.RESET}\n")
     if CLI_MODE: return
-    print(f"  {C.GRAY}[0]{C.RESET} Vissza")
+    print(f"  {C.GRAY}[0]{C.RESET} Back")
     hr()
-    ch = prompt(f"Eszköz megnyitása (0-{len(OSINT_TOOLS)}):")
+    ch = prompt(f"Open a tool (0-{len(OSINT_TOOLS)}):")
     if ch in ("", "0"): return
     try:
         i = int(ch) - 1
@@ -870,9 +870,9 @@ def action_tools():
     if not 0 <= i < len(OSINT_TOOLS):
         invalid(); return
     _, url, _, _ = OSINT_TOOLS[i]
-    if copy_to_clipboard(url): ok("URL vágólapra.")
-    if open_google(url): ok("Megnyitva.")
-    else: warn("Nem sikerült böngészőt nyitni.")
+    if copy_to_clipboard(url): ok("URL to clipboard.")
+    if open_google(url): ok("Opened.")
+    else: warn("Couldn't open a browser.")
     pause("Enter...")
 
 
@@ -889,16 +889,16 @@ def action_mitre():
 
 def action_framework():
     header()
-    print(f"{C.BOLD}  OSINT FRAMEWORK — 32 objektum{C.RESET}\n")
+    print(f"{C.BOLD}  OSINT FRAMEWORK — 32 objects{C.RESET}\n")
     for i, name in enumerate(OSINT_FRAMEWORK, 1):
         print(f"  {C.YELLOW}[{i:02d}]{C.RESET} {name}")
-    print(f"\n  {C.GRAY}Forrás: osintframework.com{C.RESET}")
+    print(f"\n  {C.GRAY}Source: osintframework.com{C.RESET}")
     pause("Enter...")
 
 
 def action_recs():
     header()
-    print(f"{C.BOLD}  11 AJÁNLÁS — KISZIVÁRGÁS ELLEN{C.RESET}\n")
+    print(f"{C.BOLD}  11 RECOMMENDATIONS — AGAINST LEAKS{C.RESET}\n")
     for i, r in enumerate(PAPER_RECS, 1):
         print(f"  {C.YELLOW}[{i:02d}]{C.RESET} {r}\n")
     pause("Enter...")
@@ -906,12 +906,12 @@ def action_recs():
 
 def action_paper():
     header()
-    print(f"{C.BOLD}  FORRÁS TANULMÁNY{C.RESET}\n")
+    print(f"{C.BOLD}  SOURCE PAPER{C.RESET}\n")
     print(f"  {C.CYAN}{PAPER_CITATION}{C.RESET}\n")
     print(f"  {C.GRAY}URL: {PAPER_URL}{C.RESET}")
     print(f"  {C.GRAY}Open Access — CC BY-NC-ND 4.0 · BICA 2022{C.RESET}\n")
-    if not CLI_MODE and prompt("Megnyitás? (i/n):").lower() in ("i", "igen", "y", "yes"):
-        if open_google(PAPER_URL): ok("Megnyitva.")
+    if not CLI_MODE and prompt("Open it? (y/n):").lower() in ("i", "igen", "y", "yes"):
+        if open_google(PAPER_URL): ok("Opened.")
     pause("Enter...")
 
 
@@ -920,19 +920,19 @@ def action_paper():
 # ══════════════════════════════════════════════════════
 def action_ti():
     header()
-    print(f"{C.BOLD}  THREAT INTELLIGENCE{C.RESET} {C.GRAY}(Khera–Prasad–Kwanoran 2024, 1. fej.){C.RESET}\n")
-    print(f"{C.BOLD}TI típusok:{C.RESET}")
+    print(f"{C.BOLD}  THREAT INTELLIGENCE{C.RESET} {C.GRAY}(Khera–Prasad–Kwanoran 2024, ch. 1){C.RESET}\n")
+    print(f"{C.BOLD}TI types:{C.RESET}")
     for n, who, d in TI_TYPES:
         print(f"  {C.YELLOW}{n:<12}{C.RESET} {C.GRAY}({who}){C.RESET}")
         print(f"      {d}\n")
-    print(f"{C.BOLD}Életciklus:{C.RESET}")
+    print(f"{C.BOLD}Lifecycle:{C.RESET}")
     for n, d in TI_LIFECYCLE: print(f"  {C.CYAN}{n}{C.RESET} — {d}")
     print(f"\n{C.BOLD}Pyramid of Pain:{C.RESET}")
     for n, d in PYRAMID_OF_PAIN: print(f"  {C.YELLOW}{n:<24}{C.RESET} {C.GRAY}{d}{C.RESET}")
     print(f"\n{C.BOLD}Kill Chain:{C.RESET} " + f" {C.GRAY}→{C.RESET} ".join(KILL_CHAIN))
-    print(f"\n{C.BOLD}IOC-csere:{C.RESET}")
+    print(f"\n{C.BOLD}IOC sharing:{C.RESET}")
     for n, d in TI_SHARING: print(f"  {C.CYAN}{n:<8}{C.RESET} {d}")
-    print(f"\n{C.BOLD}Ingyenes TI források:{C.RESET}")
+    print(f"\n{C.BOLD}Free TI sources:{C.RESET}")
     for n, url, d in TI_FREE_SOURCES:
         print(f"  {C.YELLOW}•{C.RESET} {C.BOLD}{n}{C.RESET} — {C.CYAN}{url}{C.RESET}")
         print(f"      {C.GRAY}{d}{C.RESET}")
@@ -941,17 +941,17 @@ def action_ti():
 
 def action_tracking():
     header()
-    print(f"{C.BOLD}  ONLINE TRACKING & COUNTERMEASURES{C.RESET} {C.GRAY}(3–4. fej.){C.RESET}\n")
-    print(f"{C.BOLD}Követési módszerek:{C.RESET}")
+    print(f"{C.BOLD}  ONLINE TRACKING & COUNTERMEASURES{C.RESET} {C.GRAY}(ch. 3–4){C.RESET}\n")
+    print(f"{C.BOLD}Tracking methods:{C.RESET}")
     for n, d in TRACKING_METHODS: print(f"  {C.YELLOW}{n:<22}{C.RESET} {C.GRAY}{d}{C.RESET}")
-    print(f"\n{C.BOLD}Ellenintézkedések:{C.RESET}")
+    print(f"\n{C.BOLD}Countermeasures:{C.RESET}")
     for n, d in TRACKING_COUNTERMEASURES: print(f"  {C.CYAN}{n:<18}{C.RESET} {d}")
     pause("\nEnter...")
 
 
 def action_practical():
     header()
-    print(f"{C.BOLD}  GYAKORLATI OSINT-LÉPÉSEK{C.RESET} {C.GRAY}(5. fej.){C.RESET}\n")
+    print(f"{C.BOLD}  PRACTICAL OSINT STEPS{C.RESET} {C.GRAY}(ch. 5){C.RESET}\n")
     for i, (step, d) in enumerate(PRACTICAL_STEPS, 1):
         print(f"  {C.YELLOW}[{i}]{C.RESET} {C.BOLD}{step}{C.RESET}")
         print(f"      {C.GRAY}{d}{C.RESET}\n")
@@ -970,7 +970,7 @@ def action_metadata():
 
 def action_ai():
     header()
-    print(f"{C.BOLD}  AI AZ OSINT-BAN{C.RESET} {C.GRAY}(6. fej.){C.RESET}\n")
+    print(f"{C.BOLD}  AI IN OSINT{C.RESET} {C.GRAY}(ch. 6){C.RESET}\n")
     for n, d in AI_OSINT:
         print(f"  {C.YELLOW}{n}{C.RESET}")
         print(f"      {C.GRAY}{d}{C.RESET}\n")
@@ -979,7 +979,7 @@ def action_ai():
 
 def action_socmint():
     header()
-    print(f"{C.BOLD}  SOCMINT{C.RESET} {C.GRAY}(7. fej.){C.RESET}\n")
+    print(f"{C.BOLD}  SOCMINT{C.RESET} {C.GRAY}(ch. 7){C.RESET}\n")
     for n, d in SOCMINT:
         print(f"  {C.YELLOW}{n}{C.RESET}")
         print(f"      {C.GRAY}{d}{C.RESET}\n")
@@ -988,10 +988,10 @@ def action_socmint():
 
 def action_weblayers():
     header()
-    print(f"{C.BOLD}  WEB LAYERS + TOR{C.RESET} {C.GRAY}(8–9. fej.){C.RESET}\n")
+    print(f"{C.BOLD}  WEB LAYERS + TOR{C.RESET} {C.GRAY}(ch. 8–9){C.RESET}\n")
     for n, d in WEB_LAYERS:
         print(f"  {C.YELLOW}{n:<18}{C.RESET} {C.GRAY}{d}{C.RESET}\n")
-    print(f"{C.BOLD}TOR keresők:{C.RESET}")
+    print(f"{C.BOLD}TOR search engines:{C.RESET}")
     for n, url in TOR_SEARCH_ENGINES:
         print(f"  {C.CYAN}• {n}{C.RESET} — {url}")
     print(f"\n  {C.GRAY}TOR Browser: https://www.torproject.org{C.RESET}")
@@ -1000,7 +1000,7 @@ def action_weblayers():
 
 def action_forensics():
     header()
-    print(f"{C.BOLD}  DIGITAL FORENSICS{C.RESET} {C.GRAY}(10–11. fej.){C.RESET}\n")
+    print(f"{C.BOLD}  DIGITAL FORENSICS{C.RESET} {C.GRAY}(ch. 10–11){C.RESET}\n")
     print(f"{C.BOLD}Folyamat:{C.RESET}")
     for n, d in FORENSICS_PROCESS: print(f"  {C.YELLOW}{n}{C.RESET} — {d}")
     print(f"\n{C.BOLD}OSINT forensics-hez:{C.RESET}")
@@ -1209,7 +1209,7 @@ def pick_links(links):
             url = links[i][1]
             if copy_to_clipboard(url): ok("URL vágólapra.")
             if open_google(url): ok("Megnyitva.")
-            else: warn("Nem sikerült böngészőt nyitni.")
+            else: warn("Couldn't open a browser.")
         else:
             warn("Érvénytelen.")
 

@@ -267,7 +267,7 @@ class TestBuilder(InteractiveBase):
     def test_empty(self):
         q, out, _ = self.build([""] * 8 + [""])
         self.assertIsNone(q)
-        self.assertIn("Üres lekérdezés", out)
+        self.assertIn("Empty query", out)
 
     def test_eof_does_not_build_garbage(self):
         q, _, _ = self.build([])
@@ -283,7 +283,7 @@ class TestMenus(InteractiveBase):
 
     def test_library_invalid_inputs_warn(self):
         out, cp, _ = self.drive(dork.action_dork_library, ["x", "", "99", "", "1", "abc", "", "9", "", "0", "0"])
-        self.assertGreaterEqual(out.count("Érvénytelen"), 4)
+        self.assertGreaterEqual(out.count("Invalid choice"), 4)
         cp.assert_not_called()
 
     def test_tools_open(self):
@@ -293,7 +293,7 @@ class TestMenus(InteractiveBase):
 
     def test_tools_invalid(self):
         out, cp, og = self.drive(dork.action_tools, ["99", ""])
-        self.assertIn("Érvénytelen", out)
+        self.assertIn("Invalid choice", out)
         og.assert_not_called()
 
     def test_paper_open(self):
@@ -310,7 +310,7 @@ class TestMenus(InteractiveBase):
     def test_main_invalid_then_exit(self):
         with mock.patch("sys.argv", ["dork.py"]):
             out, _, _ = self.drive(dork.main, ["99", "", "0"])
-        self.assertIn("Érvénytelen választás", out)
+        self.assertIn("Invalid choice", out)
 
 
 class TestCLI(unittest.TestCase):
@@ -568,7 +568,7 @@ class TestExtensionMenus(InteractiveBase):
         out, _, _ = self.drive(lambda: (dork.action_engine(), print("NOW=" + dork.ENGINE)), ["3", ""])
         self.assertIn("NOW=ddg", out)
         out, _, _ = self.drive(dork.action_engine, ["9", ""])
-        self.assertIn("Érvénytelen", out)
+        self.assertIn("Invalid choice", out)
 
 
 class TestExtensionCLI(unittest.TestCase):
@@ -608,14 +608,14 @@ class TestExtensionCLI(unittest.TestCase):
             self.out([f], rc=1)
 
     def test_engine(self):
-        self.assertIn("Kereső: DuckDuckGo", self.out(["--engine", "DDG", "--recon", "acme.hu"]))
+        self.assertIn("Engine: DuckDuckGo", self.out(["--engine", "DDG", "--recon", "acme.hu"]))
         self.assertIn("https://www.bing.com/search?q=", self.out(["--engine", "bing", "--recon", "acme.hu"]))
         self.out(["--engine", "altavista", "--list"], rc=1)
         self.out(["--list", "--engine"], rc=1)
         self.out(["--target", "rossz", "--list"], rc=1)
         r = run(["--engine", "bing"], "0\n")  # interactive with that engine
         self.assertEqual(r.returncode, 0)
-        self.assertIn("Kereső: Bing", r.stdout.decode("utf-8"))
+        self.assertIn("Engine: Bing", r.stdout.decode("utf-8"))
 
 
 class TestWebRoutes(unittest.TestCase):
@@ -1037,7 +1037,7 @@ class TestEmailsAndCodec(unittest.TestCase):
         out, _, _ = t.drive(dork.action_codec, ["2", "x", ""])
         self.assertIn("eA==", out)
         out, _, _ = t.drive(dork.action_codec, ["9", ""])
-        self.assertIn("Érvénytelen", out)
+        self.assertIn("Invalid choice", out)
 
 
 class TestIocAndIp(unittest.TestCase):
@@ -1135,7 +1135,7 @@ class TestIocAndIp(unittest.TestCase):
         out, _, _ = t.drive(dork.action_iocs, ["see 1.2.3.4 and evil.com", "", ""])
         self.assertIn("1[.]2[.]3[.]4", out)
         out, cp, og = t.drive(dork.action_ip, ["rossz", "8.8.8.8", "1", "0"])
-        self.assertIn("Érvénytelen", out)
+        self.assertIn("Invalid choice", out)
         og.assert_called_once_with("https://www.shodan.io/host/8.8.8.8")
         out, _, og = t.drive(dork.action_ip, ["10.0.0.1", ""])
         self.assertIn("Nem publikus", out)
