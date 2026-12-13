@@ -1779,6 +1779,193 @@ rule Nof {
         self.assertIn("error", _json.loads(resp))
 
 
+def _build_evtx_fixture():
+    """Build a minimal but real 2-record EVTX file from scratch. Everything is
+    laid out in place so inline Name offsets resolve. Record 1 inlines the
+    template definition; record 2 back-references it. Each record carries its
+    <EventData> as an embedded-BinXML (type 0x21) substitution."""
+    import struct
+
+    def u16(v): return struct.pack("<H", v)
+    def u32(v): return struct.pack("<I", v)
+    def u64(v): return struct.pack("<Q", v)
+    def ws(s): return s.encode("utf-16-le")
+
+    b = bytearray(512)   # chunk header reserved
+    names = {}
+
+    def emit_name(s):
+        o = len(b)
+        b.extend(u32(0) + u16(0) + u16(len(s)) + ws(s) + u16(0))
+        names[s] = o
+
+    def open_start(name, attrs=False):
+        b.extend(bytes([0x41 if attrs else 0x01]) + u16(0xffff) + u32(0))
+        if name in names:
+            b.extend(u32(names[name]))
+        else:
+            b.extend(u32(len(b) + 4)); emit_name(name)
+
+    def attribute(name):
+        b.extend(bytes([0x06]))
+        if name in names:
+            b.extend(u32(names[name]))
+        else:
+            b.extend(u32(len(b) + 4)); emit_name(name)
+
+    def value_wstr(s): b.extend(bytes([0x05, 0x01]) + u16(len(s)) + ws(s))
+
+    def emit_template():
+        b.extend(bytes([0x0f, 0x01, 0x01, 0x00]))
+        open_start("Event"); b.append(0x02)
+        open_start("System"); b.append(0x02)
+        open_start("Provider", True); b.extend(u32(0)); attribute("Name")
+        b.extend(bytes([0x0d]) + u16(0) + bytes([0x01])); b.append(0x03)
+        open_start("EventID"); b.append(0x02); b.extend(bytes([0x0d]) + u16(1) + bytes([0x06])); b.append(0x04)
+        open_start("Level"); b.append(0x02); b.extend(bytes([0x0d]) + u16(2) + bytes([0x04])); b.append(0x04)
+        open_start("Computer"); b.append(0x02); b.extend(bytes([0x0d]) + u16(3) + bytes([0x01])); b.append(0x04)
+        b.append(0x04)                                   # /System
+        b.extend(bytes([0x0e]) + u16(4) + bytes([0x21]))  # EventData embedded binxml
+        b.append(0x04)                                   # /Event
+        b.append(0x00)                                   # EOF
+
+    def emit_eventdata(user, logonid):
+        b.extend(bytes([0x0f, 0x01, 0x01, 0x00]))
+        open_start("EventData"); b.append(0x02)
+        open_start("Data", True); b.extend(u32(0)); attribute("Name"); value_wstr("User"); b.append(0x02)
+        value_wstr(user); b.append(0x04)
+        open_start("Data", True); b.extend(u32(0)); attribute("Name"); value_wstr("LogonId"); b.append(0x02)
+        value_wstr(logonid); b.append(0x04)
+        b.append(0x04); b.append(0x00)
+
+    def build_record(rid, ft, inline_def, defoff, user, logonid):
+        rec_start = len(b)
+        b.extend(b"\x2a\x2a\x00\x00")
+        size_pos = len(b); b.extend(u32(0))
+        b.extend(u64(rid) + u64(ft))
+        b.extend(bytes([0x0f, 0x01, 0x01, 0x00]))
+        b.extend(bytes([0x0c, 0x01]) + u32(0x1101))
+        if inline_def:
+            this_def = len(b) + 4
+            b.extend(u32(this_def))
+            b.extend(u32(0) + b"\x11" * 16)
+            dsz = len(b); b.extend(u32(0))
+            fstart = len(b); emit_template()
+            struct.pack_into("<I", b, dsz, len(b) - fstart)
+            used_def = this_def
+        else:
+            b.extend(u32(defoff)); used_def = defoff
+        subs = [(0x01, ws("Microsoft-Windows-Test")),
+                (0x06, u16(4624) if rid == 101 else u16(1102)),
+                (0x04, bytes([0 if rid == 101 else 4])),
+                (0x01, ws("TEST-PC")),
+                (0x21, None)]
+        b.extend(u32(len(subs)))
+        desc = [len(b) + i * 4 for i in range(len(subs))]
+        b.extend(b"\x00\x00\x00\x00" * len(subs))
+        for i, (vt, raw) in enumerate(subs):
+            vstart = len(b)
+            if vt == 0x21:
+                emit_eventdata(user, logonid)
+            else:
+                b.extend(raw)
+            struct.pack_into("<HBB", b, desc[i], len(b) - vstart, vt, 0)
+        b.append(0x00)
+        tail = len(b); b.extend(u32(0))
+        total = len(b) - rec_start
+        struct.pack_into("<I", b, size_pos, total)
+        struct.pack_into("<I", b, tail, total)
+        return used_def
+
+    defoff = build_record(101, 130000000000000000, True, 0, "SYSTEM", "0x3e7")
+    build_record(102, 130000000100000000, False, defoff, "Administrator", "0x1f4e3")
+
+    struct.pack_into("<8sQQQQ", b, 0, b"ElfChnk\x00", 101, 102, 101, 102)
+    struct.pack_into("<I", b, 0x28, 128)
+    struct.pack_into("<I", b, 0x30, len(b))
+    if len(b) < 65536:
+        b.extend(b"\x00" * (65536 - len(b)))
+
+    fh = bytearray(4096)
+    fh[0:8] = b"ElfFile\x00"
+    struct.pack_into("<Q", fh, 0x18, 103)
+    struct.pack_into("<I", fh, 0x20, 128)
+    struct.pack_into("<H", fh, 0x24, 1)
+    struct.pack_into("<H", fh, 0x26, 3)
+    struct.pack_into("<H", fh, 0x28, 4096)
+    struct.pack_into("<H", fh, 0x2a, 1)
+    return bytes(fh) + bytes(b)
+
+
+class TestEvtx(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.data = _build_evtx_fixture()
+        cls.res = dork.analyze_evtx(cls.data)
+
+    def test_signature_and_counts(self):
+        self.assertNotIn("error", self.res)
+        self.assertEqual(self.res["record_count"], 2)
+        self.assertEqual(self.res["chunks"], 1)
+        self.assertEqual(self.res["rendered"], 2)
+
+    def test_parse_evtx_record_ids(self):
+        recs, nchunks = dork.parse_evtx(self.data)
+        self.assertEqual([r["id"] for r in recs], [101, 102])
+        self.assertEqual(nchunks, 1)
+
+    def test_fields_decoded(self):
+        r0 = self.res["records"][0]
+        self.assertEqual(r0["event_id"], "4624")
+        self.assertEqual(r0["computer"], "TEST-PC")
+        self.assertEqual(r0["provider"], "Microsoft-Windows-Test")
+        self.assertIn("Microsoft-Windows-Test", r0["xml"])
+
+    def test_embedded_eventdata_binxml(self):
+        # the <EventData> block comes from a type-0x21 embedded-BinXML substitution
+        r0 = self.res["records"][0]
+        self.assertIn('<Data Name="User">SYSTEM</Data>', r0["xml"])
+        self.assertIn('<Data Name="LogonId">0x3e7</Data>', r0["xml"])
+
+    def test_template_backreference(self):
+        # record 102 reuses record 101's template by back-reference
+        r1 = self.res["records"][1]
+        self.assertEqual(r1["event_id"], "1102")
+        self.assertIn('<Data Name="User">Administrator</Data>', r1["xml"])
+
+    def test_notable_grouped_and_ranked(self):
+        # notable is grouped: one row per distinct Event ID, with a count
+        notes = {n["event_id"]: n for n in self.res["notable"]}
+        self.assertIn("1102", notes)
+        self.assertEqual(notes["1102"]["level"], "high")
+        self.assertEqual(notes["1102"]["count"], 1)
+        self.assertIn("cleared", notes["1102"]["note"].lower())
+        # high severity sorts first
+        self.assertEqual(self.res["notable"][0]["level"], "high")
+
+    def test_high_events_carry_xml(self):
+        # the log-cleared (1102) event is high severity -> listed individually with XML
+        he = {n["event_id"]: n for n in self.res["high_events"]}
+        self.assertIn("1102", he)
+        self.assertIn("<Event", he["1102"]["xml"])
+        self.assertEqual(he["1102"]["record_id"], 102)
+
+    def test_not_evtx(self):
+        self.assertIn("error", dork.analyze_evtx(b"this is not an evtx file" * 200))
+        self.assertIn("error", dork.analyze_evtx(b"ElfFile\x00short"))
+
+    def test_route_post(self):
+        st, ct, resp, _ = dork.web_route_post("/api/evtx", self.data)
+        self.assertEqual(st, 200)
+        body = json.loads(resp)
+        self.assertEqual(body["record_count"], 2)
+        self.assertEqual(body["id_notes"].get("1102", ""), "Security audit log cleared")
+
+    def test_route_post_empty(self):
+        st, ct, resp, _ = dork.web_route_post("/api/evtx", b"")
+        self.assertEqual(st, 400)
+
+
 class TestHuntQueries(unittest.TestCase):
     def test_kind_detection(self):
         cases = {"5d41402abc4b2a76b9719d911017c592": "md5",
