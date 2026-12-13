@@ -1527,6 +1527,77 @@ class TestDocument(unittest.TestCase):
         self.assertIn("error", _json.loads(body))
 
 
+class TestSqlite(unittest.TestCase):
+    @staticmethod
+    def make_db(kind="chrome"):
+        import sqlite3, tempfile, os
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        con = sqlite3.connect(path)
+        cur = con.cursor()
+        if kind == "chrome":
+            cur.execute("CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, last_visit_time INTEGER)")
+            for i in range(5):
+                cur.execute("INSERT INTO urls (url, title, visit_count, last_visit_time) VALUES (?,?,?,?)",
+                            (f"https://example{i}.com/page", f"Example {i}", i * 3, 13300000000000000 + i))
+            cur.execute("CREATE TABLE visits (id INTEGER PRIMARY KEY, url INTEGER)")
+            cur.execute("CREATE INDEX urls_url_idx ON urls(url)")
+        elif kind == "firefox":
+            cur.execute("CREATE TABLE moz_places (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER)")
+            cur.execute("INSERT INTO moz_places (url, title, visit_count) VALUES ('https://ff.example/x','FF',2)")
+        elif kind == "big":
+            cur.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)")
+            for i in range(2000):
+                cur.execute("INSERT INTO notes (body) VALUES (?)", ("x" * 50 + str(i),))
+        con.commit(); con.close()
+        with open(path, "rb") as fh:
+            data = fh.read()
+        os.unlink(path)
+        return data
+
+    def test_header_and_schema(self):
+        d = dork.analyze_sqlite(self.make_db("chrome"))
+        self.assertEqual(d["encoding"], "UTF-8")
+        self.assertIn("urls", [t["name"] for t in d["tables"]])
+        self.assertIn("visits", [t["name"] for t in d["tables"]])
+        self.assertIn("urls_url_idx", d["indexes"])
+
+    def test_artifact_detection(self):
+        self.assertIn("Chromium/Chrome history", dork.analyze_sqlite(self.make_db("chrome"))["artifacts"])
+        self.assertIn("Firefox history", dork.analyze_sqlite(self.make_db("firefox"))["artifacts"])
+
+    def test_preview_rows_and_rowid(self):
+        d = dork.analyze_sqlite(self.make_db("chrome"))
+        p = d["preview"]
+        self.assertEqual(p["table"], "urls")
+        self.assertEqual(p["columns"][1], "url")
+        self.assertEqual(p["rows"][0][0], 1)   # INTEGER PRIMARY KEY shows the rowid, not NULL
+        self.assertEqual(p["rows"][0][1], "https://example0.com/page")
+
+    def test_interior_pages(self):
+        # 2000 rows forces a multi-level b-tree with interior pages
+        d = dork.analyze_sqlite(self.make_db("big"))
+        self.assertGreater(d["page_count"], 1)
+        self.assertEqual(d["preview"]["row_count_shown"], 50)
+        self.assertTrue(d["preview"]["rows"][-1][1].endswith("49"))
+
+    def test_not_sqlite(self):
+        self.assertIn("error", dork.analyze_sqlite(b"not a database at all here"))
+        self.assertIn("error", dork.analyze_sqlite(b""))
+
+    def test_route_post(self):
+        import json as _json
+        st, ct, body, _ = dork.web_route_post("/api/sqlite", self.make_db("chrome"))
+        self.assertEqual(st, 200)
+        self.assertIn("Chromium/Chrome history", _json.loads(body)["artifacts"])
+
+    def test_route_post_empty(self):
+        import json as _json
+        st, ct, body, _ = dork.web_route_post("/api/sqlite", b"")
+        self.assertEqual(st, 400)
+        self.assertIn("error", _json.loads(body))
+
+
 class TestHuntQueries(unittest.TestCase):
     def test_kind_detection(self):
         cases = {"5d41402abc4b2a76b9719d911017c592": "md5",

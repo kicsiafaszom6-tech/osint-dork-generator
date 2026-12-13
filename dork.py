@@ -767,6 +767,7 @@ def action_help():
         ("--lnk <shortcut.lnk|->", "Windows .lnk: target, arguments, timestamps, machine id, flags"),
         ("--pcap <capture.pcap|->", "pcap/pcapng: conversations, protocols, DNS queries, HTTP hosts"),
         ("--doc <file.pdf|.docx|->", "PDF/Office static analysis: macros, auto-run, JavaScript, DDE"),
+        ("--sqlite <file.db|->", "SQLite: schema, browser-history/cookie artifacts, row preview"),
         ("--defang / --refang", "defang / refang indicators"),
         ("--ip <address|CIDR>", "IP type, network math, recon links"),
         ("--lint <dork>", "check a query (syntax, removed operators)"),
@@ -3087,6 +3088,262 @@ def action_document(data: bytes):
             print(f"    {col}[{f['level']}]{C.RESET} {f['message']}")
     else:
         print(f"\n  {C.GREEN}No suspicious structures found.{C.RESET}")
+    print(f"\n  {C.GRAY}SHA-256: {d['sha256']}{C.RESET}")
+    pause()
+
+
+def _sqlite_varint(buf, pos):
+    val = 0
+    for i in range(9):
+        if pos >= len(buf):
+            return val, pos
+        b = buf[pos]; pos += 1
+        if i == 8:
+            val = (val << 8) | b
+        else:
+            val = (val << 7) | (b & 0x7F)
+            if not (b & 0x80):
+                break
+    return val, pos
+
+
+def _sqlite_record(payload, encoding):
+    import struct
+    hdr_len, pos = _sqlite_varint(payload, 0)
+    types, p = [], pos
+    while p < hdr_len:
+        t, p = _sqlite_varint(payload, p)
+        types.append(t)
+    vals, body = [], hdr_len
+    for t in types:
+        if t == 0: vals.append(None)
+        elif 1 <= t <= 6:
+            nb = {1: 1, 2: 2, 3: 3, 4: 4, 5: 6, 6: 8}[t]
+            vals.append(int.from_bytes(payload[body:body + nb], "big", signed=True)); body += nb
+        elif t == 7:
+            vals.append(struct.unpack(">d", payload[body:body + 8])[0] if len(payload) >= body + 8 else None); body += 8
+        elif t == 8: vals.append(0)
+        elif t == 9: vals.append(1)
+        elif t >= 12 and t % 2 == 0:
+            n = (t - 12) // 2; vals.append(payload[body:body + n]); body += n
+        elif t >= 13:
+            n = (t - 13) // 2
+            enc = "utf-8" if encoding == 1 else ("utf-16-le" if encoding == 2 else "utf-16-be")
+            vals.append(payload[body:body + n].decode(enc, "replace")); body += n
+        else:
+            vals.append(None)
+    return vals
+
+
+class _SQLiteDB:
+    def __init__(self, data):
+        import struct
+        self.data = data
+        self.page_size = struct.unpack_from(">H", data, 16)[0] or 65536
+        if self.page_size == 1: self.page_size = 65536
+        self.reserved = data[20]
+        self.usable = self.page_size - self.reserved
+        self.encoding = struct.unpack_from(">I", data, 56)[0] or 1
+
+    def page(self, n):
+        off = (n - 1) * self.page_size
+        return self.data[off:off + self.page_size]
+
+    def _overflow(self, first, remaining):
+        import struct
+        out, pg, guard = b"", first, 0
+        while pg and remaining > 0 and guard < 100000:
+            p = self.page(pg)
+            if len(p) < 4: break
+            nxt = struct.unpack_from(">I", p, 0)[0]
+            chunk = p[4:4 + min(remaining, self.usable - 4)]
+            out += chunk; remaining -= len(chunk); pg = nxt; guard += 1
+        return out
+
+    def walk_table(self, rootpage, limit=200):
+        import struct
+        rows, stack, seen = [], [rootpage], set()
+        while stack and len(rows) < limit:
+            pg = stack.pop(0)
+            if pg in seen or pg < 1:
+                continue
+            seen.add(pg)
+            page = self.page(pg)
+            hdr = 100 if pg == 1 else 0
+            if hdr >= len(page): continue
+            ptype = page[hdr]
+            cell_count = struct.unpack_from(">H", page, hdr + 3)[0]
+            if ptype == 5:  # interior table page
+                children, cparr = [], hdr + 12
+                for i in range(cell_count):
+                    if cparr + i * 2 + 2 > len(page): break
+                    coff = struct.unpack_from(">H", page, cparr + i * 2)[0]
+                    if coff + 4 <= len(page):
+                        children.append(struct.unpack_from(">I", page, coff)[0])
+                children.append(struct.unpack_from(">I", page, hdr + 8)[0])
+                stack = children + stack
+            elif ptype == 13:  # leaf table page
+                cparr = hdr + 8
+                for i in range(cell_count):
+                    if len(rows) >= limit: break
+                    if cparr + i * 2 + 2 > len(page): break
+                    coff = struct.unpack_from(">H", page, cparr + i * 2)[0]
+                    if coff >= len(page): continue
+                    payload_len, p = _sqlite_varint(page, coff)
+                    rowid, p = _sqlite_varint(page, p)
+                    X = self.usable - 35
+                    if payload_len <= X:
+                        payload = page[p:p + payload_len]
+                    else:
+                        M = ((self.usable - 12) * 32 // 255) - 23
+                        K = M + ((payload_len - M) % (self.usable - 4))
+                        local = K if K <= X else M
+                        payload = page[p:p + local]
+                        if p + local + 4 <= len(page):
+                            first = struct.unpack_from(">I", page, p + local)[0]
+                            payload += self._overflow(first, payload_len - local)
+                    try:
+                        vals = _sqlite_record(payload, self.encoding)
+                    except (IndexError, struct.error, UnicodeDecodeError):
+                        vals = []
+                    rows.append((rowid, vals))
+        return rows
+
+
+_SQLITE_ARTIFACTS = {
+    "urls": "Chromium/Chrome history", "moz_places": "Firefox history", "history_items": "Safari history",
+    "downloads": "Chromium downloads", "cookies": "Browser cookies", "moz_cookies": "Firefox cookies",
+    "logins": "Saved logins", "messages": "Messaging app", "ZWAMESSAGE": "WhatsApp messages",
+    "message": "Signal/SMS messages", "autofill": "Form autofill",
+}
+
+
+def _sqlite_split_cols(inner):
+    out, depth, cur = [], 0, ""
+    for ch in inner:
+        if ch == "(": depth += 1
+        elif ch == ")": depth -= 1
+        if ch == "," and depth == 0:
+            out.append(cur.strip()); cur = ""
+        else:
+            cur += ch
+    if cur.strip(): out.append(cur.strip())
+    return out
+
+
+def _sqlite_cols(sql):
+    import re
+    if not sql: return []
+    m = re.search(r"\((.*)\)", sql, re.S)
+    if not m: return []
+    names = []
+    for c in _sqlite_split_cols(m.group(1)):
+        c = c.strip()
+        if re.match(r"(?i)(primary|unique|key|constraint|foreign|check)\b", c): continue
+        parts = c.split()
+        if parts:
+            nm = parts[0].strip('"`[]')
+            if nm: names.append(nm)
+    return names
+
+
+def _sqlite_rowid_alias(sql, cols):
+    import re
+    if not sql or "without rowid" in sql.lower():
+        return None
+    m = re.search(r"\((.*)\)", sql, re.S)
+    if not m: return None
+    for cdef in _sqlite_split_cols(m.group(1)):
+        if re.search(r"(?i)\binteger\s+primary\s+key\b", cdef):
+            nm = cdef.split()[0].strip('"`[]')
+            if nm in cols:
+                return cols.index(nm)
+    return None
+
+
+def _sqlite_short(v):
+    if isinstance(v, bytes):
+        return f"<blob {len(v)}B>"
+    if isinstance(v, str):
+        return v if len(v) <= 200 else v[:197] + "…"
+    return v
+
+
+def analyze_sqlite(data: bytes) -> dict:
+    """Parse a SQLite database file: schema (tables, indexes, views, triggers),
+    recognised forensic artifacts (browser history, cookies, logins) and a row
+    preview of the most interesting table. Read-only; walks the b-tree directly."""
+    import struct, hashlib
+    out = {"size": len(data), "warnings": []}
+    if len(data) < 100 or data[:16] != b"SQLite format 3\x00":
+        return {"error": "Not a SQLite database (bad magic header)."}
+    try:
+        db = _SQLiteDB(data)
+        out["page_size"] = db.page_size
+        out["encoding"] = {1: "UTF-8", 2: "UTF-16le", 3: "UTF-16be"}.get(db.encoding, str(db.encoding))
+        out["page_count"] = struct.unpack_from(">I", data, 28)[0] or (len(data) // db.page_size)
+        out["sqlite_version"] = struct.unpack_from(">I", data, 96)[0]
+        schema = db.walk_table(1, limit=5000)
+        tables, indexes, views, triggers, table_meta = [], [], [], [], {}
+        for rowid, vals in schema:
+            if len(vals) < 5: continue
+            otype, name, tbl_name, rootpage, sql = vals[0], vals[1], vals[2], vals[3], vals[4]
+            if otype == "table" and isinstance(name, str):
+                sqltext = sql if isinstance(sql, str) else ""
+                cols = _sqlite_cols(sqltext)
+                tables.append({"name": name, "rootpage": rootpage, "columns": cols})
+                if isinstance(rootpage, int):
+                    table_meta[name] = (rootpage, cols, _sqlite_rowid_alias(sqltext, cols))
+            elif otype == "index" and isinstance(name, str): indexes.append(name)
+            elif otype == "view" and isinstance(name, str): views.append(name)
+            elif otype == "trigger" and isinstance(name, str): triggers.append(name)
+        out["tables"] = tables
+        out["indexes"] = indexes
+        out["views"] = views
+        out["triggers"] = triggers
+        tnames = {t["name"] for t in tables}
+        out["artifacts"] = sorted({lbl for t, lbl in _SQLITE_ARTIFACTS.items() if t in tnames})
+        preview_target = None
+        for cand in ("urls", "moz_places", "history_items", "logins", "cookies", "moz_cookies", "downloads"):
+            if cand in table_meta:
+                preview_target = cand; break
+        if not preview_target and tables:
+            preview_target = next((t["name"] for t in tables if t["name"] in table_meta), None)
+        if preview_target and preview_target in table_meta:
+            rootpage, cols, alias = table_meta[preview_target]
+            rows = db.walk_table(rootpage, limit=50)
+            prev = []
+            for rowid, vals in rows[:50]:
+                if alias is not None and alias < len(vals) and vals[alias] is None:
+                    vals = list(vals); vals[alias] = rowid
+                prev.append([_sqlite_short(v) for v in vals])
+            out["preview"] = {"table": preview_target, "columns": cols, "rows": prev, "row_count_shown": len(rows)}
+        out["sha256"] = hashlib.sha256(data).hexdigest()
+    except Exception as e:
+        out["warnings"].append(f"Parse stopped: {type(e).__name__}: {e}")
+    return out
+
+
+def action_sqlite(data: bytes):
+    header()
+    print(f"{C.BOLD}  SQLITE INSPECTOR{C.RESET} {C.GRAY}— schema, forensic artifacts, row preview{C.RESET}\n")
+    d = analyze_sqlite(data)
+    if "error" in d:
+        warn(d["error"]); pause(); return
+    print(f"  {C.GRAY}Page size:{C.RESET} {d['page_size']}  {C.GRAY}Encoding:{C.RESET} {d['encoding']}  "
+          f"{C.GRAY}Pages:{C.RESET} {d['page_count']}  {C.GRAY}Tables:{C.RESET} {len(d['tables'])}")
+    if d.get("artifacts"):
+        print(f"\n  {C.BOLD}Artifacts:{C.RESET} {C.YELLOW}{', '.join(d['artifacts'])}{C.RESET}")
+    if d.get("tables"):
+        print(f"\n  {C.BOLD}Tables:{C.RESET}")
+        for t in d["tables"][:30]:
+            print(f"    {C.CYAN}{t['name']:<24}{C.RESET} {C.GRAY}{', '.join(t['columns'][:8])}{C.RESET}")
+    p = d.get("preview")
+    if p and p["rows"]:
+        print(f"\n  {C.BOLD}Preview — {p['table']} ({p['row_count_shown']} rows):{C.RESET}")
+        print(f"    {C.GRAY}{' | '.join(p['columns'][:6])}{C.RESET}")
+        for r in p["rows"][:15]:
+            print(f"    {' | '.join(str(x) for x in r[:6])}")
     print(f"\n  {C.GRAY}SHA-256: {d['sha256']}{C.RESET}")
     pause()
 
@@ -10079,6 +10336,10 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font:13px/1.55 va
 .kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;align-items:baseline}
 .kv .k{color:var(--mute);font-size:13px;font-weight:400}
 .kv .v{font:13.5px/1.5 var(--mono);overflow-wrap:anywhere}
+.dtable-wrap{overflow-x:auto;margin-top:8px}
+.dtable{border-collapse:collapse;font:12.5px/1.5 var(--mono);min-width:100%}
+.dtable th,.dtable td{border:1px solid var(--line);padding:4px 9px;text-align:left;white-space:nowrap;max-width:360px;overflow:hidden;text-overflow:ellipsis}
+.dtable th{color:var(--mute);font-weight:600;position:sticky;top:0;background:var(--panel,var(--bg))}
 .cat{display:flex;align-items:center;gap:8px;color:var(--text);font-weight:600;font-size:13px;letter-spacing:.04em;
   text-transform:uppercase;margin:22px 0 10px}
 .cat::after{content:"";flex:1;height:1px;background:var(--line)}
@@ -10282,6 +10543,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="lnk" data-desc="Windows .lnk shortcut: target, arguments, timestamps, machine id"><svg class="i"><use href="#i-link"/></svg>LNK analyzer</button>
   <button data-tab="pcap" data-desc="Network capture: conversations, protocols, DNS queries, HTTP hosts"><svg class="i"><use href="#i-net"/></svg>PCAP analyzer</button>
   <button data-tab="document" data-desc="PDF / Office document: macros, auto-run, JavaScript, DDE, external loads"><svg class="i"><use href="#i-note"/></svg>Document analyzer</button>
+  <button data-tab="sqlite" data-desc="SQLite database: schema, browser history, cookies, row preview"><svg class="i"><use href="#i-archive"/></svg>SQLite inspector</button>
   <button data-tab="url" data-desc="Suspicious link? Phishing signs, risk"><svg class="i"><use href="#i-link"/></svg>URL analyzer</button>
   <button data-tab="exif" data-desc="Image metadata: camera, date, GPS"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
   <button data-tab="reverse-image" data-desc="Reverse image search: Google, TinEye, Yandex, Bing"><svg class="i"><use href="#i-search"/></svg>Image search</button>
@@ -10612,6 +10874,17 @@ nav.side button:hover{padding-left:16px}
   </div>
   <p class="msg" id="document-msg"></p>
   <div id="document-out"></div>
+</section>
+
+<section id="tab-sqlite" hidden>
+  <div class="sec-head"><h2>SQLite inspector</h2>
+    <p>Upload a SQLite database (.db, .sqlite, or an app file that is really SQLite — browser history, cookies, chat apps, many mobile apps). It walks the b-tree directly — no SQL engine, so even a locked or partially corrupt file is read — and shows the schema (tables, indexes, views, triggers), recognises forensic artifacts like Chrome/Firefox history, cookies and saved logins, and previews rows of the most relevant table. Read-only; the file is parsed on your own local server.</p></div>
+  <div class="panel">
+    <label for="sqlite-file">Database</label>
+    <input id="sqlite-file" type="file" accept=".db,.sqlite,.sqlite3,.db3,application/vnd.sqlite3,application/x-sqlite3,application/octet-stream">
+  </div>
+  <p class="msg" id="sqlite-msg"></p>
+  <div id="sqlite-out"></div>
 </section>
 
 <section id="tab-url" hidden>
@@ -13025,6 +13298,60 @@ async function loadDocument() {
     out.appendChild(c);
   }
 }
+async function loadSqlite() {
+  const inp = $("sqlite-file"), out = $("sqlite-out"), msg = $("sqlite-msg"), t = ticket("sqlite");
+  const f = inp.files && inp.files[0];
+  if (!f) { out.replaceChildren(); msg.textContent = ""; return; }
+  if (f.size > 32 * 1024 * 1024) { msg.className = "msg"; msg.textContent = "Database larger than 32 MB — use the CLI: --sqlite " + f.name; return; }
+  msg.className = "msg"; msg.textContent = "Reading " + f.name + " …";
+  let d;
+  busy(1);
+  try {
+    const r = await fetch("/api/sqlite", {method: "POST", headers: {"Accept": "application/json"}, body: f});
+    d = await r.json().catch(() => ({error: "Bad response from the server."}));
+    if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+  } catch (e) { busy(-1); if (!stale("sqlite", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
+  busy(-1);
+  if (stale("sqlite", t)) return;
+  out.replaceChildren();
+  if (d.error) { msg.className = "msg"; msg.textContent = d.error; return; }
+  msg.className = "msg okmsg";
+  msg.textContent = `${d.tables.length} tables · ${d.page_count} pages · ${d.encoding}`;
+  if (d.artifacts && d.artifacts.length) {
+    const c = el("div", "card"); c.appendChild(el("div", "cat", "Forensic artifacts"));
+    const ul = el("ul", "issues");
+    for (const a of d.artifacts) ul.appendChild(el("li", "warn", a));
+    c.appendChild(ul); out.appendChild(c);
+  }
+  const tiles = el("div", "stats");
+  tiles.append(stat(String(d.tables.length), "tables"), stat(String(d.indexes.length), "indexes"),
+    stat(String(d.page_count), "pages"), stat(fmtBytes(d.page_size), "page size"));
+  out.appendChild(tiles);
+  if (d.tables && d.tables.length) {
+    const c = el("div", "card kv"); const h = el("div", "cat", "Schema"); h.style.gridColumn = "1 / -1"; c.appendChild(h);
+    for (const tb of d.tables.slice(0, 40)) c.append(el("div", "k", tb.name), el("div", "v", (tb.columns || []).join(", ") || "—"));
+    out.appendChild(c);
+  }
+  if (d.preview && d.preview.rows && d.preview.rows.length) {
+    const c = el("div", "card"); c.appendChild(el("div", "cat", `Preview — ${d.preview.table} · ${d.preview.row_count_shown} rows`));
+    const wrap = el("div", "dtable-wrap");
+    const tbl = el("table", "dtable");
+    const thr = el("tr");
+    for (const col of d.preview.columns) thr.appendChild(el("th", "", col));
+    tbl.appendChild(thr);
+    for (const row of d.preview.rows) {
+      const tr = el("tr");
+      for (const cell of row) tr.appendChild(el("td", "", cell === null ? "NULL" : String(cell)));
+      tbl.appendChild(tr);
+    }
+    wrap.appendChild(tbl); c.appendChild(wrap); out.appendChild(c);
+  }
+  const extra = [];
+  if (d.views && d.views.length) extra.push("Views: " + d.views.join(", "));
+  if (d.triggers && d.triggers.length) extra.push("Triggers: " + d.triggers.join(", "));
+  if (extra.length) out.appendChild(el("p", "note", extra.join(" · ")));
+  if (d.warnings && d.warnings.length) out.appendChild(el("p", "note", d.warnings.join(" · ")));
+}
 function renderIssues(ul, issues, showOk) {
   ul.replaceChildren();
   if (!issues.length && showOk) { ul.appendChild(el("li", "ok", "No issues found.")); return; }
@@ -13867,6 +14194,7 @@ async function init() {
   $("lnk-file").addEventListener("change", loadLnk);
   $("pcap-file").addEventListener("change", loadPcap);
   $("document-file").addEventListener("change", loadDocument);
+  $("sqlite-file").addEventListener("change", loadSqlite);
   document.querySelectorAll("input[name=cd-mode]").forEach((r) => r.addEventListener("change", loadCodec));
   $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); loadTypo(); loadPhone(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
   loadDorks();
@@ -14774,6 +15102,10 @@ def web_route_post(path: str, body: bytes):
         if not body:
             return bad("No file uploaded.")
         return js(analyze_document(body))
+    if route == "/api/sqlite":
+        if not body:
+            return bad("No file uploaded.")
+        return js(analyze_sqlite(body))
     return bad("Not found.", 404)
 
 
@@ -15500,6 +15832,18 @@ def cli_main():
         r = analyze_document(data)
         if "error" in r: return 1
         return 2 if r.get("suspicious") else 0
+    if cmd in ("--sqlite", "--db"):
+        if len(args) < 2: err("Usage: --sqlite <file.db|.sqlite|-> (SQLite schema + artifacts + preview)"); return 1
+        if args[1:] == ["-"]:
+            data = sys.stdin.buffer.read(256 * 1024 * 1024)
+        else:
+            try:
+                with open(args[1], "rb") as fh: data = fh.read(256 * 1024 * 1024)
+            except OSError as e:
+                err(f"Cannot read file: {e}"); return 1
+        action_sqlite(data)
+        r = analyze_sqlite(data)
+        return 1 if "error" in r else 0
     if cmd in ("--lint", "--url", "--hash"):
         if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
         val = " ".join(args[1:])
