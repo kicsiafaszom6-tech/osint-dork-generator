@@ -1998,29 +1998,29 @@ def action_url(raw: Optional[str] = None):
         print(f"\n  {C.BOLD}Parameters:{C.RESET}")
         for k, v in a["params"]:
             print(f"    {C.YELLOW}{k}{C.RESET} = {C.CYAN}{v}{C.RESET}")
-    print(f"\n  {C.BOLD}Kockázat:{C.RESET} {a['risk']}")
+    print(f"\n  {C.BOLD}Risk:{C.RESET} {a['risk']}")
     for level, msg in a["flags"]:
         (warn if level == "warn" else info)(msg)
     if not a["flags"]:
-        ok("Nem találtam gyanús jelet. (Ez nem garancia arra, hogy biztonságos.)")
+        ok("No suspicious signs found. (This is no guarantee that it is safe.)")
     pause()
 
 
 def action_hash(target: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  HASH-SZÁMÍTÓ{C.RESET} {C.GRAY}— MD5, SHA-1, SHA-256, SHA-512 fájlra vagy szövegre{C.RESET}\n")
+    print(f"{C.BOLD}  HASH CALCULATOR{C.RESET} {C.GRAY}— MD5, SHA-1, SHA-256, SHA-512 for a file or text{C.RESET}\n")
     if target is None:
-        target = prompt("Fájl elérési útja vagy szöveg (0 = vissza):")
+        target = prompt("File path or text (0 = back):")
         if target in ("0", ""): return
     if os.path.isfile(target):
         try:
             rows = hash_file(target)
         except OSError as e:
             err(str(e)); pause(); return
-        print(f"  {C.GRAY}Fájl:{C.RESET} {os.path.abspath(target)} ({os.path.getsize(target)} bájt)\n")
+        print(f"  {C.GRAY}File:{C.RESET} {os.path.abspath(target)} ({os.path.getsize(target)} bytes)\n")
     else:
         rows = hash_bytes(target.encode("utf-8"))
-        print(f"  {C.GRAY}Szöveg (UTF-8), {len(target.encode('utf-8'))} bájt{C.RESET}\n")
+        print(f"  {C.GRAY}Text (UTF-8), {len(target.encode('utf-8'))} bytes{C.RESET}\n")
     for name, h in rows:
         print(f"  {C.YELLOW}{name:<8}{C.RESET} {C.CYAN}{h}{C.RESET}")
     print()
@@ -2035,10 +2035,10 @@ _HOMOGLYPHS = {"o": ["0"], "0": ["o"], "l": ["1", "i"], "i": ["1", "l"], "1": ["
                "a": ["4"], "s": ["5"], "b": ["6"], "g": ["q", "9"], "q": ["g"], "m": ["rn", "nn"],
                "w": ["vv"], "d": ["cl"], "u": ["v"], "v": ["u"], "n": ["m"], "c": ["e"]}
 _ALT_TLDS = ("com", "net", "org", "hu", "eu", "io", "co", "info", "biz", "online", "xyz", "top", "app")
-TYPO_KINDS = [("omission", "Kihagyott betű"), ("repetition", "Dupla betű"), ("transposition", "Felcserélt betűk"),
-              ("replacement", "Szomszédos billentyű"), ("insertion", "Beszúrt szomszéd billentyű"),
-              ("homoglyph", "Hasonló karakter"), ("hyphen", "Kötőjel"), ("subdomain", "Hiányzó pont"),
-              ("tld", "Más TLD"), ("prefix", "Megtévesztő előtag/utótag")]
+TYPO_KINDS = [("omission", "Omitted letter"), ("repetition", "Doubled letter"), ("transposition", "Swapped letters"),
+              ("replacement", "Adjacent key"), ("insertion", "Inserted adjacent key"),
+              ("homoglyph", "Similar character"), ("hyphen", "Hyphen"), ("subdomain", "Missing dot"),
+              ("tld", "Other TLD"), ("prefix", "Deceptive prefix/suffix")]
 
 
 def _neighbours(ch: str) -> str:
@@ -2120,9 +2120,9 @@ def typo_dorks(domain: str) -> List[Tuple[str, str]]:
     if "." not in d: return []
     _, base, suffix = _split_domain(d)
     reg = f"{base}.{suffix}"
-    return [(f'"{base}" -site:{reg}', "Ki említi a nevet a hivatalos oldalon kívül"),
-            (f'intitle:"{base}" inurl:login -site:{reg}', "Bejelentkezőoldalak a márkanévvel, idegen domainen"),
-            (f'inurl:{base} -site:{reg}', "A név más domainek URL-jében")]
+    return [(f'"{base}" -site:{reg}', "Who mentions the name outside the official site"),
+            (f'intitle:"{base}" inurl:login -site:{reg}', "Login pages with the brand name on a foreign domain"),
+            (f'inurl:{base} -site:{reg}', "The name in the URL of other domains")]
 
 
 PHONE_CC = {"1": "USA / Canada", "7": "Russia / Kazakhstan", "20": "Egypt", "27": "South Africa",
@@ -2235,7 +2235,7 @@ def phone_info(raw: str) -> Optional[dict]:
 
 def action_typo(domain: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  TYPOSQUATTING{C.RESET} {C.GRAY}— a domain megtévesztő, elgépelt változatai (nem kérdez le semmit){C.RESET}\n")
+    print(f"{C.BOLD}  TYPOSQUATTING{C.RESET} {C.GRAY}— deceptive, misspelled variants of the domain (does not query anything){C.RESET}\n")
     while domain is None:
         v = prompt("Domain (pl. example.com, 0 = vissza):")
         if v in ("0", ""): return
@@ -2248,7 +2248,7 @@ def action_typo(domain: Optional[str] = None):
         if not items: continue
         print(f"  {C.BOLD}{labels[kind]}{C.RESET} {C.GRAY}({len(items)}){C.RESET}")
         print("    " + f"{C.CYAN}, {C.RESET}".join(f"{C.CYAN}{c}" for c in items) + C.RESET)
-    print(f"\n  {C.GRAY}Összesen {len(rows)} változat. Regisztrációt a whois / DNS ellenőrzi, ez az eszköz nem.{C.RESET}\n")
+    print(f"\n  {C.GRAY}{len(rows)} variants in total. Registration is checked by whois / DNS, not by this tool.{C.RESET}\n")
     for q, desc in typo_dorks(domain):
         print(f"  {C.CYAN}{q}{C.RESET}\n    {C.GRAY}{desc}{C.RESET}")
     print()
@@ -2257,21 +2257,21 @@ def action_typo(domain: Optional[str] = None):
 
 def action_phone(raw: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  TELEFONSZÁM{C.RESET} {C.GRAY}— formátumok, ország, szolgáltató-tipp, kereső dorkok{C.RESET}\n")
+    print(f"{C.BOLD}  PHONE NUMBER{C.RESET} {C.GRAY}— formats, country, carrier hint, search dorks{C.RESET}\n")
     while raw is None:
-        v = prompt("Telefonszám (+36 30 123 4567 vagy 06301234567, 0 = vissza):")
+        v = prompt("Phone number (+36 30 123 4567 or 06301234567, 0 = back):")
         if v in ("0", ""): return
         if phone_info(v): raw = v
-        else: warn("Érvénytelen szám (nemzetközi + előhívóval vagy 06-tal add meg).")
+        else: warn("Invalid number (give it in international +prefix form or with 06).")
     p = phone_info(raw)
     for k, v in p["facts"]:
         print(f"  {C.GRAY}{k + ':':<22}{C.RESET} {C.BOLD}{v}{C.RESET}")
-    print(f"\n  {C.BOLD}Írásmódok:{C.RESET} " + ", ".join(p["variants"]))
+    print(f"\n  {C.BOLD}Spellings:{C.RESET} " + ", ".join(p["variants"]))
     print(f"\n  {C.BOLD}Dorkok:{C.RESET}")
     for q, desc in p["dorks"]:
         print(f"  {C.CYAN}{q}{C.RESET}\n    {C.GRAY}{desc}{C.RESET}")
     print()
-    links = [(f"Keresés: {d}", search_url(q)) for q, d in p["dorks"]] + p["links"]
+    links = [(f"Search: {d}", search_url(q)) for q, d in p["dorks"]] + p["links"]
     print_links(links)
     print()
     if not CLI_MODE: pick_links(links)
@@ -2280,12 +2280,12 @@ def action_phone(raw: Optional[str] = None):
 # ══════════════════════════════════════════════════════
 # EXTENSIONS — EXIF metadata, time converter, case notes
 # ══════════════════════════════════════════════════════
-_EXIF_TAGS = {0x010E: "Leírás", 0x010F: "Gyártó", 0x0110: "Típus", 0x0112: "Tájolás", 0x0131: "Szoftver",
-              0x0132: "Módosítva", 0x013B: "Szerző", 0x8298: "Szerzői jog", 0x9003: "Készült",
-              0x9004: "Digitalizálva", 0x9010: "Időzóna", 0x9011: "Időzóna (készítés)",
-              0x829A: "Expozíció", 0x829D: "Rekesz", 0x8827: "ISO", 0x920A: "Gyújtótávolság",
-              0xA002: "Szélesség (px)", 0xA003: "Magasság (px)", 0xA420: "Kép azonosító",
-              0xA430: "Tulajdonos", 0xA431: "Váz sorozatszám", 0xA433: "Objektív gyártó", 0xA434: "Objektív"}
+_EXIF_TAGS = {0x010E: "Description", 0x010F: "Make", 0x0110: "Model", 0x0112: "Orientation", 0x0131: "Software",
+              0x0132: "Modified", 0x013B: "Artist", 0x8298: "Copyright", 0x9003: "Taken",
+              0x9004: "Digitized", 0x9010: "Time zone", 0x9011: "Time zone (taken)",
+              0x829A: "Exposure", 0x829D: "Aperture", 0x8827: "ISO", 0x920A: "Focal length",
+              0xA002: "Width (px)", 0xA003: "Height (px)", 0xA420: "Image ID",
+              0xA430: "Owner", 0xA431: "Body serial no.", 0xA433: "Lens make", 0xA434: "Lens"}
 _EXIF_ORDER = list(_EXIF_TAGS)
 _TYPE_SIZE = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8}
 
@@ -2336,9 +2336,9 @@ def _half_up(x: float, k: int) -> float:
 _fixed = lambda x, k: (f"{_half_up(x, k):.{k}f}".rstrip("0").rstrip(".") if k else str(int(_half_up(x, 0))))
 _WS = " \t\r\n\x0b\x0c"
 
-_JPEG_APP = {0xE1: "EXIF/XMP (APP1)", 0xED: "IPTC/Photoshop (APP13)", 0xFE: "megjegyzés (COM)"}
-_PNG_DROP = {b"tEXt": "szöveges adat (tEXt)", b"iTXt": "szöveges adat (iTXt)", b"zTXt": "tömörített szöveg (zTXt)",
-             b"eXIf": "EXIF (eXIf)", b"tIME": "módosítás ideje (tIME)"}
+_JPEG_APP = {0xE1: "EXIF/XMP (APP1)", 0xED: "IPTC/Photoshop (APP13)", 0xFE: "comment (COM)"}
+_PNG_DROP = {b"tEXt": "text data (tEXt)", b"iTXt": "text data (iTXt)", b"zTXt": "compressed text (zTXt)",
+             b"eXIf": "EXIF (eXIf)", b"tIME": "modification time (tIME)"}
 
 
 def strip_metadata(data: bytes) -> dict:
@@ -2355,52 +2355,52 @@ def strip_metadata(data: bytes) -> dict:
     if data[:3] == b"\xff\xd8\xff":
         out, i, n = bytearray(b"\xff\xd8"), 2, len(data)
         while i + 4 <= n:
-            if data[i] != 0xFF: return {"error": "Sérült JPEG (hibás szegmens)."}
+            if data[i] != 0xFF: return {"error": "Corrupt JPEG (bad segment)."}
             m = data[i + 1]
             if m == 0xFF: i += 1; continue
             if m == 0xD9: break
             ln = int.from_bytes(data[i + 2:i + 4], "big")
-            if ln < 2 or i + 2 + ln > n: return {"error": "Sérült JPEG (szegmenshossz)."}
+            if ln < 2 or i + 2 + ln > n: return {"error": "Corrupt JPEG (segment length)."}
             seg = data[i:i + 2 + ln]
             if m == 0xDA:                  # start of scan: copy the image data up to and including EOI
                 end = data.find(b"\xff\xd9", i + 2 + ln)
                 if end < 0: end = n - 2
                 out += data[i:end] + b"\xff\xd9"
-                if end + 2 < n: note("a kép vége után fűzött adat (pl. második kép, előnézet)")
+                if end + 2 < n: note("data appended after the end of the image (e.g. a second image, preview)")
                 return {"data": bytes(out), "format": "JPEG", "removed": removed, "before": n, "after": len(out)}
             keep = m in (0xE0, 0xEE) or not (0xE0 <= m <= 0xEF or m == 0xFE) or (m == 0xE2 and seg[4:16] == b"ICC_PROFILE\x00")
             if keep: out += seg
             else: note(_JPEG_APP.get(m, f"APP{m - 0xE0} szegmens" if m != 0xE2 else "APP2 (MPF/FlashPix)"))
             i += 2 + ln
-        return {"error": "Sérült vagy csonka JPEG (nincs képadat)."}
+        return {"error": "Corrupt or truncated JPEG (no image data)."}
     if data[:8] == b"\x89PNG\r\n\x1a\n":
         out, i, n = bytearray(data[:8]), 8, len(data)
         while i + 12 <= n:
             ln = int.from_bytes(data[i:i + 4], "big"); typ = data[i + 4:i + 8]
-            if i + 12 + ln > n: return {"error": "Sérült PNG (darabhossz)."}
+            if i + 12 + ln > n: return {"error": "Corrupt PNG (chunk length)."}
             if typ in _PNG_DROP: note(_PNG_DROP[typ])
             else: out += data[i:i + 12 + ln]
             i += 12 + ln
             if typ == b"IEND":
-                if i < n: note("a kép vége után fűzött adat")
+                if i < n: note("data appended after the end of the image")
                 return {"data": bytes(out), "format": "PNG", "removed": removed, "before": n, "after": len(out)}
-        return {"error": "Sérült vagy csonka PNG (nincs IEND)."}
+        return {"error": "Corrupt or truncated PNG (no IEND)."}
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         n = min(len(data), 8 + int.from_bytes(data[4:8], "little"))
         out, i = bytearray(), 12
         while i + 8 <= n:
             fcc = data[i:i + 4]; ln = int.from_bytes(data[i + 4:i + 8], "little"); full = 8 + ln + (ln & 1)
-            if i + 8 + ln > n: return {"error": "Sérült WebP (darabhossz)."}
+            if i + 8 + ln > n: return {"error": "Corrupt WebP (chunk length)."}
             if fcc in (b"EXIF", b"XMP "): note("EXIF (WebP)" if fcc == b"EXIF" else "XMP (WebP)")
             else:
                 ch = bytearray(data[i:i + full])
                 if fcc == b"VP8X": ch[8] &= ~0x0C & 0xFF     # clear the EXIF and XMP flags
                 out += ch
             i += full
-        if len(data) > n: note("a kép vége után fűzött adat")
+        if len(data) > n: note("data appended after the end of the image")
         out = bytearray(b"RIFF") + (len(out) + 4).to_bytes(4, "little") + b"WEBP" + out
         return {"data": bytes(out), "format": "WebP", "removed": removed, "before": len(data), "after": len(out)}
-    return {"error": "Csak JPEG, PNG és WebP képből tudok veszteségmentesen törölni."}
+    return {"error": "I can only losslessly strip JPEG, PNG and WebP images."}
 
 
 
@@ -2410,7 +2410,7 @@ def reverse_image_search(image_data: bytes = None, image_url: str = "") -> dict:
     Returns dict with 'services' list containing {name, url} links."""
     import base64, urllib.parse
     if not image_data and not image_url:
-        return {"error": "Képet vagy URL-t adj meg."}
+        return {"error": "Provide an image or a URL."}
     
     # If image_data provided, encode to base64 data URL
     if image_data:
@@ -2418,10 +2418,10 @@ def reverse_image_search(image_data: bytes = None, image_url: str = "") -> dict:
         data_url = f"data:image/jpeg;base64,{b64[:100]}..."  # truncate for display
         # For reverse search, we can't directly use data: URLs in browser, so use upload services
         services = [
-            {"name": "Google Images (feltöltés)", "url": "https://www.google.com/searchbyimage"},
-            {"name": "TinEye (feltöltés)", "url": "https://www.tineye.com/"},
-            {"name": "Yandex (feltöltés)", "url": "https://yandex.com/images/"},
-            {"name": "Bing (feltöltés)", "url": "https://www.bing.com/images/"},
+            {"name": "Google Images (upload)", "url": "https://www.google.com/searchbyimage"},
+            {"name": "TinEye (upload)", "url": "https://www.tineye.com/"},
+            {"name": "Yandex (upload)", "url": "https://yandex.com/images/"},
+            {"name": "Bing (upload)", "url": "https://www.bing.com/images/"},
         ]
     else:
         # URL provided
@@ -2434,9 +2434,9 @@ def reverse_image_search(image_data: bytes = None, image_url: str = "") -> dict:
         ]
     
     return {
-        "image_url": image_url or "[feltöltött kép]",
+        "image_url": image_url or "[uploaded image]",
         "services": services,
-        "note": "Kattints a linkre, vagy feltöltsd a képet az oldalakon"
+        "note": "Click the link, or upload the image on the sites"
     }
 
 def ocr_image(image_data: bytes, lang: str = "hun+eng") -> dict:
@@ -2446,7 +2446,7 @@ def ocr_image(image_data: bytes, lang: str = "hun+eng") -> dict:
         from PIL import Image
         import io
     except ImportError:
-        return {"error": "Tesseract nincs telepítve. Telepítés: apt-get install tesseract-ocr hunspell-hu"}
+        return {"error": "Tesseract is not installed. Install: apt-get install tesseract-ocr hunspell-hu"}
     
     try:
         img = Image.open(io.BytesIO(image_data))
@@ -10949,11 +10949,11 @@ async function loadTime() {
   } catch (e) { if (!stale("time", t)) { msg.className = "msg"; msg.textContent = e.message; } }
 }
 // ── EXIF (parsed in the browser, same rules as parse_exif in dork.py) ──
-const EXIF_TAGS = [[0x010E, "Leírás"], [0x010F, "Gyártó"], [0x0110, "Típus"], [0x0112, "Tájolás"], [0x0131, "Szoftver"],
-  [0x0132, "Módosítva"], [0x013B, "Szerző"], [0x8298, "Szerzői jog"], [0x9003, "Készült"], [0x9004, "Digitalizálva"],
+const EXIF_TAGS = [[0x010E, "Description"], [0x010F, "Make"], [0x0110, "Model"], [0x0112, "Orientation"], [0x0131, "Software"],
+  [0x0132, "Modified"], [0x013B, "Artist"], [0x8298, "Copyright"], [0x9003, "Taken"], [0x9004, "Digitized"],
   [0x9010, "Időzóna"], [0x9011, "Időzóna (készítés)"], [0x829A, "Expozíció"], [0x829D, "Rekesz"], [0x8827, "ISO"],
-  [0x920A, "Gyújtótávolság"], [0xA002, "Szélesség (px)"], [0xA003, "Magasság (px)"], [0xA420, "Kép azonosító"],
-  [0xA430, "Tulajdonos"], [0xA431, "Váz sorozatszám"], [0xA433, "Objektív gyártó"], [0xA434, "Objektív"]];
+  [0x920A, "Focal length"], [0xA002, "Width (px)"], [0xA003, "Height (px)"], [0xA420, "Image ID"],
+  [0xA430, "Owner"], [0xA431, "Body serial no."], [0xA433, "Lens make"], [0xA434, "Lens"]];
 const TYPE_SIZE = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8};
 function exifIfd(t, off, le) {
   const dv = new DataView(t.buffer, t.byteOffset, t.byteLength);
@@ -11063,21 +11063,21 @@ function stripMeta(d) {
     for (const p of parts) { o.set(p, k); k += p.length; } return {data: o, format: fmt, removed, before: d.length, after: len}; };
   const n = d.length;
   if (d[0] === 0xFF && d[1] === 0xD8 && d[2] === 0xFF) {
-    const APP = {0xE1: "EXIF/XMP (APP1)", 0xED: "IPTC/Photoshop (APP13)", 0xFE: "megjegyzés (COM)"};
+    const APP = {0xE1: "EXIF/XMP (APP1)", 0xED: "IPTC/Photoshop (APP13)", 0xFE: "comment (COM)"};
     parts.push(d.subarray(0, 2)); let i = 2;
     while (i + 4 <= n) {
-      if (d[i] !== 0xFF) return {error: "Sérült JPEG (hibás szegmens)."};
+      if (d[i] !== 0xFF) return {error: "Corrupt JPEG (bad segment)."};
       const m = d[i + 1];
       if (m === 0xFF) { i += 1; continue; }
       if (m === 0xD9) break;
       const ln = be16(i + 2);
-      if (ln < 2 || i + 2 + ln > n) return {error: "Sérült JPEG (szegmenshossz)."};
+      if (ln < 2 || i + 2 + ln > n) return {error: "Corrupt JPEG (segment length)."};
       if (m === 0xDA) {
         let end = -1;
         for (let j = i + 2 + ln; j + 1 < n; j++) if (d[j] === 0xFF && d[j + 1] === 0xD9) { end = j; break; }
         if (end < 0) end = n - 2;
         parts.push(d.subarray(i, end), new Uint8Array([0xFF, 0xD9]));
-        if (end + 2 < n) note("a kép vége után fűzött adat (pl. második kép, előnézet)");
+        if (end + 2 < n) note("data appended after the end of the image (e.g. a second image, preview)");
         return done("JPEG");
       }
       const keep = m === 0xE0 || m === 0xEE || !((m >= 0xE0 && m <= 0xEF) || m === 0xFE) || (m === 0xE2 && ln >= 14 && asc(i + 4, 12) === "ICC_PROFILE\0");
@@ -11085,35 +11085,35 @@ function stripMeta(d) {
       else note(APP[m] || (m !== 0xE2 ? `APP${m - 0xE0} szegmens` : "APP2 (MPF/FlashPix)"));
       i += 2 + ln;
     }
-    return {error: "Sérült vagy csonka JPEG (nincs képadat)."};
+    return {error: "Corrupt or truncated JPEG (no image data)."};
   }
   if (asc(0, 8) === "\x89PNG\r\n\x1a\n") {
-    const DROP = {tEXt: "szöveges adat (tEXt)", iTXt: "szöveges adat (iTXt)", zTXt: "tömörített szöveg (zTXt)", eXIf: "EXIF (eXIf)", tIME: "módosítás ideje (tIME)"};
+    const DROP = {tEXt: "text data (tEXt)", iTXt: "text data (iTXt)", zTXt: "compressed text (zTXt)", eXIf: "EXIF (eXIf)", tIME: "modification time (tIME)"};
     parts.push(d.subarray(0, 8)); let i = 8;
     while (i + 12 <= n) {
       const ln = be32(i), typ = asc(i + 4, 4);
-      if (i + 12 + ln > n) return {error: "Sérült PNG (darabhossz)."};
+      if (i + 12 + ln > n) return {error: "Corrupt PNG (chunk length)."};
       if (Object.prototype.hasOwnProperty.call(DROP, typ)) note(DROP[typ]); else parts.push(d.subarray(i, i + 12 + ln));
       i += 12 + ln;
-      if (typ === "IEND") { if (i < n) note("a kép vége után fűzött adat"); return done("PNG"); }
+      if (typ === "IEND") { if (i < n) note("data appended after the end of the image"); return done("PNG"); }
     }
-    return {error: "Sérült vagy csonka PNG (nincs IEND)."};
+    return {error: "Corrupt or truncated PNG (no IEND)."};
   }
   if (asc(0, 4) === "RIFF" && asc(8, 4) === "WEBP") {
     const lim = Math.min(n, 8 + le32(4)); let i = 12; parts.push(new Uint8Array(12));
     while (i + 8 <= lim) {
       const fcc = asc(i, 4), ln = le32(i + 4), full = 8 + ln + (ln & 1);
-      if (i + 8 + ln > lim) return {error: "Sérült WebP (darabhossz)."};
+      if (i + 8 + ln > lim) return {error: "Corrupt WebP (chunk length)."};
       if (fcc === "EXIF" || fcc === "XMP ") note(fcc === "EXIF" ? "EXIF (WebP)" : "XMP (WebP)");
       else { const ch = d.slice(i, i + full); if (fcc === "VP8X") ch[8] &= ~0x0C & 0xFF; parts.push(ch); }
       i += full;
     }
-    if (n > lim) note("a kép vége után fűzött adat");
+    if (n > lim) note("data appended after the end of the image");
     const r = done("WebP"), sz = r.after - 8;
     r.data.set([0x52, 0x49, 0x46, 0x46, sz & 255, (sz >> 8) & 255, (sz >> 16) & 255, (sz >>> 24) & 255, 0x57, 0x45, 0x42, 0x50], 0);
     r.before = n; return r;
   }
-  return {error: "Csak JPEG, PNG és WebP képből tudok veszteségmentesen törölni."};
+  return {error: "I can only losslessly strip JPEG, PNG and WebP images."};
 }
 function stripCard(f, bytes) {
   const card = el("div", "card strip"), r = stripMeta(bytes);
@@ -11305,7 +11305,7 @@ async function loadUrl() {
     head.appendChild(title);
     const ul = el("ul", "issues");
     renderIssues(ul, d.flags, false);
-    if (!d.flags.length) ul.appendChild(el("li", "ok", "Nem találtam gyanús jelet. (Ez nem garancia arra, hogy biztonságos.)"));
+    if (!d.flags.length) ul.appendChild(el("li", "ok", "No suspicious signs found. (This is no guarantee that it is safe.)"));
     head.appendChild(ul);
     const ha = el("div", "acts"), href = safeHref(d.url);
     if (href) ha.appendChild(extLink(href, d.risk === "alacsony" ? "Megnyitás" : "Megnyitás (óvatosan)", "btn small"));

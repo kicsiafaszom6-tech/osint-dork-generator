@@ -1327,7 +1327,7 @@ class TestTypoAndPhone(unittest.TestCase):
         self.assertIn("Invalid domain", out)
         self.assertIn("paypa1.com", out)
         out, _, _ = t.drive(dork.action_phone, ["123", "06301234567", "0"])
-        self.assertIn("Érvénytelen szám", out)
+        self.assertIn("Invalid number", out)
         self.assertIn("Telekom", out)
 
 
@@ -1378,9 +1378,9 @@ class TestExifTimeNotes(unittest.TestCase):
         for le in (True, False):
             ex = dork.parse_exif(make_exif_jpeg(le=le))
             f = dict(ex["fields"])
-            self.assertEqual((f["Gyártó"], f["Típus"], f["Tájolás"]), ("Canon", "EOS 80D Ő", "1"))
-            self.assertEqual((f["Expozíció"], f["Rekesz"], f["ISO"]), ("1/250 s", "f/5.6", "400"))
-            self.assertEqual((f["Készült"], f["Objektív"]), ("2023:04:30 18:22:05", "EF50mm f/1.8 STM"))
+            self.assertEqual((f["Make"], f["Model"], f["Orientation"]), ("Canon", "EOS 80D Ő", "1"))
+            self.assertEqual((f["Exposure"], f["Aperture"], f["ISO"]), ("1/250 s", "f/5.6", "400"))
+            self.assertEqual((f["Taken"], f["Lens"]), ("2023:04:30 18:22:05", "EF50mm f/1.8 STM"))
             self.assertEqual(ex["gps"], (47.498, 19.04))
             self.assertEqual((f["GPS"], f["Magasság"]), ("47.498, 19.04", "120.5 m"))
         ex = dork.parse_exif(make_exif_jpeg(south_west=True))
