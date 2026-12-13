@@ -1,5 +1,5 @@
 # The OSINT Vault on your own server: HTTPS (Caddy, automatic certificate) + the app, hardened.
-# Updates arrive by themselves through update.sh (see README: "Automatikus frissítés").
+# Updates arrive by themselves through update.sh (see the README).
 #
 #   cp .env.example .env    # set DOMAIN and OSINT_VAULT_PASSWORD
 #   docker compose up -d
@@ -8,7 +8,7 @@ services:
     image: ghcr.io/kicsiafaszom6-tech/osint-dork-generator:latest
     restart: unless-stopped
     environment:
-      OSINT_VAULT_PASSWORD: ${OSINT_VAULT_PASSWORD:?Állíts be jelszót a .env fájlban (OSINT_VAULT_PASSWORD)}
+      OSINT_VAULT_PASSWORD: ${OSINT_VAULT_PASSWORD:?Set a password in the .env file (OSINT_VAULT_PASSWORD)}
       OSINT_VAULT_TRUST_PROXY: "1"          # the client IP / HTTPS info comes from Caddy below
       OSINT_VAULT_TOTP_SECRET: ${OSINT_VAULT_TOTP_SECRET:-}   # optional two-factor login (python3 dork.py --totp-setup)
       OSINT_VAULT_ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}         # optional: only answer on these names (comma separated)
@@ -32,7 +32,7 @@ services:
     depends_on: [app]
     ports: ["80:80", "443:443", "443:443/udp"]
     environment:
-      DOMAIN: ${DOMAIN:?Állítsd be a domaint a .env fájlban (DOMAIN), vagy DOMAIN=:80 HTTPS nélkül}
+      DOMAIN: ${DOMAIN:?Set the domain in the .env file (DOMAIN), or DOMAIN=:80 for no HTTPS}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

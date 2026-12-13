@@ -74,7 +74,7 @@ jobs:
           curl -fs -u x:ci-secret http://127.0.0.1/healthz
           # a good new version: update.sh switches to it
           printf 'FROM osint-vault\nLABEL v=2\n' | docker build -t "$IMG" -
-          SKIP_PULL=1 ./update.sh | grep -q "frissítve"
+          SKIP_PULL=1 ./update.sh | grep -q "updated"
           curl -fs -u x:ci-secret http://127.0.0.1/ | grep -q "THE OSINT VAULT"
       - name: Logs
         if: always()
@@ -94,7 +94,7 @@ jobs:
           python-version: "3.13"
       - run: |
           for site in https://github.com https://www.python.org http://neverssl.com; do
-            echo "::group::$site"; python dork.py --webcheck "$site" || [ $? -eq 2 ] || echo "::warning::$site nem érhető el (külső hiba)"; echo "::endgroup::"
+            echo "::group::$site"; python dork.py --webcheck "$site" || [ $? -eq 2 ] || echo "::warning::$site unreachable (external error)"; echo "::endgroup::"
           done
           echo "::group::subdomains"; python dork.py --subdomains python.org | tail -25; echo "::endgroup::"
           echo "::group::wayback"; python dork.py --wayback python.org | head -40; echo "::endgroup::"

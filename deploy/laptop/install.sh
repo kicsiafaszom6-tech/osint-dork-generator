@@ -24,7 +24,7 @@ url() {
 
 if [ "${1:-}" = "--url" ]; then
   u="$(url)"
-  if [ -n "$u" ]; then echo "$u"; else echo "Még nincs cím (fut a tunnel? systemctl --user status osint-vault-tunnel)"; exit 1; fi
+  if [ -n "$u" ]; then echo "$u"; else echo "No address yet (is the tunnel running? systemctl --user status osint-vault-tunnel)"; exit 1; fi
   exit 0
 fi
 if [ "${1:-}" = "--remove" ]; then
@@ -32,17 +32,17 @@ if [ "${1:-}" = "--remove" ]; then
   rm -f "$UNIT_DIR/osint-vault.service" "$UNIT_DIR/osint-vault-tunnel.service" "$UNIT_DIR/osint-vault.env" \
         "$UNIT_DIR/osint-vault-update.service" "$UNIT_DIR/osint-vault-update.timer"
   systemctl --user daemon-reload
-  echo "Eltávolítva. (A program mappája megmaradt: $APP_DIR)"; exit 0
+  echo "Removed. (The program folder was kept: $APP_DIR)"; exit 0
 fi
 
 PASSWORD="${1:-}"
 case "$PASSWORD" in
-  *"'"*|*'\'*|*$'\n'*) echo "A jelszóban ne legyen aposztróf ('), visszaperjel (\\) vagy sortörés."; exit 1 ;;
+  *"'"*|*'\'*|*$'\n'*) echo "The password must not contain an apostrophe ('), backslash (\\) or line break."; exit 1 ;;
 esac
-if [ -n "$PASSWORD" ] && [ "${#PASSWORD}" -lt 12 ]; then echo "Legalább 12 karakteres jelszót adj meg."; exit 1; fi
-command -v python3 >/dev/null || { echo "Nincs python3. Telepítsd: sudo apt install python3"; exit 1; }
-python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || { echo "Python 3.8 vagy újabb kell."; exit 1; }
-command -v systemctl >/dev/null || { echo "Ehhez systemd kell (Ubuntu, Mint, Debian, Fedora … mind ilyen)."; exit 1; }
+if [ -n "$PASSWORD" ] && [ "${#PASSWORD}" -lt 12 ]; then echo "Use a password of at least 12 characters."; exit 1; fi
+command -v python3 >/dev/null || { echo "python3 is missing. Install it: sudo apt install python3"; exit 1; }
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || { echo "Python 3.8 or newer is required."; exit 1; }
+command -v systemctl >/dev/null || { echo "This needs systemd (Ubuntu, Mint, Debian, Fedora … all have it)."; exit 1; }
 
 # cloudflared: the free tunnel (no account, no router settings)
 if [ ! -x "$BIN" ]; then
@@ -50,9 +50,9 @@ if [ ! -x "$BIN" ]; then
     x86_64|amd64) arch=amd64 ;;
     aarch64|arm64) arch=arm64 ;;
     armv7l|armv6l) arch=arm ;;
-    *) echo "Ismeretlen processzor: $(uname -m)"; exit 1 ;;
+    *) echo "Unknown processor: $(uname -m)"; exit 1 ;;
   esac
-  echo "cloudflared letöltése ($arch)…"
+  echo "Downloading cloudflared ($arch)…"
   curl -fsSL -o "$BIN.tmp" "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$arch"
   chmod +x "$BIN.tmp" && mv "$BIN.tmp" "$BIN"
 fi
@@ -134,19 +134,19 @@ systemctl --user enable --now osint-vault-update.timer || true
 systemctl --user try-restart osint-vault.service || true
 # keep running after logout and start at boot without logging in
 if ! loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q yes; then
-  echo "Bekapcsoláskor induljon akkor is, ha nem lépsz be (egyszer kér jelszót):"
-  sudo loginctl enable-linger "$USER" || echo "  (kihagyva: csak bejelentkezés után indul)"
+  echo "Start on boot even if you do not log in (asks for your password once):"
+  sudo loginctl enable-linger "$USER" || echo "  (skipped: starts only after you log in)"
 fi
 
-echo "Várakozás a nyilvános címre…"
+echo "Waiting for the public address…"
 u=""
 for _ in $(seq 1 30); do u="$(url)"; if [ -n "$u" ]; then break; fi; sleep 1; done
 echo
 if [ -n "$u" ]; then
-  echo "KÉSZ. Nyilvános cím:  $u"
+  echo "DONE. Public address:  $u"
 else
-  echo "A program fut (http://localhost:$PORT). A nyilvános címet később így kérdezed le:  bash $0 --url"
+  echo "The program is running (http://localhost:$PORT). Query the public address later with:  bash $0 --url"
 fi
-if [ -z "$PASSWORD" ]; then echo "Figyelem: jelszó nélkül fut, bárki használhatja. Jelszóval: bash $0 'hosszu-jelszo'"; fi
-echo "A cím minden újraindításkor változik. Lekérdezés:  bash $0 --url"
-echo "Automatikus frissítés: óránként (napló: journalctl --user -u osint-vault-update)"
+if [ -z "$PASSWORD" ]; then echo "Warning: running without a password, anyone can use it. With a password: bash $0 'long-password'"; fi
+echo "The address changes on every restart. Query it with:  bash $0 --url"
+echo "Automatic update: hourly (log: journalctl --user -u osint-vault-update)"

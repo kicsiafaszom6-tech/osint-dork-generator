@@ -16,16 +16,16 @@ i=0
 while [ $i -lt 40 ]; do
   s=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q app)" 2>/dev/null || echo starting)
   if [ "$s" = healthy ]; then
-    echo "OSINT Vault frissítve: $new"
+    echo "OSINT Vault updated: $new"
     docker image prune -f >/dev/null
     exit 0
   fi
   [ "$s" = unhealthy ] && break
   i=$((i + 1)); sleep 3
 done
-echo "Az új verzió nem indult el rendesen ($s)." >&2
+echo "The new version did not start properly ($s)." >&2
 if [ -n "$old" ] && [ "$old" != "$new" ]; then
-  echo "Visszaállás az előző verzióra: $old" >&2
+  echo "Rolling back to the previous version: $old" >&2
   docker tag "$old" "$IMG"
   docker compose up -d app
 fi
