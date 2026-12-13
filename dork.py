@@ -761,6 +761,7 @@ def action_help():
         ("--encode <text>", "encode into every format"),
         ("--iocs <text|->", "extract IOCs (IP, domain, URL, e-mail, hash, CVE)"),
         ("--psdeobf <text|->", "deobfuscate PowerShell: Base64/-enc, Gzip, concat, [char], backticks"),
+        ("--hunt <indicator> [--kind K]", "Sigma / KQL / SPL hunting queries from an IOC"),
         ("--defang / --refang", "defang / refang indicators"),
         ("--ip <address|CIDR>", "IP type, network math, recon links"),
         ("--lint <dork>", "check a query (syntax, removed operators)"),
@@ -1955,6 +1956,245 @@ def action_psdeobf(text: Optional[str] = None):
     if d["ioc_total"]:
         print(f"\n  {C.GRAY}{d['ioc_total']} IOC(s): " +
               ", ".join(defang(v) for vs in d["iocs"].values() for v in vs) + f"{C.RESET}")
+    pause()
+
+
+_HUNT_EXT = re.compile(r"(?i)\.(exe|dll|ps1|js|jse|vbs|vbe|bat|cmd|scr|lnk|hta|jar|msi|wsf|sys|docm|dotm|xlsm|xlam|pptm|doc|xls|ppt|pdf|zip|rar|7z|iso|img|bin)$")
+_HUNT_LABELS = {"md5": "File hash (MD5)", "sha1": "File hash (SHA-1)", "sha256": "File hash (SHA-256)",
+                "ip": "IP address", "domain": "Domain", "url": "URL", "email": "E-mail address",
+                "filename": "File name", "cve": "CVE", "generic": "Keyword"}
+
+
+def _hunt_kind(v: str) -> str:
+    import ipaddress
+    v = (v or "").strip()
+    if re.fullmatch(r"[A-Fa-f0-9]{32}", v): return "md5"
+    if re.fullmatch(r"[A-Fa-f0-9]{40}", v): return "sha1"
+    if re.fullmatch(r"[A-Fa-f0-9]{64}", v): return "sha256"
+    if re.fullmatch(r"(?i)CVE-\d{4}-\d{4,7}", v): return "cve"
+    try:
+        ipaddress.ip_address(v); return "ip"
+    except ValueError:
+        pass
+    if re.fullmatch(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}", v): return "email"
+    if re.match(r"(?i)^[a-z][a-z0-9+.\-]*://", v): return "url"
+    if _HUNT_EXT.search(v): return "filename"
+    if re.fullmatch(r"(?i)[a-z0-9]([a-z0-9\-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]*[a-z0-9])?)+", v): return "domain"
+    return "generic"
+
+
+def _hq(v: str) -> str:               # escape for a double-quoted KQL/SPL string
+    return v.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _hy(v: str) -> str:               # escape for a single-quoted YAML scalar
+    return v.replace("'", "''")
+
+
+def hunt_queries(value: str, kind: Optional[str] = None) -> dict:
+    """Generate Sigma / KQL (Microsoft Sentinel-Defender) / SPL (Splunk) hunting
+    queries for an indicator. The indicator type is auto-detected unless given.
+    Pure templating — the queries are starting points, tune the tables/fields."""
+    v = re.sub(r"[\x00-\x1f\x7f]", " ", (value or "")).strip()[:512]
+    if not v:
+        return {"error": "Give an indicator (IP, domain, URL, hash, file name, e-mail, CVE)."}
+    k = kind if kind in _HUNT_LABELS else _hunt_kind(v)
+    e, y = _hq(v), _hy(v)
+    hashfield = {"md5": "MD5", "sha1": "SHA1", "sha256": "SHA256"}
+    Q = []
+
+    def add(platform, title, query):
+        Q.append({"platform": platform, "title": title, "query": query.strip("\n")})
+
+    if k in ("md5", "sha1", "sha256"):
+        hf = hashfield[k]
+        add("Sigma", f"File hash – {k.upper()}", f"""
+title: Known-bad file hash ({k.upper()})
+status: experimental
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection:
+    Hashes|contains: '{hf}={y}'
+  condition: selection
+level: high""")
+        add("KQL", "Defender XDR – file & process by hash", f"""
+union DeviceFileEvents, DeviceProcessEvents, DeviceImageLoadEvents
+| where {hf} == "{e}"
+| project Timestamp, DeviceName, ActionType, FileName, FolderPath, {hf},
+          InitiatingProcessAccountName, InitiatingProcessCommandLine
+| sort by Timestamp desc""")
+        add("SPL", "Splunk – endpoint by hash", f"""
+index=* (Hashes="*{e}*" OR file_hash="{e}" OR {k}="{e}")
+| stats count min(_time) as first max(_time) as last by host, file_name, process_name
+| convert ctime(first) ctime(last)""")
+    elif k == "ip":
+        add("Sigma", "Network connection to IP", f"""
+title: Network connection to suspicious IP
+status: experimental
+logsource:
+  category: network_connection
+  product: windows
+detection:
+  selection:
+    DestinationIp: '{y}'
+  condition: selection
+level: medium""")
+        add("KQL", "Defender XDR – network events by IP", f"""
+DeviceNetworkEvents
+| where RemoteIP == "{e}" or LocalIP == "{e}"
+| project Timestamp, DeviceName, ActionType, RemoteIP, RemotePort, RemoteUrl,
+          InitiatingProcessFileName, InitiatingProcessCommandLine
+| sort by Timestamp desc""")
+        add("SPL", "Splunk – traffic by IP", f"""
+index=* (dest_ip="{e}" OR src_ip="{e}")
+| stats count by host, src_ip, dest_ip, dest_port, app
+| sort -count""")
+    elif k == "domain":
+        add("Sigma", "DNS query for domain", f"""
+title: DNS query for suspicious domain
+status: experimental
+logsource:
+  category: dns_query
+  product: windows
+detection:
+  selection:
+    QueryName|endswith: '{y}'
+  condition: selection
+level: medium""")
+        add("KQL", "Sentinel/Defender – DNS & network by domain", f"""
+union isfuzzy=true
+    (DnsEvents | where Name has "{e}" | project Timestamp, Computer, Name, IPAddresses),
+    (DeviceNetworkEvents | where RemoteUrl has "{e}"
+        | project Timestamp, DeviceName, RemoteUrl, RemoteIP, InitiatingProcessFileName)
+| sort by Timestamp desc""")
+        add("SPL", "Splunk – DNS/proxy by domain", f"""
+index=* (query="*{e}*" OR url="*{e}*" OR dest_host="*{e}*")
+| stats count by host, query, dest_host, url
+| sort -count""")
+    elif k == "url":
+        add("Sigma", "Request to URL", f"""
+title: Web request to suspicious URL
+status: experimental
+logsource:
+  category: proxy
+detection:
+  selection:
+    c-uri|contains: '{y}'
+  condition: selection
+level: medium""")
+        add("KQL", "Defender XDR – network by URL", f"""
+DeviceNetworkEvents
+| where RemoteUrl =~ "{e}" or RemoteUrl contains "{e}"
+| project Timestamp, DeviceName, RemoteUrl, RemoteIP, RemotePort,
+          InitiatingProcessFileName, InitiatingProcessCommandLine
+| sort by Timestamp desc""")
+        add("SPL", "Splunk – proxy by URL", f"""
+index=* (url="{e}" OR url="*{e}*")
+| stats count by host, src_ip, url, http_user_agent
+| sort -count""")
+    elif k == "filename":
+        add("Sigma", "Suspicious file name", f"""
+title: Suspicious file created or executed
+status: experimental
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection:
+    Image|endswith: '\\{y}'
+  condition: selection
+level: medium""")
+        add("KQL", "Defender XDR – file & process by name", f"""
+union DeviceFileEvents, DeviceProcessEvents
+| where FileName =~ "{e}"
+| project Timestamp, DeviceName, ActionType, FileName, FolderPath, SHA256,
+          InitiatingProcessAccountName, InitiatingProcessCommandLine
+| sort by Timestamp desc""")
+        add("SPL", "Splunk – endpoint by file name", f"""
+index=* (file_name="{e}" OR process_name="{e}" OR Image="*{e}")
+| stats count by host, user, process_name, parent_process_name
+| sort -count""")
+    elif k == "email":
+        add("Sigma", "E-mail from/to address", f"""
+title: E-mail involving a suspicious address
+status: experimental
+logsource:
+  product: m365
+  service: threat_management
+detection:
+  selection:
+    SenderMailFromAddress: '{y}'
+  condition: selection
+level: medium""")
+        add("KQL", "Defender for Office 365 – e-mail events", f"""
+EmailEvents
+| where SenderFromAddress =~ "{e}" or RecipientEmailAddress =~ "{e}"
+| project Timestamp, NetworkMessageId, SenderFromAddress, RecipientEmailAddress,
+          Subject, DeliveryAction, ThreatTypes
+| sort by Timestamp desc""")
+        add("SPL", "Splunk – mail logs by address", f"""
+index=* sourcetype=*mail* ("{e}")
+| stats count by src_user, recipient, subject, action
+| sort -count""")
+    elif k == "cve":
+        add("Sigma", "Vulnerability reference", f"""
+title: Activity referencing {v}
+status: experimental
+logsource:
+  category: application
+detection:
+  keywords:
+    - '{y}'
+  condition: keywords
+level: medium""")
+        add("KQL", "Defender TVM – exposed devices for CVE", f"""
+DeviceTvmSoftwareVulnerabilities
+| where CveId == "{e}"
+| project DeviceName, OSPlatform, SoftwareVendor, SoftwareName, SoftwareVersion, VulnerabilitySeverityLevel
+| sort by VulnerabilitySeverityLevel asc""")
+        add("SPL", "Splunk – CVE mentions", f"""
+index=* "{e}"
+| stats count by host, source, sourcetype
+| sort -count""")
+    else:
+        add("Sigma", "Keyword match", f"""
+title: Keyword match
+status: experimental
+logsource:
+  category: application
+detection:
+  keywords:
+    - '{y}'
+  condition: keywords
+level: low""")
+        add("KQL", "Defender XDR – free-text search", f"""
+search "{e}"
+| sort by Timestamp desc
+| take 100""")
+        add("SPL", "Splunk – free-text search", f"""
+index=* "{e}"
+| stats count by host, source, sourcetype
+| sort -count""")
+    return {"value": v, "kind": k, "label": _HUNT_LABELS[k], "queries": Q}
+
+
+def action_hunt(value: Optional[str] = None, kind: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  HUNTING QUERY GENERATOR{C.RESET} {C.GRAY}— Sigma / KQL / SPL from an indicator{C.RESET}\n")
+    while not value:
+        value = prompt("Indicator (IP, domain, URL, hash, file name, e-mail, CVE; 0 = back):")
+        if value in ("0", ""): return
+    d = hunt_queries(value, kind)
+    if "error" in d:
+        warn(d["error"]); pause(); return
+    print(f"  {C.GRAY}Detected:{C.RESET} {C.BOLD}{d['label']}{C.RESET} {C.GRAY}({d['value']}){C.RESET}\n")
+    for q in d["queries"]:
+        print(f"  {C.BOLD}{C.CYAN}[{q['platform']}]{C.RESET} {C.GRAY}{q['title']}{C.RESET}")
+        for line in q["query"].splitlines():
+            print(f"    {line}")
+        print()
     pause()
 
 
@@ -9143,6 +9383,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="webcheck" data-desc="Real issues on a website, with evidence"><svg class="i"><use href="#i-scan"/></svg>Website scanner</button>
   <button data-tab="ioc" data-desc="IPs, domains, hashes, CVEs from text"><svg class="i"><use href="#i-shield"/></svg>IOC extractor</button>
   <button data-tab="psdeobf" data-desc="Peel Base64/-enc, Gzip, concat obfuscation from a PowerShell script"><svg class="i"><use href="#i-code"/></svg>PowerShell deobfuscator</button>
+  <button data-tab="hunt" data-desc="Sigma / KQL / SPL hunting queries from an indicator"><svg class="i"><use href="#i-search"/></svg>Hunting queries</button>
   <button data-tab="url" data-desc="Suspicious link? Phishing signs, risk"><svg class="i"><use href="#i-link"/></svg>URL analyzer</button>
   <button data-tab="exif" data-desc="Image metadata: camera, date, GPS"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
   <button data-tab="reverse-image" data-desc="Reverse image search: Google, TinEye, Yandex, Bing"><svg class="i"><use href="#i-search"/></svg>Image search</button>
@@ -9391,6 +9632,33 @@ nav.side button:hover{padding-left:16px}
   <p class="msg" id="psd-msg"></p>
   <div class="acts" id="psd-acts"></div>
   <div id="psd-out"></div>
+</section>
+
+<section id="tab-hunt" hidden>
+  <div class="sec-head"><h2>Hunting query generator</h2>
+    <p>Give one indicator — IP, domain, URL, file hash (MD5/SHA-1/SHA-256), file name, e-mail or CVE — and get ready-to-run threat-hunting queries for Sigma, KQL (Microsoft Sentinel / Defender XDR) and SPL (Splunk). The type is auto-detected. Tune the tables and fields to your schema.</p></div>
+  <div class="panel">
+    <label for="hunt-q">Indicator</label>
+    <input id="hunt-q" placeholder="185.220.101.4 · evil.example.com · 5d41402abc4b2a76b9719d911017c592 · CVE-2023-4863" autocomplete="off" spellcheck="false">
+    <div class="acts" style="margin-top:10px">
+      <label for="hunt-kind" class="desc" style="align-self:center">Type</label>
+      <select id="hunt-kind">
+        <option value="">auto-detect</option>
+        <option value="ip">IP address</option>
+        <option value="domain">Domain</option>
+        <option value="url">URL</option>
+        <option value="md5">MD5</option>
+        <option value="sha1">SHA-1</option>
+        <option value="sha256">SHA-256</option>
+        <option value="filename">File name</option>
+        <option value="email">E-mail</option>
+        <option value="cve">CVE</option>
+        <option value="generic">Keyword</option>
+      </select>
+    </div>
+  </div>
+  <p class="msg" id="hunt-msg"></p>
+  <div id="hunt-out"></div>
 </section>
 
 <section id="tab-url" hidden>
@@ -11543,6 +11811,23 @@ async function loadPsdeobf() {
     }
   } catch (e) { if (!stale("psd", t)) { msg.className = "msg"; msg.textContent = e.message; } }
 }
+async function loadHunt() {
+  const v = $("hunt-q").value.trim(), kind = $("hunt-kind").value, out = $("hunt-out"), msg = $("hunt-msg"), t = ticket("hunt");
+  if (!v) { out.replaceChildren(); msg.textContent = ""; return; }
+  try {
+    const d = await api(`/api/hunt?q=${enc(v)}${kind ? "&kind=" + enc(kind) : ""}`);
+    if (stale("hunt", t)) return;
+    out.replaceChildren();
+    msg.className = "msg okmsg"; msg.textContent = `Detected: ${d.label}`;
+    for (const q of d.queries) {
+      const c = el("div", "card");
+      c.appendChild(el("div", "cat", `${q.platform} · ${q.title}`));
+      c.appendChild(el("pre", "wrap", q.query));
+      const a = el("div", "acts"); a.appendChild(copyBtn(q.query)); c.appendChild(a);
+      out.appendChild(c);
+    }
+  } catch (e) { if (!stale("hunt", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+}
 function renderIssues(ul, issues, showOk) {
   ul.replaceChildren();
   if (!issues.length && showOk) { ul.appendChild(el("li", "ok", "No issues found.")); return; }
@@ -12378,6 +12663,8 @@ async function init() {
   $("hash-file").addEventListener("change", () => { $("hash-text").value = ""; hashFile(); });
   $("ioc-text").addEventListener("input", () => debounce("ioc", loadIocs));
   $("psd-text").addEventListener("input", () => debounce("psd", loadPsdeobf));
+  $("hunt-q").addEventListener("input", () => debounce("hunt", loadHunt));
+  $("hunt-kind").addEventListener("change", loadHunt);
   document.querySelectorAll("input[name=cd-mode]").forEach((r) => r.addEventListener("change", loadCodec));
   $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); loadTypo(); loadPhone(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
   loadDorks();
@@ -12635,6 +12922,10 @@ def web_route(path: str):
                    "flags": d["flags"], "ioc_total": d["ioc_total"],
                    "iocs": [{"type": k, "label": l, "values": d["iocs"][k]}
                             for k, l in IOC_TYPES if d["iocs"][k]]})
+    if route == "/api/hunt":
+        d = hunt_queries((qs.get("q", [""])[0] or "")[:512], (qs.get("kind", [""])[0] or None))
+        if "error" in d: return bad(d["error"])
+        return js(d)
     if route == "/api/lint":
         q = (qs.get("q", [""])[0] or "")[:4000]
         return js({"q": q, "issues": [{"level": l, "message": m} for l, m in lint_dork(q)]})
@@ -13811,8 +14102,9 @@ def cli_main():
     target, e2 = _take_option(args, "--target")
     host, e3 = _take_option(args, "--host")
     port_s, e4 = _take_option(args, "--port")
-    if e1 or e2 or e3 or e4:
-        err(e1 or e2 or e3 or e4); return 1
+    k4, e5 = _take_option(args, "--kind")
+    if e1 or e2 or e3 or e4 or e5:
+        err(e1 or e2 or e3 or e4 or e5); return 1
     if (host is not None or port_s is not None) and args[:1] != ["--serve"]:
         err("A --host és a --port csak a --serve mellett használható."); return 1
     if engine is not None:
@@ -13868,6 +14160,10 @@ def cli_main():
         text = sys.stdin.read() if args[1:] == ["-"] else " ".join(args[1:])
         action_psdeobf(text)
         return 2 if any(f["level"] == "high" for f in deobfuscate_powershell(text)["flags"]) else 0
+    if cmd == "--hunt":
+        if len(args) < 2: err("Usage: --hunt <indicator> [--kind ip|domain|url|md5|sha1|sha256|email|filename|cve]"); return 1
+        action_hunt(args[1], kind=k4)
+        return 0
     if cmd in ("--lint", "--url", "--hash"):
         if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
         val = " ".join(args[1:])

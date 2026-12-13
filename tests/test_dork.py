@@ -1090,6 +1090,62 @@ class TestPowerShellDeobf(unittest.TestCase):
         self.assertGreaterEqual(data["ioc_total"], 1)
 
 
+class TestHuntQueries(unittest.TestCase):
+    def test_kind_detection(self):
+        cases = {"5d41402abc4b2a76b9719d911017c592": "md5",
+                 "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d": "sha1",
+                 "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855": "sha256",
+                 "185.220.101.4": "ip", "2001:db8::1": "ip",
+                 "evil.example.com": "domain", "http://bad.io/x": "url",
+                 "a@b.com": "email", "invoice.exe": "filename",
+                 "CVE-2023-4863": "cve", "lateral movement": "generic"}
+        for v, k in cases.items():
+            self.assertEqual(dork._hunt_kind(v), k, v)
+
+    def test_three_platforms(self):
+        d = dork.hunt_queries("185.220.101.4")
+        self.assertEqual(d["kind"], "ip")
+        self.assertEqual({q["platform"] for q in d["queries"]}, {"Sigma", "KQL", "SPL"})
+        kql = [q for q in d["queries"] if q["platform"] == "KQL"][0]["query"]
+        self.assertIn("DeviceNetworkEvents", kql)
+        self.assertIn("185.220.101.4", kql)
+
+    def test_hash_field(self):
+        d = dork.hunt_queries("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        self.assertEqual(d["kind"], "sha256")
+        self.assertTrue(any("SHA256 ==" in q["query"] for q in d["queries"]))
+
+    def test_override_kind(self):
+        d = dork.hunt_queries("abc", kind="domain")
+        self.assertEqual(d["kind"], "domain")
+
+    def test_escaping(self):
+        d = dork.hunt_queries('a" or 1=1 --', kind="generic")
+        # KQL/SPL use double-quoted strings: the embedded quote must be escaped
+        for plat in ("KQL", "SPL"):
+            q = [x for x in d["queries"] if x["platform"] == plat][0]["query"]
+            self.assertIn('a\\" or 1=1', q)
+        # Sigma uses a single-quoted YAML scalar: the single quote is doubled, no stray value in title
+        sigma = [x for x in d["queries"] if x["platform"] == "Sigma"][0]["query"]
+        self.assertIn("title: Keyword match\n", sigma)
+        self.assertEqual(dork.hunt_queries("it's", kind="generic")["queries"][0]["query"].count("it''s"), 1)
+
+    def test_control_chars_stripped(self):
+        d = dork.hunt_queries("a\nb\tc", kind="generic")
+        self.assertNotIn("\n", d["value"][1:])      # newline inside the value removed
+
+    def test_empty(self):
+        self.assertIn("error", dork.hunt_queries("  "))
+
+    def test_route(self):
+        import json as _json, urllib.parse
+        st, ct, body, _ = dork.web_route("/api/hunt?q=" + urllib.parse.quote("evil.example.com"))
+        self.assertEqual(st, 200)
+        data = _json.loads(body)
+        self.assertEqual(data["kind"], "domain")
+        self.assertEqual(len(data["queries"]), 3)
+
+
 class TestIocAndIp(unittest.TestCase):
     REPORT = ("C2 at hxxps://evil-cdn[.]com/payload.exe and 185.220.101[.]4, backup 2001:db8::1.\n"
               "Phish from attacker[@]mail-bad.ru, see http://192.168.1.10:8080/admin. Files dork.py, report.pdf.\n"
