@@ -1419,6 +1419,114 @@ class TestPcap(unittest.TestCase):
         self.assertIn("error", _json.loads(body))
 
 
+class TestDocument(unittest.TestCase):
+    @staticmethod
+    def make_pdf(js=True):
+        body = b"%PDF-1.7\n"
+        body += (b"1 0 obj\n<< /Type /Catalog /OpenAction << /S /JavaScript /JS (app.alert\\(1\\)) >> >>\nendobj\n"
+                 if js else b"1 0 obj\n<< /Type /Catalog >>\nendobj\n")
+        body += b"2 0 obj\n<< /URI (http://evil.example.com/x) >>\nendobj\n"
+        body += b"3 0 obj\nstream\n...\nendstream\nendobj\n%%EOF\n"
+        return body
+
+    @staticmethod
+    def make_ooxml(macro=True, ext=False):
+        import io, zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("[Content_Types].xml", "<Types/>")
+            z.writestr("word/document.xml", "<w:document/>")
+            if macro:
+                z.writestr("word/vbaProject.bin", b"\xd0\xcf\x11\xe0 fake vba")
+            if ext:
+                z.writestr("word/_rels/settings.xml.rels",
+                           '<Relationships><Relationship Target="http://evil.example.com/t.dotm" TargetMode="External"/></Relationships>')
+        return buf.getvalue()
+
+    @staticmethod
+    def make_ole():
+        import struct
+        ssz = 512
+        ENDO, FATSECT, FREE = 0xFFFFFFFE, 0xFFFFFFFD, 0xFFFFFFFF
+        header = bytearray(512)
+        header[0:8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+        struct.pack_into("<HHH", header, 24, 0x003E, 0x0003, 0xFFFE)
+        struct.pack_into("<H", header, 30, 9)
+        struct.pack_into("<H", header, 32, 6)
+        struct.pack_into("<I", header, 44, 1)
+        struct.pack_into("<I", header, 48, 1)
+        struct.pack_into("<I", header, 56, 4096)
+        struct.pack_into("<I", header, 60, ENDO)
+        struct.pack_into("<I", header, 68, ENDO)
+        difat = [FREE] * 109
+        difat[0] = 0
+        struct.pack_into("<109I", header, 76, *difat)
+        fat = [FREE] * (ssz // 4)
+        fat[0] = FATSECT
+        fat[1] = ENDO
+        fat_sec = struct.pack("<%dI" % (ssz // 4), *fat)
+
+        def dirent(name, etype, child=ENDO):
+            e = bytearray(128)
+            nm = name.encode("utf-16-le") + b"\x00\x00"
+            e[:len(nm)] = nm
+            struct.pack_into("<H", e, 64, len(nm))
+            e[66] = etype
+            struct.pack_into("<III", e, 68, 0xFFFFFFFF, 0xFFFFFFFF, child)
+            struct.pack_into("<I", e, 116, ENDO)
+            return bytes(e)
+
+        d3 = bytearray(128)
+        dir_sec = dirent("Root Entry", 5, child=1) + dirent("Macros", 1) + dirent("_VBA_PROJECT", 2) + bytes(d3)
+        return bytes(header) + fat_sec + dir_sec
+
+    def test_pdf_autorun(self):
+        d = dork.analyze_document(self.make_pdf())
+        self.assertEqual(d["type"], "PDF")
+        self.assertEqual(d["version"], "1.7")
+        self.assertTrue(d["suspicious"])
+        self.assertEqual(d["findings"][0]["level"], "high")
+        self.assertIn("http://evil.example.com/x", d["uris"])
+
+    def test_pdf_clean(self):
+        d = dork.analyze_document(self.make_pdf(js=False))
+        self.assertFalse(d["suspicious"])
+
+    def test_ooxml_macro(self):
+        d = dork.analyze_document(self.make_ooxml())
+        self.assertEqual(d["doc_kind"], "Word")
+        self.assertTrue(d["has_macros"])
+        self.assertTrue(d["suspicious"])
+
+    def test_ooxml_external(self):
+        d = dork.analyze_document(self.make_ooxml(macro=False, ext=True))
+        self.assertIn("http://evil.example.com/t.dotm", d["external_targets"])
+        self.assertTrue(d["suspicious"])
+
+    def test_ole_cfb_macros(self):
+        d = dork.analyze_document(self.make_ole())
+        self.assertEqual(d["type"], "OLE (legacy Office / CFB)")
+        self.assertIn("Macros", d["streams"])
+        self.assertTrue(d["has_macros"])
+        self.assertTrue(d["suspicious"])
+
+    def test_not_document(self):
+        self.assertIn("error", dork.analyze_document(b"just some text, not a document"))
+        self.assertIn("error", dork.analyze_document(b""))
+
+    def test_route_post(self):
+        import json as _json
+        st, ct, body, _ = dork.web_route_post("/api/document", self.make_pdf())
+        self.assertEqual(st, 200)
+        self.assertTrue(_json.loads(body)["suspicious"])
+
+    def test_route_post_empty(self):
+        import json as _json
+        st, ct, body, _ = dork.web_route_post("/api/document", b"")
+        self.assertEqual(st, 400)
+        self.assertIn("error", _json.loads(body))
+
+
 class TestHuntQueries(unittest.TestCase):
     def test_kind_detection(self):
         cases = {"5d41402abc4b2a76b9719d911017c592": "md5",

@@ -766,6 +766,7 @@ def action_help():
         ("--pe <file.exe|.dll|->", "PE static analysis: headers, sections+entropy, imports, imphash, flags"),
         ("--lnk <shortcut.lnk|->", "Windows .lnk: target, arguments, timestamps, machine id, flags"),
         ("--pcap <capture.pcap|->", "pcap/pcapng: conversations, protocols, DNS queries, HTTP hosts"),
+        ("--doc <file.pdf|.docx|->", "PDF/Office static analysis: macros, auto-run, JavaScript, DDE"),
         ("--defang / --refang", "defang / refang indicators"),
         ("--ip <address|CIDR>", "IP type, network math, recon links"),
         ("--lint <dork>", "check a query (syntax, removed operators)"),
@@ -2891,6 +2892,202 @@ def action_pcap(data: bytes):
         for f in d["flags"]:
             col = C.RED if f["level"] == "high" else (C.YELLOW if f["level"] == "medium" else C.GRAY)
             print(f"    {col}[{f['level']}]{C.RESET} {f['message']}")
+    pause()
+
+
+_PDF_KEYWORDS = {
+    "/JavaScript": ("high", "JavaScript embedded"), "/JS": ("high", "JavaScript embedded"),
+    "/OpenAction": ("high", "Auto-run action on open"), "/AA": ("medium", "Additional (event) actions"),
+    "/Launch": ("high", "Launches an external program"), "/EmbeddedFile": ("medium", "Embedded file"),
+    "/URI": ("low", "External link"), "/SubmitForm": ("medium", "Submits form data to a URL"),
+    "/GoToR": ("low", "Remote go-to"), "/RichMedia": ("medium", "Embedded rich media / Flash"),
+    "/XFA": ("medium", "XFA form"), "/AcroForm": ("low", "Interactive form"),
+    "/JBIG2Decode": ("medium", "JBIG2 (historically exploited)"),
+}
+
+
+def _cfb_names(data: bytes):
+    """List directory entry names of a Compound File Binary (OLE2). Bounded walk; returns None if not CFB."""
+    import struct
+    if len(data) < 512 or data[:8] != b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        return None
+    try:
+        sector_shift = struct.unpack_from("<H", data, 30)[0]
+        ssz = 1 << sector_shift
+        if ssz not in (512, 4096):
+            return None
+        num_fat = struct.unpack_from("<I", data, 44)[0]
+        first_dir = struct.unpack_from("<I", data, 48)[0]
+        difat = list(struct.unpack_from("<109I", data, 76))
+
+        def sector(n):
+            start = 512 + n * ssz
+            return data[start:start + ssz]
+
+        fat = []
+        for fs in difat[:max(num_fat, 0) or len(difat)]:
+            if fs in (0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFD):
+                continue
+            sec = sector(fs)
+            if len(sec) < ssz:
+                break
+            fat.extend(struct.unpack("<%dI" % (ssz // 4), sec))
+        names = []
+        dsec, guard, ENDO = first_dir, 0, 0xFFFFFFFE
+        while dsec != ENDO and dsec < 0xFFFFFFF0 and guard < 4096:
+            sec = sector(dsec)
+            for i in range(0, len(sec), 128):
+                ent = sec[i:i + 128]
+                if len(ent) < 128:
+                    break
+                nlen = struct.unpack_from("<H", ent, 64)[0]
+                etype = ent[66]
+                if etype in (1, 2, 5) and 2 <= nlen <= 64:
+                    nm = ent[:nlen - 2].decode("utf-16-le", "replace")
+                    if nm:
+                        names.append(nm)
+            guard += 1
+            dsec = fat[dsec] if dsec < len(fat) else ENDO
+        return names
+    except (struct.error, IndexError):
+        return None
+
+
+def _doc_pdf(data: bytes) -> dict:
+    import re
+    out = {"type": "PDF", "findings": []}
+    m = re.search(rb"%PDF-(\d\.\d)", data[:1024])
+    out["version"] = m.group(1).decode() if m else "?"
+    out["objects"] = len(re.findall(rb"\d+\s+\d+\s+obj\b", data))
+    out["streams"] = len(re.findall(rb"\bstream\b", data))
+    fl, present = [], {}
+    for kw, (lvl, desc) in _PDF_KEYWORDS.items():
+        c = data.count(kw.encode())
+        if c:
+            present[kw] = c
+            fl.append((lvl, f"{kw} — {desc}" + (f" (×{c})" if c > 1 else "")))
+    out["keywords"] = [{"keyword": k, "count": v} for k, v in present.items()]
+    uris = re.findall(rb"/URI\s*\(([^)]{1,300})\)", data)
+    out["uris"] = sorted({u.decode("latin-1", "replace") for u in uris})[:30]
+    if ("/OpenAction" in present or "/AA" in present) and ("/JavaScript" in present or "/JS" in present):
+        fl.insert(0, ("high", "Auto-runs JavaScript when opened (/OpenAction + /JavaScript)"))
+    order = {"high": 0, "medium": 1, "low": 2}
+    out["findings"] = [{"level": l, "message": mm} for l, mm in sorted(fl, key=lambda x: order[x[0]])]
+    return out
+
+
+def _doc_ooxml(data: bytes) -> dict:
+    import re, io, zipfile
+    out = {"type": "OOXML (Office)", "findings": []}
+    fl = []
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        return {"error": "Not a valid ZIP/OOXML container."}
+    names = zf.namelist()[:2000]
+    out["entries"] = len(names)
+    macro_files = [n for n in names if n.lower().endswith("vbaproject.bin")]
+    out["has_macros"] = bool(macro_files)
+    if macro_files:
+        fl.append(("high", "VBA macro project present: " + ", ".join(macro_files[:3])))
+    if any(n.startswith("word/") for n in names): out["doc_kind"] = "Word"
+    elif any(n.startswith("xl/") for n in names): out["doc_kind"] = "Excel"
+    elif any(n.startswith("ppt/") for n in names): out["doc_kind"] = "PowerPoint"
+    else: out["doc_kind"] = "unknown"
+    ext_targets = []
+    for n in names:
+        if n.endswith(".rels"):
+            try:
+                rel = zf.read(n)[:200000]
+            except (zipfile.BadZipFile, KeyError, RuntimeError):
+                continue
+            for mt in re.findall(rb'Target="([^"]+)"[^>]*TargetMode="External"', rel):
+                t = mt.decode("latin-1", "replace")
+                if t.lower().startswith(("http", "mhtml", "file:", "\\\\")):
+                    ext_targets.append(t)
+    out["external_targets"] = sorted(set(ext_targets))[:20]
+    if ext_targets:
+        fl.append(("high", f"External reference (possible template injection / remote load): {ext_targets[0][:80]}"))
+    try:
+        doc_xml = b""
+        for n in ("word/document.xml", "xl/workbook.xml"):
+            if n in names:
+                doc_xml = zf.read(n)[:1_000_000]; break
+        if b"DDEAUTO" in doc_xml.upper() or b"DDE " in doc_xml.upper():
+            fl.append(("high", "DDE field present (command execution vector)"))
+    except (zipfile.BadZipFile, KeyError, RuntimeError):
+        pass
+    order = {"high": 0, "medium": 1, "low": 2}
+    out["findings"] = [{"level": l, "message": m} for l, m in sorted(fl, key=lambda x: order[x[0]])]
+    return out
+
+
+def _doc_ole(data: bytes) -> dict:
+    import re
+    out = {"type": "OLE (legacy Office / CFB)", "findings": []}
+    names = _cfb_names(data) or []
+    out["streams"] = names[:60]
+    joined = " ".join(names).lower()
+    fl = []
+    has_macro = any(x in joined for x in ("macros", "_vba_project", "vba", "projectwm")) or \
+        bool(re.search(rb"_\x00V\x00B\x00A\x00", data))
+    out["has_macros"] = has_macro
+    if has_macro:
+        fl.append(("high", "VBA macro storage present (Macros / _VBA_PROJECT)"))
+    if any(x in joined for x in ("objectpool", "ole10native")) or b"Ole10Native" in data:
+        fl.append(("medium", "Embedded OLE object present"))
+    if b"DDEAUTO" in data.upper():
+        fl.append(("high", "DDE auto field present (command execution vector)"))
+    order = {"high": 0, "medium": 1, "low": 2}
+    out["findings"] = [{"level": l, "message": m} for l, m in sorted(fl, key=lambda x: order[x[0]])]
+    return out
+
+
+def analyze_document(data: bytes) -> dict:
+    """Static analysis of a PDF or Office document for the structures malware uses:
+    auto-run actions, JavaScript, VBA macros, external template loads, DDE. Nothing
+    is rendered or executed."""
+    import hashlib
+    base = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    if data[:5] == b"%PDF-" or data[:5].lstrip()[:4] == b"%PDF":
+        base.update(_doc_pdf(data))
+    elif data[:4] == b"PK\x03\x04":
+        r = _doc_ooxml(data)
+        if "error" in r: return r
+        base.update(r)
+    elif data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        base.update(_doc_ole(data))
+    else:
+        return {"error": "Unrecognised document (not PDF, OOXML or OLE)."}
+    base["suspicious"] = any(f["level"] == "high" for f in base.get("findings", []))
+    return base
+
+
+def action_document(data: bytes):
+    header()
+    print(f"{C.BOLD}  DOCUMENT ANALYZER{C.RESET} {C.GRAY}— PDF / Office: macros, auto-run, JavaScript, DDE{C.RESET}\n")
+    d = analyze_document(data)
+    if "error" in d:
+        warn(d["error"]); pause(); return
+    print(f"  {C.GRAY}Type:{C.RESET} {C.BOLD}{d.get('type')}{C.RESET}  {C.GRAY}Size:{C.RESET} {d['size']} B")
+    if d.get("doc_kind"): print(f"  {C.GRAY}Office:{C.RESET} {d['doc_kind']}  {C.GRAY}Macros:{C.RESET} {d.get('has_macros')}")
+    if d.get("version"): print(f"  {C.GRAY}PDF version:{C.RESET} {d['version']}  objects {d.get('objects')}, streams {d.get('streams')}")
+    if d.get("streams") and isinstance(d["streams"], list):
+        print(f"  {C.GRAY}Streams:{C.RESET} {', '.join(d['streams'][:12])}")
+    if d.get("uris"):
+        print(f"\n  {C.BOLD}URLs:{C.RESET}")
+        for u in d["uris"][:12]: print(f"    {C.CYAN}{u}{C.RESET}")
+    if d.get("external_targets"):
+        print(f"\n  {C.BOLD}External references:{C.RESET}")
+        for u in d["external_targets"]: print(f"    {C.RED}{u}{C.RESET}")
+    if d.get("findings"):
+        print(f"\n  {C.BOLD}Findings:{C.RESET}")
+        for f in d["findings"]:
+            col = C.RED if f["level"] == "high" else (C.YELLOW if f["level"] == "medium" else C.GRAY)
+            print(f"    {col}[{f['level']}]{C.RESET} {f['message']}")
+    else:
+        print(f"\n  {C.GREEN}No suspicious structures found.{C.RESET}")
+    print(f"\n  {C.GRAY}SHA-256: {d['sha256']}{C.RESET}")
     pause()
 
 
@@ -10084,6 +10281,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="pe" data-desc="Windows EXE/DLL static analysis: imports, imphash, entropy, flags"><svg class="i"><use href="#i-build"/></svg>PE analyzer</button>
   <button data-tab="lnk" data-desc="Windows .lnk shortcut: target, arguments, timestamps, machine id"><svg class="i"><use href="#i-link"/></svg>LNK analyzer</button>
   <button data-tab="pcap" data-desc="Network capture: conversations, protocols, DNS queries, HTTP hosts"><svg class="i"><use href="#i-net"/></svg>PCAP analyzer</button>
+  <button data-tab="document" data-desc="PDF / Office document: macros, auto-run, JavaScript, DDE, external loads"><svg class="i"><use href="#i-note"/></svg>Document analyzer</button>
   <button data-tab="url" data-desc="Suspicious link? Phishing signs, risk"><svg class="i"><use href="#i-link"/></svg>URL analyzer</button>
   <button data-tab="exif" data-desc="Image metadata: camera, date, GPS"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
   <button data-tab="reverse-image" data-desc="Reverse image search: Google, TinEye, Yandex, Bing"><svg class="i"><use href="#i-search"/></svg>Image search</button>
@@ -10403,6 +10601,17 @@ nav.side button:hover{padding-left:16px}
   </div>
   <p class="msg" id="pcap-msg"></p>
   <div id="pcap-out"></div>
+</section>
+
+<section id="tab-document" hidden>
+  <div class="sec-head"><h2>Document analyzer</h2>
+    <p>Upload a PDF or Office file (.pdf, .docx/.xlsx/.pptx, legacy .doc/.xls/.ppt). It inspects the structure without rendering or opening it, and reports the things weaponised documents rely on: auto-run actions, embedded JavaScript, VBA macros, external template loads (remote-template injection), DDE fields, embedded files and OLE objects, plus any URLs. The file is parsed on your own local server; nothing is executed and nothing leaves the machine.</p></div>
+  <div class="panel">
+    <label for="document-file">Document</label>
+    <input id="document-file" type="file" accept=".pdf,.docx,.docm,.xlsx,.xlsm,.pptx,.pptm,.doc,.xls,.ppt,.rtf,application/pdf,application/octet-stream">
+  </div>
+  <p class="msg" id="document-msg"></p>
+  <div id="document-out"></div>
 </section>
 
 <section id="tab-url" hidden>
@@ -12766,6 +12975,56 @@ async function loadPcap() {
     out.appendChild(mk("HTTP hosts (plaintext)", d.http_hosts, (r) => `×${r.count}`));
   if (d.warnings && d.warnings.length) out.appendChild(el("p", "note", d.warnings.join(" · ")));
 }
+async function loadDocument() {
+  const inp = $("document-file"), out = $("document-out"), msg = $("document-msg"), t = ticket("document");
+  const f = inp.files && inp.files[0];
+  if (!f) { out.replaceChildren(); msg.textContent = ""; return; }
+  if (f.size > 32 * 1024 * 1024) { msg.className = "msg"; msg.textContent = "Document larger than 32 MB — use the CLI: --doc " + f.name; return; }
+  msg.className = "msg"; msg.textContent = "Analyzing " + f.name + " …";
+  let d;
+  busy(1);
+  try {
+    const r = await fetch("/api/document", {method: "POST", headers: {"Accept": "application/json"}, body: f});
+    d = await r.json().catch(() => ({error: "Bad response from the server."}));
+    if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+  } catch (e) { busy(-1); if (!stale("document", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
+  busy(-1);
+  if (stale("document", t)) return;
+  out.replaceChildren();
+  if (d.error) { msg.className = "msg"; msg.textContent = d.error; return; }
+  msg.className = "msg " + (d.suspicious ? "" : "okmsg");
+  msg.textContent = d.suspicious ? `${d.type} · suspicious` : `${d.type} · no high-risk structures`;
+  const kv = el("div", "card kv");
+  const h = el("div", "cat", f.name + " · " + fmtBytes(d.size)); h.style.gridColumn = "1 / -1"; kv.appendChild(h);
+  const rows = [["Type", d.type]];
+  if (d.doc_kind) rows.push(["Office kind", d.doc_kind], ["Macros", d.has_macros ? "yes" : "no"]);
+  if (d.version) rows.push(["PDF version", d.version], ["Objects", String(d.objects)], ["Streams", String(d.streams)]);
+  for (const [k, v] of rows) kv.append(el("div", "k", k), el("div", "v", String(v)));
+  const sr = el("div", "v", d.sha256); sr.style.wordBreak = "break-all"; kv.append(el("div", "k", "SHA-256"), sr);
+  out.appendChild(kv);
+  if (d.findings && d.findings.length) {
+    const c = el("div", "card"); c.appendChild(el("div", "cat", "Findings"));
+    const ul = el("ul", "issues"); renderIssues(ul, d.findings, false);
+    c.appendChild(ul); out.appendChild(c);
+  } else {
+    out.appendChild(el("p", "note", "No suspicious structures found."));
+  }
+  if (d.external_targets && d.external_targets.length) {
+    const c = el("div", "card"); c.appendChild(el("div", "cat", "External references"));
+    c.appendChild(linkList(d.external_targets, (v) => v));
+    out.appendChild(c);
+  }
+  if (d.uris && d.uris.length) {
+    const c = el("div", "card"); c.appendChild(el("div", "cat", `URLs · ${d.uris.length}`));
+    c.appendChild(linkList(d.uris, (v) => v));
+    out.appendChild(c);
+  }
+  if (Array.isArray(d.streams) && d.streams.length) {
+    const c = el("div", "card"); c.appendChild(el("div", "cat", "OLE streams"));
+    c.appendChild(el("pre", "wrap", d.streams.join(", ")));
+    out.appendChild(c);
+  }
+}
 function renderIssues(ul, issues, showOk) {
   ul.replaceChildren();
   if (!issues.length && showOk) { ul.appendChild(el("li", "ok", "No issues found.")); return; }
@@ -13607,6 +13866,7 @@ async function init() {
   $("pe-file").addEventListener("change", loadPe);
   $("lnk-file").addEventListener("change", loadLnk);
   $("pcap-file").addEventListener("change", loadPcap);
+  $("document-file").addEventListener("change", loadDocument);
   document.querySelectorAll("input[name=cd-mode]").forEach((r) => r.addEventListener("change", loadCodec));
   $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); loadTypo(); loadPhone(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
   loadDorks();
@@ -14510,6 +14770,10 @@ def web_route_post(path: str, body: bytes):
         if not body:
             return bad("No file uploaded.")
         return js(analyze_pcap(body))
+    if route == "/api/document":
+        if not body:
+            return bad("No file uploaded.")
+        return js(analyze_document(body))
     return bad("Not found.", 404)
 
 
@@ -15223,6 +15487,19 @@ def cli_main():
         r = analyze_pcap(data)
         if "error" in r: return 1
         return 2 if any(f["level"] == "high" for f in r.get("flags", [])) else 0
+    if cmd in ("--doc", "--document"):
+        if len(args) < 2: err("Usage: --doc <file.pdf|.docx|.xls|-> (PDF/Office static analysis)"); return 1
+        if args[1:] == ["-"]:
+            data = sys.stdin.buffer.read(128 * 1024 * 1024)
+        else:
+            try:
+                with open(args[1], "rb") as fh: data = fh.read(128 * 1024 * 1024)
+            except OSError as e:
+                err(f"Cannot read file: {e}"); return 1
+        action_document(data)
+        r = analyze_document(data)
+        if "error" in r: return 1
+        return 2 if r.get("suspicious") else 0
     if cmd in ("--lint", "--url", "--hash"):
         if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
         val = " ".join(args[1:])
