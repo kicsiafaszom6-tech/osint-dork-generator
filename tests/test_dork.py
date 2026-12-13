@@ -1598,6 +1598,117 @@ class TestSqlite(unittest.TestCase):
         self.assertIn("error", _json.loads(body))
 
 
+class TestRegf(unittest.TestCase):
+    @staticmethod
+    def make_hive():
+        import struct, datetime
+
+        class CW:
+            def __init__(self): self.buf = bytearray()
+            def add(self, payload):
+                total = (4 + len(payload) + 7) & ~7
+                off = len(self.buf) + 32
+                cell = bytearray(total)
+                struct.pack_into("<i", cell, 0, -total)
+                cell[4:4 + len(payload)] = payload
+                self.buf += cell
+                return off
+
+        cw = CW()
+
+        def sz(s): return s.encode("utf-16-le") + b"\x00\x00"
+        d_evil = cw.add(sz("C:\\temp\\evil.exe"))
+        d_legit = cw.add(sz("C:\\Program Files\\App\\app.exe"))
+
+        def vk(name, dtype, doff, dsize):
+            p = bytearray(20 + len(name))
+            p[0:2] = b"vk"
+            struct.pack_into("<H", p, 2, len(name))
+            struct.pack_into("<I", p, 4, dsize)
+            struct.pack_into("<I", p, 8, doff)
+            struct.pack_into("<I", p, 12, dtype)
+            struct.pack_into("<H", p, 16, 1)
+            p[20:20 + len(name)] = name.encode("latin-1")
+            return cw.add(bytes(p))
+        vk1 = vk("Updater", 1, d_evil, len(sz("C:\\temp\\evil.exe")))
+        vk2 = vk("Legit", 1, d_legit, len(sz("C:\\Program Files\\App\\app.exe")))
+        vlist = cw.add(struct.pack("<II", vk1, vk2))
+
+        def nk(name, sk_off, sk_count, v_off, v_count):
+            p = bytearray(76 + len(name))
+            p[0:2] = b"nk"
+            struct.pack_into("<H", p, 2, 0x20)
+            struct.pack_into("<Q", p, 4, int((datetime.datetime(2026, 2, 3, tzinfo=datetime.timezone.utc).timestamp() + 11644473600) * 1e7))
+            struct.pack_into("<I", p, 16, 0xFFFFFFFF)
+            struct.pack_into("<I", p, 20, sk_count)
+            struct.pack_into("<I", p, 28, sk_off)
+            struct.pack_into("<I", p, 32, 0xFFFFFFFF)
+            struct.pack_into("<I", p, 36, v_count)
+            struct.pack_into("<I", p, 40, v_off)
+            struct.pack_into("<I", p, 44, 0xFFFFFFFF)
+            struct.pack_into("<I", p, 48, 0xFFFFFFFF)
+            struct.pack_into("<H", p, 68, len(name))
+            p[76:76 + len(name)] = name.encode("latin-1")
+            return cw.add(bytes(p))
+        run_nk = nk("Run", 0xFFFFFFFF, 0, vlist, 2)
+        lf = bytearray(12)
+        lf[0:2] = b"lf"
+        struct.pack_into("<H", lf, 2, 1)
+        struct.pack_into("<II", lf, 4, run_nk, 0)
+        lf_off = cw.add(bytes(lf))
+        root_nk = nk("ROOT", lf_off, 1, 0xFFFFFFFF, 0)
+
+        hbin = bytearray(32)
+        hbin[0:4] = b"hbin"
+        struct.pack_into("<I", hbin, 8, ((32 + len(cw.buf) + 4095) & ~4095))
+        bin_size = (32 + len(cw.buf) + 4095) & ~4095
+        bins = hbin + bytes(cw.buf) + b"\x00" * (bin_size - 32 - len(cw.buf))
+        base = bytearray(4096)
+        base[0:4] = b"regf"
+        struct.pack_into("<II", base, 4, 1, 1)
+        struct.pack_into("<I", base, 20, 1)
+        struct.pack_into("<I", base, 24, 3)
+        struct.pack_into("<I", base, 36, root_nk)
+        struct.pack_into("<I", base, 40, len(bins))
+        nm = "CRAFTED".encode("utf-16-le")
+        base[48:48 + len(nm)] = nm
+        return bytes(base) + bytes(bins)
+
+    def test_version_and_name(self):
+        d = dork.analyze_regf(self.make_hive())
+        self.assertEqual(d["version"], "1.3")
+        self.assertEqual(d["hive_name"], "CRAFTED")
+
+    def test_keys_and_values(self):
+        d = dork.analyze_regf(self.make_hive())
+        self.assertEqual(d["key_count"], 2)
+        paths = {k["path"]: k for k in d["keys"]}
+        self.assertIn("ROOT\\Run", paths)
+        vals = {v["name"]: v["value"] for v in paths["ROOT\\Run"]["values"]}
+        self.assertEqual(vals["Updater"], "C:\\temp\\evil.exe")
+        self.assertEqual(vals["Legit"], "C:\\Program Files\\App\\app.exe")
+
+    def test_notable_run_key(self):
+        d = dork.analyze_regf(self.make_hive())
+        self.assertTrue(any(n["level"] == "high" and "Run" in n["path"] for n in d["notable"]))
+
+    def test_not_hive(self):
+        self.assertIn("error", dork.analyze_regf(b"not a registry hive at all"))
+        self.assertIn("error", dork.analyze_regf(b""))
+
+    def test_route_post(self):
+        import json as _json
+        st, ct, body, _ = dork.web_route_post("/api/regf", self.make_hive())
+        self.assertEqual(st, 200)
+        self.assertEqual(_json.loads(body)["hive_name"], "CRAFTED")
+
+    def test_route_post_empty(self):
+        import json as _json
+        st, ct, body, _ = dork.web_route_post("/api/regf", b"")
+        self.assertEqual(st, 400)
+        self.assertIn("error", _json.loads(body))
+
+
 class TestHuntQueries(unittest.TestCase):
     def test_kind_detection(self):
         cases = {"5d41402abc4b2a76b9719d911017c592": "md5",

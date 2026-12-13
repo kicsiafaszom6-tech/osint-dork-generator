@@ -768,6 +768,7 @@ def action_help():
         ("--pcap <capture.pcap|->", "pcap/pcapng: conversations, protocols, DNS queries, HTTP hosts"),
         ("--doc <file.pdf|.docx|->", "PDF/Office static analysis: macros, auto-run, JavaScript, DDE"),
         ("--sqlite <file.db|->", "SQLite: schema, browser-history/cookie artifacts, row preview"),
+        ("--regf <hive|->", "Windows registry hive: keys, values, persistence/execution artifacts"),
         ("--defang / --refang", "defang / refang indicators"),
         ("--ip <address|CIDR>", "IP type, network math, recon links"),
         ("--lint <dork>", "check a query (syntax, removed operators)"),
@@ -3344,6 +3345,204 @@ def action_sqlite(data: bytes):
         print(f"    {C.GRAY}{' | '.join(p['columns'][:6])}{C.RESET}")
         for r in p["rows"][:15]:
             print(f"    {' | '.join(str(x) for x in r[:6])}")
+    print(f"\n  {C.GRAY}SHA-256: {d['sha256']}{C.RESET}")
+    pause()
+
+
+_REG_TYPES = {0: "REG_NONE", 1: "REG_SZ", 2: "REG_EXPAND_SZ", 3: "REG_BINARY", 4: "REG_DWORD",
+              5: "REG_DWORD_BE", 6: "REG_LINK", 7: "REG_MULTI_SZ", 8: "REG_RESOURCE_LIST", 11: "REG_QWORD"}
+_REG_NOTABLE = {
+    "run": ("high", "Autostart (Run key) — persistence"),
+    "runonce": ("high", "Autostart (RunOnce) — persistence"),
+    "services": ("medium", "Service definitions"),
+    "userassist": ("low", "UserAssist — program execution history"),
+    "appcompatcache": ("medium", "AppCompatCache / ShimCache — program execution evidence"),
+    "amcache": ("medium", "Amcache — installed/executed applications"),
+    "inventoryapplicationfile": ("medium", "Amcache application inventory"),
+    "typedurls": ("low", "Typed URLs — browsing evidence"),
+    "mru": ("low", "MRU list — recently used"),
+}
+
+
+class _RegHive:
+    def __init__(self, data):
+        import struct
+        self.data = data
+        self.root = struct.unpack_from("<I", data, 36)[0]
+
+    def cell(self, rel_off):
+        import struct
+        fo = 4096 + rel_off
+        if fo + 4 > len(self.data):
+            return b""
+        size = struct.unpack_from("<i", self.data, fo)[0]
+        length = abs(size)
+        if length < 4 or fo + length > len(self.data):
+            return self.data[fo + 4:fo + 4 + 4096]
+        return self.data[fo + 4:fo + length]
+
+    def _filetime(self, ft):
+        import datetime
+        if not ft:
+            return None
+        try:
+            return datetime.datetime.fromtimestamp(ft / 1e7 - 11644473600, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        except (ValueError, OverflowError, OSError):
+            return None
+
+    def subkey_offsets(self, list_off, _depth=0):
+        import struct
+        if list_off in (0xFFFFFFFF, 0) or _depth > 32:
+            return []
+        c = self.cell(list_off)
+        if len(c) < 4:
+            return []
+        sig, offs = c[:2], []
+        if sig in (b"lf", b"lh"):
+            count = struct.unpack_from("<H", c, 2)[0]
+            for i in range(min(count, 100000)):
+                if 4 + i * 8 + 4 > len(c): break
+                offs.append(struct.unpack_from("<I", c, 4 + i * 8)[0])
+        elif sig == b"li":
+            count = struct.unpack_from("<H", c, 2)[0]
+            for i in range(min(count, 100000)):
+                if 4 + i * 4 + 4 > len(c): break
+                offs.append(struct.unpack_from("<I", c, 4 + i * 4)[0])
+        elif sig == b"ri":
+            count = struct.unpack_from("<H", c, 2)[0]
+            for i in range(min(count, 100000)):
+                if 4 + i * 4 + 4 > len(c): break
+                offs.extend(self.subkey_offsets(struct.unpack_from("<I", c, 4 + i * 4)[0], _depth + 1))
+        return offs
+
+    def read_value(self, vk_off):
+        import struct
+        c = self.cell(vk_off)
+        if len(c) < 20 or c[:2] != b"vk":
+            return None
+        name_len = struct.unpack_from("<H", c, 2)[0]
+        data_size = struct.unpack_from("<I", c, 4)[0]
+        data_off = struct.unpack_from("<I", c, 8)[0]
+        vtype = struct.unpack_from("<I", c, 12)[0]
+        flags = struct.unpack_from("<H", c, 16)[0]
+        name = c[20:20 + name_len].decode("latin-1" if flags & 1 else "utf-16-le", "replace") if name_len else "(default)"
+        resident = bool(data_size & 0x80000000)
+        real = data_size & 0x7FFFFFFF
+        raw = struct.pack("<I", data_off)[:real] if resident else self.cell(data_off)[:real]
+        return {"name": name, "type": _REG_TYPES.get(vtype, f"0x{vtype:x}"), "value": self._decode(vtype, raw)}
+
+    def _decode(self, vtype, raw):
+        import struct
+        try:
+            if vtype in (1, 2, 6):
+                return raw.decode("utf-16-le", "replace").rstrip("\x00")
+            if vtype == 7:
+                return [s for s in raw.decode("utf-16-le", "replace").split("\x00") if s]
+            if vtype == 4 and len(raw) >= 4:
+                return struct.unpack_from("<I", raw, 0)[0]
+            if vtype == 5 and len(raw) >= 4:
+                return struct.unpack_from(">I", raw, 0)[0]
+            if vtype == 11 and len(raw) >= 8:
+                return struct.unpack_from("<Q", raw, 0)[0]
+        except (struct.error, UnicodeDecodeError):
+            pass
+        return raw.hex()[:200] if raw else ""
+
+    def read_key(self, nk_off):
+        import struct
+        c = self.cell(nk_off)
+        if len(c) < 76 or c[:2] != b"nk":
+            return None
+        flags = struct.unpack_from("<H", c, 2)[0]
+        wtime = struct.unpack_from("<Q", c, 4)[0]
+        name_len = struct.unpack_from("<H", c, 68)[0]
+        name = c[76:76 + name_len].decode("latin-1" if flags & 0x20 else "utf-16-le", "replace")
+        return {"name": name, "modified": self._filetime(wtime),
+                "subkey_count": struct.unpack_from("<I", c, 20)[0], "subkeys_off": struct.unpack_from("<I", c, 28)[0],
+                "value_count": struct.unpack_from("<I", c, 36)[0], "values_off": struct.unpack_from("<I", c, 40)[0]}
+
+    def values_of(self, nk):
+        import struct
+        vals = []
+        if nk["value_count"] in (0, 0xFFFFFFFF) or nk["values_off"] in (0, 0xFFFFFFFF):
+            return vals
+        lc = self.cell(nk["values_off"])
+        for i in range(min(nk["value_count"], 10000)):
+            if i * 4 + 4 > len(lc): break
+            v = self.read_value(struct.unpack_from("<I", lc, i * 4)[0])
+            if v: vals.append(v)
+        return vals
+
+
+def analyze_regf(data: bytes) -> dict:
+    """Parse a Windows registry hive (regf): enumerate keys and values directly from
+    the hive bins (no Windows API), decode common value types, and flag notable keys
+    (Run/RunOnce persistence, ShimCache, Amcache, UserAssist). Read-only."""
+    import struct, hashlib
+    out = {"size": len(data), "warnings": []}
+    if len(data) < 4096 or data[:4] != b"regf":
+        return {"error": "Not a Windows registry hive (missing 'regf' signature)."}
+    try:
+        hive = _RegHive(data)
+        out["version"] = f"{struct.unpack_from('<I', data, 20)[0]}.{struct.unpack_from('<I', data, 24)[0]}"
+        out["hive_name"] = data[48:48 + 64].decode("utf-16-le", "replace").split("\x00")[0] or None
+        if not hive.read_key(hive.root):
+            return {"error": "Registry hive root key could not be read."}
+        flat, notable = [], []
+        total_keys = total_values = 0
+        stack, seen = [("", hive.root, 0)], set()
+        while stack and total_keys < 8000:
+            prefix, off, depth = stack.pop(0)
+            if off in seen or depth > 24:
+                continue
+            seen.add(off)
+            nk = hive.read_key(off)
+            if not nk:
+                continue
+            total_keys += 1
+            path = (prefix + "\\" + nk["name"]) if prefix else nk["name"]
+            vals = hive.values_of(nk)
+            total_values += len(vals)
+            if vals or nk["subkey_count"]:
+                flat.append({"path": path, "modified": nk["modified"], "values": vals[:60], "subkeys": nk["subkey_count"]})
+            low = nk["name"].lower().replace(" ", "")
+            for kw, (lvl, desc) in _REG_NOTABLE.items():
+                if kw in low:
+                    notable.append({"level": lvl, "path": path, "note": desc})
+                    break
+            for so in hive.subkey_offsets(nk["subkeys_off"]):
+                stack.append((path, so, depth + 1))
+        out["key_count"] = total_keys
+        out["value_count"] = total_values
+        out["keys"] = flat[:400]
+        order = {"high": 0, "medium": 1, "low": 2}
+        out["notable"] = sorted(notable, key=lambda x: order[x["level"]])[:60]
+        out["sha256"] = hashlib.sha256(data).hexdigest()
+    except Exception as e:
+        out["warnings"].append(f"Parse stopped: {type(e).__name__}: {e}")
+    return out
+
+
+def action_regf(data: bytes):
+    header()
+    print(f"{C.BOLD}  REGISTRY HIVE{C.RESET} {C.GRAY}— keys, values, persistence / execution artifacts{C.RESET}\n")
+    d = analyze_regf(data)
+    if "error" in d:
+        warn(d["error"]); pause(); return
+    print(f"  {C.GRAY}Hive:{C.RESET} {d.get('hive_name')}  {C.GRAY}Version:{C.RESET} {d['version']}  "
+          f"{C.GRAY}Keys:{C.RESET} {d['key_count']}  {C.GRAY}Values:{C.RESET} {d['value_count']}")
+    if d.get("notable"):
+        print(f"\n  {C.BOLD}Notable:{C.RESET}")
+        for n in d["notable"]:
+            col = C.RED if n["level"] == "high" else (C.YELLOW if n["level"] == "medium" else C.GRAY)
+            print(f"    {col}[{n['level']}]{C.RESET} {n['path']} {C.GRAY}— {n['note']}{C.RESET}")
+    if d.get("keys"):
+        print(f"\n  {C.BOLD}Keys with values:{C.RESET}")
+        for k in d["keys"][:25]:
+            if k["values"]:
+                print(f"    {C.CYAN}{k['path']}{C.RESET}")
+                for v in k["values"][:8]:
+                    print(f"      {C.GRAY}{v['name']}{C.RESET} = {v['value']} {C.GRAY}({v['type']}){C.RESET}")
     print(f"\n  {C.GRAY}SHA-256: {d['sha256']}{C.RESET}")
     pause()
 
@@ -10544,6 +10743,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="pcap" data-desc="Network capture: conversations, protocols, DNS queries, HTTP hosts"><svg class="i"><use href="#i-net"/></svg>PCAP analyzer</button>
   <button data-tab="document" data-desc="PDF / Office document: macros, auto-run, JavaScript, DDE, external loads"><svg class="i"><use href="#i-note"/></svg>Document analyzer</button>
   <button data-tab="sqlite" data-desc="SQLite database: schema, browser history, cookies, row preview"><svg class="i"><use href="#i-archive"/></svg>SQLite inspector</button>
+  <button data-tab="regf" data-desc="Windows registry hive: keys, values, persistence and execution artifacts"><svg class="i"><use href="#i-device"/></svg>Registry hive</button>
   <button data-tab="url" data-desc="Suspicious link? Phishing signs, risk"><svg class="i"><use href="#i-link"/></svg>URL analyzer</button>
   <button data-tab="exif" data-desc="Image metadata: camera, date, GPS"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
   <button data-tab="reverse-image" data-desc="Reverse image search: Google, TinEye, Yandex, Bing"><svg class="i"><use href="#i-search"/></svg>Image search</button>
@@ -10885,6 +11085,17 @@ nav.side button:hover{padding-left:16px}
   </div>
   <p class="msg" id="sqlite-msg"></p>
   <div id="sqlite-out"></div>
+</section>
+
+<section id="tab-regf" hidden>
+  <div class="sec-head"><h2>Registry hive</h2>
+    <p>Upload a Windows registry hive (NTUSER.DAT, SYSTEM, SOFTWARE, SAM, UsrClass.dat, Amcache.hve, or any .hive). It parses the hive bins directly — no Windows API — enumerates keys and values, decodes the common value types, and highlights forensically notable keys: Run/RunOnce persistence, Services, AppCompatCache (ShimCache), Amcache, UserAssist and typed URLs. Read-only; parsed on your own local server.</p></div>
+  <div class="panel">
+    <label for="regf-file">Hive</label>
+    <input id="regf-file" type="file" accept=".dat,.hve,.hive,application/octet-stream">
+  </div>
+  <p class="msg" id="regf-msg"></p>
+  <div id="regf-out"></div>
 </section>
 
 <section id="tab-url" hidden>
@@ -13352,6 +13563,50 @@ async function loadSqlite() {
   if (extra.length) out.appendChild(el("p", "note", extra.join(" · ")));
   if (d.warnings && d.warnings.length) out.appendChild(el("p", "note", d.warnings.join(" · ")));
 }
+async function loadRegf() {
+  const inp = $("regf-file"), out = $("regf-out"), msg = $("regf-msg"), t = ticket("regf");
+  const f = inp.files && inp.files[0];
+  if (!f) { out.replaceChildren(); msg.textContent = ""; return; }
+  if (f.size > 32 * 1024 * 1024) { msg.className = "msg"; msg.textContent = "Hive larger than 32 MB — use the CLI: --regf " + f.name; return; }
+  msg.className = "msg"; msg.textContent = "Reading " + f.name + " …";
+  let d;
+  busy(1);
+  try {
+    const r = await fetch("/api/regf", {method: "POST", headers: {"Accept": "application/json"}, body: f});
+    d = await r.json().catch(() => ({error: "Bad response from the server."}));
+    if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+  } catch (e) { busy(-1); if (!stale("regf", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
+  busy(-1);
+  if (stale("regf", t)) return;
+  out.replaceChildren();
+  if (d.error) { msg.className = "msg"; msg.textContent = d.error; return; }
+  const high = (d.notable || []).some((n) => n.level === "high");
+  msg.className = "msg " + (high ? "" : "okmsg");
+  msg.textContent = `${d.hive_name || "hive"} · ${d.key_count} keys · ${d.value_count} values`;
+  if (d.notable && d.notable.length) {
+    const c = el("div", "card"); c.appendChild(el("div", "cat", "Notable keys"));
+    const ul = el("ul", "issues");
+    for (const n of d.notable) ul.appendChild(el("li", n.level, `${n.path} — ${n.note}`));
+    c.appendChild(ul); out.appendChild(c);
+  }
+  const tiles = el("div", "stats");
+  tiles.append(stat(String(d.key_count), "keys"), stat(String(d.value_count), "values"),
+    stat(d.version, "version"), stat(String((d.notable || []).length), "notable"));
+  out.appendChild(tiles);
+  if (d.keys && d.keys.length) {
+    for (const k of d.keys.slice(0, 60)) {
+      if (!k.values || !k.values.length) continue;
+      const c = el("div", "card kv");
+      const h = el("div", "cat", k.path + (k.modified ? "  ·  " + k.modified : "")); h.style.gridColumn = "1 / -1"; c.appendChild(h);
+      for (const v of k.values) {
+        const val = Array.isArray(v.value) ? v.value.join(" | ") : String(v.value);
+        c.append(el("div", "k", v.name + "  (" + v.type + ")"), el("div", "v", val));
+      }
+      out.appendChild(c);
+    }
+  }
+  if (d.warnings && d.warnings.length) out.appendChild(el("p", "note", d.warnings.join(" · ")));
+}
 function renderIssues(ul, issues, showOk) {
   ul.replaceChildren();
   if (!issues.length && showOk) { ul.appendChild(el("li", "ok", "No issues found.")); return; }
@@ -14195,6 +14450,7 @@ async function init() {
   $("pcap-file").addEventListener("change", loadPcap);
   $("document-file").addEventListener("change", loadDocument);
   $("sqlite-file").addEventListener("change", loadSqlite);
+  $("regf-file").addEventListener("change", loadRegf);
   document.querySelectorAll("input[name=cd-mode]").forEach((r) => r.addEventListener("change", loadCodec));
   $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); loadTypo(); loadPhone(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
   loadDorks();
@@ -15106,6 +15362,10 @@ def web_route_post(path: str, body: bytes):
         if not body:
             return bad("No file uploaded.")
         return js(analyze_sqlite(body))
+    if route == "/api/regf":
+        if not body:
+            return bad("No file uploaded.")
+        return js(analyze_regf(body))
     return bad("Not found.", 404)
 
 
@@ -15844,6 +16104,19 @@ def cli_main():
         action_sqlite(data)
         r = analyze_sqlite(data)
         return 1 if "error" in r else 0
+    if cmd in ("--regf", "--hive"):
+        if len(args) < 2: err("Usage: --regf <NTUSER.DAT|SYSTEM|.hive|-> (Windows registry hive)"); return 1
+        if args[1:] == ["-"]:
+            data = sys.stdin.buffer.read(256 * 1024 * 1024)
+        else:
+            try:
+                with open(args[1], "rb") as fh: data = fh.read(256 * 1024 * 1024)
+            except OSError as e:
+                err(f"Cannot read file: {e}"); return 1
+        action_regf(data)
+        r = analyze_regf(data)
+        if "error" in r: return 1
+        return 2 if any(n["level"] == "high" for n in r.get("notable", [])) else 0
     if cmd in ("--lint", "--url", "--hash"):
         if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
         val = " ".join(args[1:])
