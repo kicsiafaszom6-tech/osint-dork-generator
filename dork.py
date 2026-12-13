@@ -2524,7 +2524,7 @@ def parse_exif(data: bytes) -> Optional[dict]:
                 if gps_raw.get(6, (0,))[0] == 5 and gps_raw[6][1]:
                     below = gps_raw.get(5, (0,))[0] in (1, 7) and gps_raw[5][1][:1] == b"\1"
                     alt = _rat(gps_raw[6][1][0]) * (-1 if below else 1)
-                    fields.append(("Magasság", f"{alt:g} m"))
+                    fields.append(("Altitude", f"{alt:g} m"))
     except (IndexError, TypeError, ZeroDivisionError):
         gps = None
     return {"fields": fields, "gps": gps}
@@ -2538,12 +2538,12 @@ def gps_links(lat: float, lon: float) -> List[Tuple[str, str]]:
 
 def action_exif(path: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  EXIF-OLVASÓ{C.RESET} {C.GRAY}— kamera, dátum, GPS egy JPEG/TIFF fájlból{C.RESET}\n")
+    print(f"{C.BOLD}  EXIF READER{C.RESET} {C.GRAY}— camera, date, GPS from a JPEG/TIFF file{C.RESET}\n")
     while path is None:
-        v = prompt("Kép elérési útja (0 = vissza):").strip('"\'')
+        v = prompt("Image path (0 = back):").strip('"\'')
         if v in ("0", ""): return
         if os.path.isfile(v): path = v
-        else: warn("Nincs ilyen fájl.")
+        else: warn("No such file.")
     try:
         with open(path, "rb") as f:
             data = f.read(64 * 1024 * 1024)
@@ -2551,7 +2551,7 @@ def action_exif(path: Optional[str] = None):
         err(str(e)); pause(); return
     ex = parse_exif(data)
     if not ex or not ex["fields"]:
-        warn("Nincs EXIF-metaadat a fájlban (vagy nem JPEG/TIFF; a közösségi oldalak általában törlik)."); pause(); return
+        warn("No EXIF metadata in the file (or it's not JPEG/TIFF; social sites usually strip it)."); pause(); return
     for k, v in ex["fields"]:
         print(f"  {C.GRAY}{k + ':':<20}{C.RESET} {C.BOLD}{v}{C.RESET}")
     print()
@@ -2560,7 +2560,7 @@ def action_exif(path: Optional[str] = None):
         print_links(links); print()
         if not CLI_MODE: pick_links(links)
     else:
-        info("Nincs GPS-koordináta a képen."); pause()
+        info("No GPS coordinates in the image."); pause()
 
 
 def _last_sunday(year: int, month: int) -> int:
@@ -2685,12 +2685,12 @@ def parse_time(text: str, now=None) -> Optional[dict]:
 
 def action_time(text: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  IDŐBÉLYEG-ÁTVÁLTÓ{C.RESET} {C.GRAY}— Unix, FILETIME, WebKit, ISO, e-mail dátum, időzónák{C.RESET}\n")
+    print(f"{C.BOLD}  TIMESTAMP CONVERTER{C.RESET} {C.GRAY}— Unix, FILETIME, WebKit, ISO, email date, time zones{C.RESET}\n")
     while text is None:
-        v = prompt("Időbélyeg vagy dátum (pl. 1700000000, 2024-03-31 02:30, most; 0 = vissza):")
+        v = prompt("Timestamp or date (e.g. 1700000000, 2024-03-31 02:30, now; 0 = back):")
         if v in ("0", ""): return
         if parse_time(v): text = v
-        else: warn("Nem ismerem fel ezt a formátumot.")
+        else: warn("I don't recognize this format.")
     for k, v in parse_time(text)["rows"]:
         print(f"  {C.GRAY}{k + ':':<18}{C.RESET} {C.BOLD}{v}{C.RESET}")
     print()
@@ -2698,19 +2698,19 @@ def action_time(text: Optional[str] = None):
 
 
 def notes_path() -> str:
-    return os.environ.get("OSINT_VAULT_NOTES") or os.path.join(os.path.expanduser("~"), "osint-naplo.md")
+    return os.environ.get("OSINT_VAULT_NOTES") or os.path.join(os.path.expanduser("~"), "osint-log.md")
 
 
 def add_note(text: str, path: Optional[str] = None) -> str:
     """Append a timestamped line to the Markdown case log; returns the line written."""
     import datetime
     text = " ".join((text or "").split())
-    if not text: raise ValueError("Üres bejegyzés.")
+    if not text: raise ValueError("Empty entry.")
     path = path or notes_path()
     line = f"- **{datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}** {text}"
     new = not os.path.exists(path) or os.path.getsize(path) == 0
     with open(path, "a", encoding="utf-8") as f:
-        if new: f.write("# OSINT nyomozási napló\n\n")
+        if new: f.write("# OSINT investigation log\n\n")
         f.write(line + "\n")
     return line
 
@@ -2724,22 +2724,22 @@ def read_notes(path: Optional[str] = None) -> List[str]:
 
 def action_notes(text: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  NYOMOZÁSI NAPLÓ{C.RESET} {C.GRAY}— {notes_path()}{C.RESET}\n")
+    print(f"{C.BOLD}  INVESTIGATION LOG{C.RESET} {C.GRAY}— {notes_path()}{C.RESET}\n")
     if text is not None:
         try:
-            ok("Mentve: " + add_note(text))
+            ok("Saved: " + add_note(text))
         except (ValueError, OSError) as e:
             err(str(e))
         return
     while True:
         rows = read_notes()
         for l in rows[-15:]: print("  " + l)
-        if not rows: print(f"  {C.GRAY}(még üres){C.RESET}")
+        if not rows: print(f"  {C.GRAY}(still empty){C.RESET}")
         print()
-        v = prompt("Új bejegyzés (0 = vissza):")
+        v = prompt("New entry (0 = back):")
         if v in ("0", ""): return
         try:
-            ok("Mentve: " + add_note(v))
+            ok("Saved: " + add_note(v))
         except OSError as e:
             err(str(e)); pause(); return
 
@@ -5515,7 +5515,7 @@ def action_evidence(path: Optional[str] = None, note: Optional[str] = None):
         v = prompt("Fájl (kép, videó, PDF, hang…) elérési útja (0 = vissza):").strip('"\'')
         if v in ("0", ""): return
         if os.path.isfile(v): path = v
-        else: warn("Nincs ilyen fájl.")
+        else: warn("No such file.")
     if note is None and not CLI_MODE:
         note = prompt("Rövid leírás (mi ez, hol készült; Enter = kihagy):")
     try:
@@ -10915,7 +10915,7 @@ function renderNotes() {
   if (all.length) {
     const md = notesMarkdown();
     const dl = el("a", "btn small", "Letöltés (.md)");
-    dl.href = "data:text/markdown;charset=utf-8," + encodeURIComponent(md); dl.download = "osint-naplo.md";
+    dl.href = "data:text/markdown;charset=utf-8," + encodeURIComponent(md); dl.download = "osint-log.md";
     const cp = copyBtn(md); cp.textContent = "Összes másolása";
     const clr = el("button", "btn small", "Clear journal"); clr.type = "button";
     clr.addEventListener("click", () => {
@@ -11165,7 +11165,7 @@ async function readExifFile() {
   const bytes = new Uint8Array(await f.slice(0, 64 * 1024 * 1024).arrayBuffer());
   const ex = parseExif(bytes);
   if (!ex || !ex.fields.length) {
-    msg.className = "msg"; msg.textContent = "Nincs EXIF-metaadat a fájlban (vagy nem JPEG/TIFF; a közösségi oldalak általában törlik).";
+    msg.className = "msg"; msg.textContent = "No EXIF metadata in the file (or it's not JPEG/TIFF; social sites usually strip it).";
     out.appendChild(stripCard(f, bytes));
     return;
   }
@@ -11181,7 +11181,7 @@ async function readExifFile() {
      ["Google Street View", `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${la},${lo}`]]
       .forEach(([name, url]) => out.appendChild(linkCard({name, url})));
   } else {
-    out.appendChild(el("p", "msg", "Nincs GPS-koordináta a képen."));
+    out.appendChild(el("p", "msg", "No GPS coordinates in the image."));
   }
   const a = el("div", "acts"), cp = copyBtn(ex.fields.map(([k, v]) => `${k}: ${v}`).join("\n"));
   a.append(cp, noteBtn(`EXIF ${f.name}: ` + ex.fields.map(([k, v]) => `${k}: ${v}`).join("; ")));
@@ -13728,7 +13728,7 @@ def cli_main():
         val = " ".join(args[1:])
         if cmd == "--note":
             try:
-                ok("Mentve: " + add_note(val)); return 0
+                ok("Saved: " + add_note(val)); return 0
             except (ValueError, OSError) as e:
                 err(str(e)); return 1
         if cmd == "--time":

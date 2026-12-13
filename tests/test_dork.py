@@ -1382,7 +1382,7 @@ class TestExifTimeNotes(unittest.TestCase):
             self.assertEqual((f["Exposure"], f["Aperture"], f["ISO"]), ("1/250 s", "f/5.6", "400"))
             self.assertEqual((f["Taken"], f["Lens"]), ("2023:04:30 18:22:05", "EF50mm f/1.8 STM"))
             self.assertEqual(ex["gps"], (47.498, 19.04))
-            self.assertEqual((f["GPS"], f["Magasság"]), ("47.498, 19.04", "120.5 m"))
+            self.assertEqual((f["GPS"], f["Altitude"]), ("47.498, 19.04", "120.5 m"))
         ex = dork.parse_exif(make_exif_jpeg(south_west=True))
         self.assertEqual(ex["gps"], (-47.498, -19.04))
         ex = dork.parse_exif(make_exif_jpeg(gps=False))
@@ -1457,7 +1457,7 @@ class TestExifTimeNotes(unittest.TestCase):
             self.assertRegex(line, r"^- \*\*\d{4}-\d\d-\d\d \d\d:\d\d\*\* első bejegyzés$")
             dork.add_note("második", p)
             self.assertEqual(len(dork.read_notes(p)), 2)
-            self.assertTrue(read(p).startswith("# OSINT nyomozási napló\n\n- "))
+            self.assertTrue(read(p).startswith("# OSINT investigation log\n\n- "))
             with self.assertRaises(ValueError): dork.add_note("   ", p)
             env = dict(ENV, OSINT_VAULT_NOTES=p)
             r = subprocess.run([sys.executable, SCRIPT, "--note", "harmadik", "sor"], env=env, stdout=subprocess.PIPE, timeout=30)
@@ -1469,7 +1469,7 @@ class TestExifTimeNotes(unittest.TestCase):
                 t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
                 out, _, _ = t.drive(dork.action_notes, ["negyedik", "0"])
                 self.assertIn("harmadik sor", out)
-                self.assertIn("Mentve", out)
+                self.assertIn("Saved", out)
             self.assertEqual(len(dork.read_notes(p)), 4)
 
     def test_web_cli_menus(self):
@@ -1493,7 +1493,7 @@ class TestExifTimeNotes(unittest.TestCase):
             self.assertEqual(run(["--exif", os.path.join(d, "nincs.jpg")]).returncode, 1)
             t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
             out, _, _ = t.drive(dork.action_exif, [os.path.join(d, "nincs.jpg"), img, "0"])
-            self.assertIn("Nincs ilyen fájl", out)
+            self.assertIn("No such file", out)
             self.assertIn("EOS 80D", out)
         self.assertIn("2023-11-14 22:13:20 UTC", run(["--time", "1700000000"]).stdout.decode("utf-8"))
         self.assertEqual(run(["--time", "abc"]).returncode, 1)
@@ -1501,7 +1501,7 @@ class TestExifTimeNotes(unittest.TestCase):
             self.assertEqual(run([f]).returncode, 1)
         t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
         out, _, _ = t.drive(dork.action_time, ["abc", "1700000000", ""])
-        self.assertIn("Nem ismerem fel", out)
+        self.assertIn("I don't recognize", out)
         self.assertIn("CET", out)
 
 
