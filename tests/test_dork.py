@@ -1138,6 +1138,113 @@ class TestWebLog(unittest.TestCase):
         self.assertTrue(any(f["type"] == "SQL injection" for f in data["findings"]))
 
 
+class TestPE(unittest.TestCase):
+    @staticmethod
+    def make_pe(pe64=False, dll=False, rwx=False, no_aslr=False):
+        import struct
+        e_lfanew = 0x80
+        machine = 0x8664 if pe64 else 0x14c
+        magic = 0x20b if pe64 else 0x10b
+        opt_size = 0xF0 if pe64 else 0xE0
+        sec_rva, sec_raw = 0x1000, 0x200
+        off_impdesc, off_ilt, off_iat, off_hint, off_dllname = 0x00, 0x28, 0x30, 0x38, 0x50
+        sec = bytearray(0x100)
+        thunk_fmt = "<Q" if pe64 else "<I"
+        struct.pack_into("<IIIII", sec, off_impdesc,
+                         sec_rva + off_ilt, 0, 0, sec_rva + off_dllname, sec_rva + off_iat)
+        struct.pack_into(thunk_fmt, sec, off_ilt, sec_rva + off_hint)
+        struct.pack_into(thunk_fmt, sec, off_iat, sec_rva + off_hint)
+        struct.pack_into("<H", sec, off_hint, 0)
+        sec[off_hint + 2:off_hint + 2 + 12] = b"ExitProcess\x00"
+        sec[off_dllname:off_dllname + 13] = b"kernel32.dll\x00"
+        buf = bytearray(sec_raw + len(sec))
+        buf[sec_raw:sec_raw + len(sec)] = sec
+        buf[0:2] = b"MZ"
+        struct.pack_into("<I", buf, 0x3C, e_lfanew)
+        buf[e_lfanew:e_lfanew + 4] = b"PE\x00\x00"
+        coff = e_lfanew + 4
+        chars = 0x2000 if dll else 0x0002
+        struct.pack_into("<HHIIIHH", buf, coff, machine, 1, 0x5F000000, 0, 0, opt_size, chars)
+        opt = coff + 20
+        struct.pack_into("<H", buf, opt, magic)
+        struct.pack_into("<I", buf, opt + 16, sec_rva)
+        dllchar = 0x0100 | 0x4000 | (0 if no_aslr else 0x0040)
+        if pe64:
+            struct.pack_into("<Q", buf, opt + 24, 0x140000000)
+            struct.pack_into("<HH", buf, opt + 68, 3, dllchar)
+            struct.pack_into("<I", buf, opt + 108, 16)
+            dir_off = opt + 112
+        else:
+            struct.pack_into("<I", buf, opt + 28, 0x400000)
+            struct.pack_into("<HH", buf, opt + 68, 3, dllchar)
+            struct.pack_into("<I", buf, opt + 92, 16)
+            dir_off = opt + 96
+        struct.pack_into("<II", buf, dir_off + 8, sec_rva + off_impdesc, 40)
+        sh = opt + opt_size
+        schars = 0x60000020 | (0x80000000 if rwx else 0)
+        struct.pack_into("<8sIIII", buf, sh, b".text\x00\x00\x00", 0x100, sec_rva, 0x100, sec_raw)
+        struct.pack_into("<I", buf, sh + 36, schars)
+        return bytes(buf)
+
+    def test_pe32_headers(self):
+        d = dork.analyze_pe(self.make_pe())
+        self.assertEqual(d["format"], "PE32")
+        self.assertEqual(d["machine"], "x86 (32-bit)")
+        self.assertEqual(d["type"], "EXE")
+        self.assertTrue(d["aslr"] and d["dep_nx"] and d["cfg"])
+        self.assertEqual(len(d["sha256"]), 64)
+
+    def test_imphash_and_imports(self):
+        d = dork.analyze_pe(self.make_pe())
+        self.assertEqual(d["imphash"], "f9ade0aa18f660a34a4fa23392e21838")
+        self.assertEqual(d["imports"], [{"dll": "kernel32.dll", "functions": ["ExitProcess"], "count": 1}])
+        self.assertEqual(d["import_count"], 1)
+
+    def test_pe64_dll(self):
+        d = dork.analyze_pe(self.make_pe(pe64=True, dll=True))
+        self.assertEqual(d["format"], "PE32+")
+        self.assertEqual(d["machine"], "x64 (AMD64)")
+        self.assertEqual(d["type"], "DLL")
+        self.assertTrue(d["is_dll"])
+
+    def test_flags_rwx_and_aslr(self):
+        d = dork.analyze_pe(self.make_pe(rwx=True, no_aslr=True))
+        msgs = [f["message"] for f in d["flags"]]
+        self.assertTrue(any("RWX" in m for m in msgs))
+        self.assertTrue(any("ASLR disabled" in m for m in msgs))
+        self.assertEqual(d["flags"][0]["level"], "high")   # RWX sorts first
+
+    def test_not_a_pe(self):
+        self.assertIn("error", dork.analyze_pe(b"this is plainly not an executable file"))
+        self.assertIn("error", dork.analyze_pe(b""))
+
+    def test_truncated_mz(self):
+        d = dork.analyze_pe(b"MZ" + b"\x00" * 40)
+        self.assertIn("error", d)
+
+    def test_route_post(self):
+        import json as _json
+        st, ct, body, _ = dork.web_route_post("/api/pe", self.make_pe())
+        self.assertEqual(st, 200)
+        data = _json.loads(body)
+        self.assertEqual(data["imphash"], "f9ade0aa18f660a34a4fa23392e21838")
+
+    def test_route_post_empty(self):
+        import json as _json
+        st, ct, body, _ = dork.web_route_post("/api/pe", b"")
+        self.assertEqual(st, 400)
+        self.assertIn("error", _json.loads(body))
+
+    def test_route_post_unknown(self):
+        st, ct, body, _ = dork.web_route_post("/api/nope", b"x")
+        self.assertEqual(st, 404)
+
+    def test_get_route_has_no_pe(self):
+        # /api/pe is POST-only; a GET must not resolve to the analyzer
+        st, ct, body, _ = dork.web_route("/api/pe")
+        self.assertEqual(st, 404)
+
+
 class TestHuntQueries(unittest.TestCase):
     def test_kind_detection(self):
         cases = {"5d41402abc4b2a76b9719d911017c592": "md5",

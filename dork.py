@@ -763,6 +763,7 @@ def action_help():
         ("--psdeobf <text|->", "deobfuscate PowerShell: Base64/-enc, Gzip, concat, [char], backticks"),
         ("--hunt <indicator> [--kind K]", "Sigma / KQL / SPL hunting queries from an IOC"),
         ("--weblog <access.log|->", "Apache/Nginx access log: attacks (SQLi, XSS, traversal), top IPs"),
+        ("--pe <file.exe|.dll|->", "PE static analysis: headers, sections+entropy, imports, imphash, flags"),
         ("--defang / --refang", "defang / refang indicators"),
         ("--ip <address|CIDR>", "IP type, network math, recon links"),
         ("--lint <dork>", "check a query (syntax, removed operators)"),
@@ -2307,6 +2308,226 @@ def action_weblog(text: Optional[str] = None):
     print(f"\n  {C.BOLD}Top IPs:{C.RESET}")
     for x in d["top_ips"][:5]:
         print(f"    {C.CYAN}{x['value']:<20}{C.RESET} {C.GRAY}{x['count']}{C.RESET}")
+    pause()
+
+
+_PE_MACHINE = {0x14c: "x86 (32-bit)", 0x8664: "x64 (AMD64)", 0xaa64: "ARM64", 0x1c0: "ARM",
+               0x1c4: "ARMv7 (Thumb-2)", 0x200: "Itanium", 0x5032: "RISC-V 32", 0x5064: "RISC-V 64"}
+_PE_SUBSYS = {0: "unknown", 1: "native", 2: "Windows GUI", 3: "Windows console (CUI)", 5: "OS/2",
+              7: "POSIX", 9: "Windows CE", 10: "EFI application", 12: "EFI driver", 16: "boot application"}
+_PE_SUSPICIOUS_API = {
+    "VirtualAlloc", "VirtualAllocEx", "VirtualProtect", "WriteProcessMemory", "ReadProcessMemory",
+    "CreateRemoteThread", "CreateRemoteThreadEx", "QueueUserAPC", "NtUnmapViewOfSection", "SetWindowsHookEx",
+    "LoadLibraryA", "LoadLibraryW", "GetProcAddress", "WinExec", "ShellExecuteA", "ShellExecuteW",
+    "CreateProcessA", "CreateProcessW", "URLDownloadToFileA", "URLDownloadToFileW", "InternetOpenA",
+    "InternetOpenUrlA", "HttpSendRequestA", "WinHttpOpen", "CryptEncrypt", "CryptDecrypt", "CryptAcquireContextA",
+    "IsDebuggerPresent", "CheckRemoteDebuggerPresent", "NtQueryInformationProcess", "GetTickCount",
+    "AdjustTokenPrivileges", "OpenProcessToken", "RegSetValueExA", "RegCreateKeyExA", "GetAsyncKeyState",
+    "SetWindowsHookExA", "FindFirstFileA", "WSASocketA", "connect", "send", "recv", "bind", "listen",
+}
+
+
+def _shannon(b: bytes) -> float:
+    if not b: return 0.0
+    import math
+    counts = [0] * 256
+    for x in b: counts[x] += 1
+    n = len(b)
+    return round(-sum((c / n) * math.log2(c / n) for c in counts if c), 3)
+
+
+def analyze_pe(data: bytes) -> dict:
+    """Static parse of a Windows PE (EXE/DLL/SYS): headers, architecture, compile
+    time, sections (with entropy), imports/exports, imphash and suspicious APIs.
+    Pure struct parsing — the file is never executed."""
+    import struct, hashlib, datetime
+    out = {"size": len(data), "warnings": []}
+    try:
+        if len(data) < 64 or data[:2] != b"MZ":
+            return {"error": "Not a PE file (missing 'MZ' DOS signature)."}
+        e_lfanew = struct.unpack_from("<I", data, 0x3C)[0]
+        if e_lfanew + 24 > len(data) or data[e_lfanew:e_lfanew + 4] != b"PE\x00\x00":
+            return {"error": "Not a PE file (missing 'PE' signature)."}
+        coff = e_lfanew + 4
+        machine, nsec, tds, _p1, _p2, opt_size, chars = struct.unpack_from("<HHIIIHH", data, coff)
+        opt = coff + 20
+        magic = struct.unpack_from("<H", data, opt)[0]
+        pe64 = magic == 0x20b
+        out["format"] = "PE32+" if pe64 else ("PE32" if magic == 0x10b else f"unknown(0x{magic:x})")
+        out["machine"] = _PE_MACHINE.get(machine, f"0x{machine:04x}")
+        out["is_dll"] = bool(chars & 0x2000)
+        out["is_system"] = bool(chars & 0x1000)
+        out["type"] = "DLL" if out["is_dll"] else ("driver/system" if out["is_system"] else "EXE")
+        out["compile_time"] = (datetime.datetime.fromtimestamp(tds, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+                               if 0 < tds < 0xFFFFFFFF else None)
+        out["compile_timestamp"] = tds
+        # optional header fields
+        entry = struct.unpack_from("<I", data, opt + 16)[0]
+        out["entry_point"] = f"0x{entry:x}"
+        if pe64:
+            image_base = struct.unpack_from("<Q", data, opt + 24)[0]
+            subsys, dllchar = struct.unpack_from("<HH", data, opt + 68)
+            nrva = struct.unpack_from("<I", data, opt + 108)[0]
+            dir_off = opt + 112
+        else:
+            image_base = struct.unpack_from("<I", data, opt + 28)[0]
+            subsys, dllchar = struct.unpack_from("<HH", data, opt + 68)
+            nrva = struct.unpack_from("<I", data, opt + 92)[0]
+            dir_off = opt + 96
+        out["image_base"] = f"0x{image_base:x}"
+        out["subsystem"] = _PE_SUBSYS.get(subsys, str(subsys))
+        out["aslr"] = bool(dllchar & 0x0040)       # DYNAMIC_BASE
+        out["dep_nx"] = bool(dllchar & 0x0100)     # NX_COMPAT
+        out["cfg"] = bool(dllchar & 0x4000)        # GUARD_CF
+        dirs = []
+        for i in range(min(nrva, 16)):
+            rva, sz = struct.unpack_from("<II", data, dir_off + i * 8)
+            dirs.append((rva, sz))
+        # sections
+        sec_off = opt + opt_size
+        sections, secmap = [], []
+        for i in range(min(nsec, 96)):
+            base = sec_off + i * 40
+            if base + 40 > len(data): break
+            name = data[base:base + 8].split(b"\x00")[0].decode("latin-1", "replace")
+            vsize, vaddr, rawsize, rawptr = struct.unpack_from("<IIII", data, base + 8)
+            schars = struct.unpack_from("<I", data, base + 36)[0]
+            raw = data[rawptr:rawptr + rawsize] if 0 < rawsize and rawptr + rawsize <= len(data) else b""
+            flags = []
+            if schars & 0x20000000: flags.append("X")
+            if schars & 0x40000000: flags.append("R")
+            if schars & 0x80000000: flags.append("W")
+            sections.append({"name": name, "vsize": vsize, "rawsize": rawsize,
+                             "entropy": _shannon(raw), "flags": "".join(flags),
+                             "rwx": ("W" in flags and "X" in flags)})
+            secmap.append((vaddr, vsize or rawsize, rawptr, rawsize))
+        out["sections"] = sections
+
+        def rva2off(rva):
+            for vaddr, vsize, rawptr, rawsize in secmap:
+                if vaddr <= rva < vaddr + max(vsize, rawsize):
+                    off = rawptr + (rva - vaddr)
+                    if 0 <= off < len(data): return off
+            return None
+
+        def cstr(off, limit=256):
+            if off is None or off >= len(data): return ""
+            end = data.find(b"\x00", off, off + limit)
+            return data[off:(end if end >= 0 else off + limit)].decode("latin-1", "replace")
+
+        # imports
+        imports, imphash_parts = {}, []
+        irva, isz = dirs[1] if len(dirs) > 1 else (0, 0)
+        ioff = rva2off(irva) if irva else None
+        seen_dll = 0
+        while ioff is not None and seen_dll < 100:
+            desc = data[ioff:ioff + 20]
+            if len(desc) < 20 or desc == b"\x00" * 20: break
+            oft, _t, _f, namerva, ft = struct.unpack("<IIIII", desc)
+            if not namerva: break
+            dll = cstr(rva2off(namerva), 64)
+            thunk_rva = oft or ft
+            funcs = []
+            toff = rva2off(thunk_rva)
+            step = 8 if pe64 else 4
+            highbit = 1 << (63 if pe64 else 31)
+            count = 0
+            dll_key = dll.lower().rsplit(".", 1)[0]
+            while toff is not None and toff + step <= len(data) and count < 500:
+                val = struct.unpack_from("<Q" if pe64 else "<I", data, toff)[0]
+                if val == 0: break
+                if val & highbit:
+                    ordn = val & 0xFFFF
+                    funcs.append(f"ord{ordn}")
+                    imphash_parts.append(f"{dll_key}.ord{ordn}")
+                else:
+                    nm = cstr(rva2off(val & 0x7FFFFFFF) + 2 if rva2off(val & 0x7FFFFFFF) is not None else None, 128)
+                    if nm:
+                        funcs.append(nm)
+                        imphash_parts.append(f"{dll_key}.{nm.lower()}")
+                toff += step
+                count += 1
+            if dll:
+                imports[dll] = funcs[:200]
+            ioff += 20
+            seen_dll += 1
+        out["imports"] = [{"dll": k, "functions": v, "count": len(v)} for k, v in imports.items()]
+        out["import_count"] = sum(len(v) for v in imports.values())
+        out["imphash"] = hashlib.md5(",".join(imphash_parts).encode()).hexdigest() if imphash_parts else None
+
+        # exports
+        erva, esz = dirs[0] if dirs else (0, 0)
+        exports = []
+        eoff = rva2off(erva) if erva else None
+        if eoff is not None and eoff + 40 <= len(data):
+            nnames = struct.unpack_from("<I", data, eoff + 24)[0]
+            names_rva = struct.unpack_from("<I", data, eoff + 32)[0]
+            noff = rva2off(names_rva)
+            for i in range(min(nnames, 500)):
+                if noff is None or noff + 4 * i + 4 > len(data): break
+                nameptr = struct.unpack_from("<I", data, noff + 4 * i)[0]
+                nm = cstr(rva2off(nameptr), 128)
+                if nm: exports.append(nm)
+        out["exports"] = exports
+        out["export_count"] = len(exports)
+
+        # overlay (data past the last raw section)
+        end_raw = max((rp + rs for _, _, rp, rs in secmap), default=0)
+        out["overlay_size"] = max(0, len(data) - end_raw) if end_raw else 0
+
+        # suspicious API + section flags
+        flags = []
+        hit = sorted({f for fs in imports.values() for f in fs} & _PE_SUSPICIOUS_API)
+        if hit:
+            flags.append(("medium", "Suspicious imports: " + ", ".join(hit[:12]) + (" …" if len(hit) > 12 else "")))
+        for s in sections:
+            if s["rwx"]:
+                flags.append(("high", f"Section '{s['name']}' is writable AND executable (RWX)"))
+            if s["entropy"] >= 7.2 and s["rawsize"] > 512:
+                flags.append(("medium", f"High-entropy section '{s['name']}' (entropy {s['entropy']}) — likely packed/encrypted"))
+        if any(s["name"].lower() in ("upx0", "upx1", "upx2", ".upx", ".aspack", ".petite", "nsp0") for s in sections):
+            flags.append(("medium", "Packer section name detected (UPX/ASPack/Petite...)"))
+        if not out["aslr"]:
+            flags.append(("low", "ASLR disabled (no DYNAMIC_BASE)"))
+        if not out["dep_nx"]:
+            flags.append(("low", "DEP/NX disabled (no NX_COMPAT)"))
+        if out["overlay_size"] > 1024:
+            flags.append(("low", f"Overlay present: {out['overlay_size']} bytes appended after the last section"))
+        order = {"high": 0, "medium": 1, "low": 2}
+        out["flags"] = [{"level": l, "message": m} for l, m in sorted(flags, key=lambda x: order[x[0]])]
+        out["sha256"] = hashlib.sha256(data).hexdigest()
+    except Exception as e:
+        out["warnings"].append(f"Parse stopped: {type(e).__name__}: {e}")
+    return out
+
+
+def action_pe(data: bytes):
+    header()
+    print(f"{C.BOLD}  PE ANALYZER{C.RESET} {C.GRAY}— EXE/DLL/SYS headers, imports, imphash, suspicious APIs{C.RESET}\n")
+    d = analyze_pe(data)
+    if "error" in d:
+        warn(d["error"]); pause(); return
+    rows = [("Type", d.get("type")), ("Format", d.get("format")), ("Machine", d.get("machine")),
+            ("Compiled", d.get("compile_time")), ("Subsystem", d.get("subsystem")),
+            ("Entry point", d.get("entry_point")), ("Image base", d.get("image_base")),
+            ("ASLR", d.get("aslr")), ("DEP/NX", d.get("dep_nx")), ("CFG", d.get("cfg")),
+            ("Imphash", d.get("imphash")), ("SHA-256", d.get("sha256"))]
+    for k, v in rows:
+        print(f"  {C.GRAY}{k + ':':<14}{C.RESET} {C.BOLD}{v}{C.RESET}")
+    print(f"\n  {C.BOLD}Sections ({len(d.get('sections', []))}):{C.RESET}")
+    for s in d.get("sections", []):
+        print(f"    {C.CYAN}{s['name']:<10}{C.RESET} {C.GRAY}vsize={s['vsize']:<8} raw={s['rawsize']:<8} entropy={s['entropy']:<6} {s['flags']}{C.RESET}")
+    if d.get("imports"):
+        print(f"\n  {C.BOLD}Imports ({d.get('import_count')} from {len(d['imports'])} DLLs):{C.RESET}")
+        for imp in d["imports"][:12]:
+            print(f"    {C.CYAN}{imp['dll']}{C.RESET} {C.GRAY}({imp['count']}): {', '.join(imp['functions'][:8])}{'…' if imp['count'] > 8 else ''}{C.RESET}")
+    if d.get("exports"):
+        print(f"\n  {C.BOLD}Exports ({d['export_count']}):{C.RESET} {C.GRAY}{', '.join(d['exports'][:15])}{C.RESET}")
+    if d.get("flags"):
+        print(f"\n  {C.BOLD}Flags:{C.RESET}")
+        for f in d["flags"]:
+            col = C.RED if f["level"] == "high" else (C.YELLOW if f["level"] == "medium" else C.GRAY)
+            print(f"    {col}[{f['level']}]{C.RESET} {f['message']}")
     pause()
 
 
@@ -9497,6 +9718,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="psdeobf" data-desc="Peel Base64/-enc, Gzip, concat obfuscation from a PowerShell script"><svg class="i"><use href="#i-code"/></svg>PowerShell deobfuscator</button>
   <button data-tab="hunt" data-desc="Sigma / KQL / SPL hunting queries from an indicator"><svg class="i"><use href="#i-search"/></svg>Hunting queries</button>
   <button data-tab="weblog" data-desc="Apache/Nginx access log: attacks, scanners, top IPs and status"><svg class="i"><use href="#i-scan"/></svg>Web log analyzer</button>
+  <button data-tab="pe" data-desc="Windows EXE/DLL static analysis: imports, imphash, entropy, flags"><svg class="i"><use href="#i-build"/></svg>PE analyzer</button>
   <button data-tab="url" data-desc="Suspicious link? Phishing signs, risk"><svg class="i"><use href="#i-link"/></svg>URL analyzer</button>
   <button data-tab="exif" data-desc="Image metadata: camera, date, GPS"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
   <button data-tab="reverse-image" data-desc="Reverse image search: Google, TinEye, Yandex, Bing"><svg class="i"><use href="#i-search"/></svg>Image search</button>
@@ -9783,6 +10005,17 @@ nav.side button:hover{padding-left:16px}
   </div>
   <p class="msg" id="wl-msg"></p>
   <div id="wl-out"></div>
+</section>
+
+<section id="tab-pe" hidden>
+  <div class="sec-head"><h2>PE analyzer</h2>
+    <p>Static analysis of a Windows executable (EXE, DLL or SYS). It parses the PE headers only — the file is never run — and reports the architecture, compile time, sections with Shannon entropy, imported and exported functions, the imphash (for pivoting on VirusTotal), and flags for suspicious imports, RWX or high-entropy sections, missing ASLR/DEP and appended overlay data. The file is sent to your own local server and parsed there; nothing leaves the machine. Up to 32 MB.</p></div>
+  <div class="panel">
+    <label for="pe-file">Executable</label>
+    <input id="pe-file" type="file" accept=".exe,.dll,.sys,.ocx,.scr,.cpl,.drv,.efi,application/vnd.microsoft.portable-executable,application/x-msdownload,application/octet-stream">
+  </div>
+  <p class="msg" id="pe-msg"></p>
+  <div id="pe-out"></div>
 </section>
 
 <section id="tab-url" hidden>
@@ -11986,6 +12219,72 @@ async function loadWeblog() {
     out.appendChild(mk("Status codes", d.top_status));
   } catch (e) { if (!stale("wl", t)) { msg.className = "msg"; msg.textContent = e.message; } }
 }
+async function loadPe() {
+  const inp = $("pe-file"), out = $("pe-out"), msg = $("pe-msg"), t = ticket("pe");
+  const f = inp.files && inp.files[0];
+  if (!f) { out.replaceChildren(); msg.textContent = ""; return; }
+  if (f.size > 32 * 1024 * 1024) { msg.className = "msg"; msg.textContent = "File too large (max 32 MB) — use the CLI: --pe " + f.name; return; }
+  msg.className = "msg"; msg.textContent = "Analyzing " + f.name + " …";
+  let d;
+  busy(1);
+  try {
+    const r = await fetch("/api/pe", {method: "POST", headers: {"Accept": "application/json"}, body: f});
+    d = await r.json().catch(() => ({error: "Bad response from the server."}));
+    if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+  } catch (e) { busy(-1); if (!stale("pe", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
+  busy(-1);
+  if (stale("pe", t)) return;
+  out.replaceChildren();
+  if (d.error) { msg.className = "msg"; msg.textContent = d.error; return; }
+  const high = (d.flags || []).some((x) => x.level === "high");
+  msg.className = "msg " + (high ? "" : "okmsg");
+  msg.textContent = `${d.type} · ${d.format} · ${d.machine}` + (high ? " · suspicious" : "");
+  // header key/value card
+  const kv = el("div", "card kv");
+  const h = el("div", "cat", f.name + " · " + fmtBytes(d.size)); h.style.gridColumn = "1 / -1"; kv.appendChild(h);
+  const rows = [["Type", d.type], ["Format", d.format], ["Machine", d.machine],
+    ["Compiled", d.compile_time || "—"], ["Subsystem", d.subsystem], ["Entry point", d.entry_point],
+    ["Image base", d.image_base], ["ASLR", d.aslr ? "yes" : "no"], ["DEP / NX", d.dep_nx ? "yes" : "no"],
+    ["Control-flow guard", d.cfg ? "yes" : "no"], ["Imports", String(d.import_count || 0)],
+    ["Exports", String(d.export_count || 0)], ["Overlay", d.overlay_size ? fmtBytes(d.overlay_size) : "none"]];
+  for (const [k, v] of rows) kv.append(el("div", "k", k), el("div", "v", String(v)));
+  if (d.imphash) { const hr = el("div", "v", d.imphash); hr.style.wordBreak = "break-all"; kv.append(el("div", "k", "Imphash"), hr); }
+  if (d.sha256) { const sr = el("div", "v", d.sha256); sr.style.wordBreak = "break-all"; kv.append(el("div", "k", "SHA-256"), sr); }
+  out.appendChild(kv);
+  if (d.flags && d.flags.length) {
+    const c = el("div", "card"); c.appendChild(el("div", "cat", "Flags"));
+    const ul = el("ul", "issues"); renderIssues(ul, d.flags, false);
+    c.appendChild(ul); out.appendChild(c);
+  }
+  if (d.sections && d.sections.length) {
+    const c = el("div", "card kv"); const hs = el("div", "cat", `Sections · ${d.sections.length}`); hs.style.gridColumn = "1 / -1"; c.appendChild(hs);
+    for (const s of d.sections) {
+      c.append(el("div", "k", (s.name || "—") + (s.flags ? "  [" + s.flags + "]" : "")),
+        el("div", "v", `entropy ${s.entropy}` + (s.entropy >= 7.2 ? " ⚠" : "") + (s.rwx ? "  · RWX ⚠" : "") + `  · raw ${fmtBytes(s.rawsize)}`));
+    }
+    out.appendChild(c);
+  }
+  if (d.imports && d.imports.length) {
+    const c = el("div", "card"); c.appendChild(el("div", "cat", `Imports · ${d.import_count} from ${d.imports.length} DLL${d.imports.length > 1 ? "s" : ""}`));
+    for (const imp of d.imports) {
+      c.appendChild(el("div", "desc", imp.dll + " (" + imp.count + ")"));
+      c.appendChild(el("pre", "wrap", imp.functions.join(", ")));
+    }
+    out.appendChild(c);
+  }
+  if (d.exports && d.exports.length) {
+    const c = el("div", "card"); c.appendChild(el("div", "cat", `Exports · ${d.export_count}`));
+    c.appendChild(el("pre", "wrap", d.exports.join(", ")));
+    out.appendChild(c);
+  }
+  if (d.warnings && d.warnings.length) out.appendChild(el("p", "note", d.warnings.join(" · ")));
+}
+function fmtBytes(n) {
+  n = Number(n) || 0;
+  if (n < 1024) return n + " B";
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+  return (n / 1048576).toFixed(2) + " MB";
+}
 function renderIssues(ul, issues, showOk) {
   ul.replaceChildren();
   if (!issues.length && showOk) { ul.appendChild(el("li", "ok", "No issues found.")); return; }
@@ -12824,6 +13123,7 @@ async function init() {
   $("hunt-q").addEventListener("input", () => debounce("hunt", loadHunt));
   $("hunt-kind").addEventListener("change", loadHunt);
   $("wl-text").addEventListener("input", () => debounce("wl", loadWeblog));
+  $("pe-file").addEventListener("change", loadPe);
   document.querySelectorAll("input[name=cd-mode]").forEach((r) => r.addEventListener("change", loadCodec));
   $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); loadTypo(); loadPhone(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
   loadDorks();
@@ -13702,6 +14002,26 @@ def web_route(path: str):
     return bad("Nem található.", 404)
 
 
+def web_route_post(path: str, body: bytes):
+    """POST API router for binary / file uploads — parallel to web_route (which is GET-only).
+    Returns the same (status, content_type, body_bytes, extra_headers) tuple and never
+    touches a socket, so it is unit-testable on its own. `body` is the raw request body."""
+    route = urllib.parse.urlsplit(path).path.rstrip("/") or "/"
+
+    def js(obj, status=200):
+        return status, "application/json; charset=utf-8", \
+            json.dumps(obj, ensure_ascii=False).encode("utf-8"), {}
+
+    def bad(msg, status=400):
+        return js({"error": msg}, status)
+
+    if route == "/api/pe":
+        if not body:
+            return bad("No file uploaded.")
+        return js(analyze_pe(body))
+    return bad("Not found.", 404)
+
+
 # ── two-factor login (TOTP, RFC 6238): works with Google Authenticator, Microsoft Authenticator, Aegis, 1Password … ──
 def _b32_secret(secret: str) -> Optional[bytes]:
     import base64
@@ -14016,7 +14336,44 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
             self.wfile.write(body)
         do_PUT = do_DELETE = do_PATCH = _not_allowed
 
+        def _api_post(self, path):
+            """Binary / file-upload API endpoints (POST). Reuses the same gate, rate limit,
+            same-origin and auth checks as the login handler, then streams the body to
+            web_route_post() with a 32 MB size cap."""
+            gate = self._gate(path)
+            if gate: return self._reply(result=gate)
+            ip = self._client_ip()
+            why = self._limited(ip)
+            if why:
+                return self._reply(result=(429, "text/plain; charset=utf-8", why.encode("utf-8"), {"Retry-After": "60"}))
+            origin = self.headers.get("Origin")
+            if origin and origin != "null" and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host", ""):
+                return self._reply(result=(403, "application/json; charset=utf-8",
+                    json.dumps({"error": "Request from another site is not allowed."}).encode("utf-8"), {}))
+            if not self._authorized():
+                if self.headers.get("Authorization"): self._failed_login(ip)
+                return self._reply(result=(401, "application/json; charset=utf-8",
+                    json.dumps({"error": "Login required."}).encode("utf-8"), {}))
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = -1
+            if n < 0:
+                return self._reply(result=(400, "application/json; charset=utf-8", b'{"error": "Invalid request."}', {}))
+            if n > 32 * 1024 * 1024:
+                self.close_connection = True
+                return self._reply(result=(413, "application/json; charset=utf-8", b'{"error": "File too large (max 32 MB)."}', {}))
+            body = self.rfile.read(n) if n else b""
+            try:
+                result = web_route_post(self.path, body)
+            except Exception as e:
+                result = (500, "application/json; charset=utf-8",
+                          json.dumps({"error": f"Internal error: {type(e).__name__}"}).encode("utf-8"), {})
+            self._reply(result=result)
+
         def do_POST(self):
+            if urllib.parse.urlsplit(self.path).path.startswith("/api/"):
+                return self._api_post(urllib.parse.urlsplit(self.path).path)
             if expected is None or urllib.parse.urlsplit(self.path).path != "/login":
                 return self._not_allowed()
             gate = self._gate("/login")
@@ -14336,6 +14693,19 @@ def cli_main():
                 err(f"Cannot read file: {e}"); return 1
         action_weblog(text)
         return 2 if any(f["level"] == "high" for f in parse_web_log(text)["findings"]) else 0
+    if cmd == "--pe":
+        if len(args) < 2: err("Usage: --pe <file.exe|.dll|.sys|-> (Windows PE static analysis)"); return 1
+        if args[1:] == ["-"]:
+            data = sys.stdin.buffer.read(64 * 1024 * 1024)
+        else:
+            try:
+                with open(args[1], "rb") as fh: data = fh.read(64 * 1024 * 1024)
+            except OSError as e:
+                err(f"Cannot read file: {e}"); return 1
+        action_pe(data)
+        r = analyze_pe(data)
+        if "error" in r: return 1
+        return 2 if any(f["level"] == "high" for f in r.get("flags", [])) else 0
     if cmd in ("--lint", "--url", "--hash"):
         if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
         val = " ".join(args[1:])
