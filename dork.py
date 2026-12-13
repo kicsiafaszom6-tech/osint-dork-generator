@@ -769,6 +769,7 @@ def action_help():
         ("--doc <file.pdf|.docx|->", "PDF/Office static analysis: macros, auto-run, JavaScript, DDE"),
         ("--sqlite <file.db|->", "SQLite: schema, browser-history/cookie artifacts, row preview"),
         ("--regf <hive|->", "Windows registry hive: keys, values, persistence/execution artifacts"),
+        ("--yara <rules.yar> <file>", "YARA-lite: match a file against YARA rules (strings + subset of conditions)"),
         ("--defang / --refang", "defang / refang indicators"),
         ("--ip <address|CIDR>", "IP type, network math, recon links"),
         ("--lint <dork>", "check a query (syntax, removed operators)"),
@@ -3543,6 +3544,329 @@ def action_regf(data: bytes):
                 print(f"    {C.CYAN}{k['path']}{C.RESET}")
                 for v in k["values"][:8]:
                     print(f"      {C.GRAY}{v['name']}{C.RESET} = {v['value']} {C.GRAY}({v['type']}){C.RESET}")
+    print(f"\n  {C.GRAY}SHA-256: {d['sha256']}{C.RESET}")
+    pause()
+
+
+class YaraError(Exception):
+    pass
+
+
+def _yara_hex_to_regex(hexbody):
+    import re
+    s = re.sub(r"\s+", "", hexbody)
+    i, out = 0, []
+    while i < len(s):
+        ch = s[i]
+        if ch == "?":
+            out.append(b"."); i += 1
+            if i < len(s) and s[i] == "?": i += 1
+            continue
+        if ch == "[":
+            j = s.find("]", i)
+            if j < 0: raise YaraError("unterminated jump [ in hex string")
+            m = re.fullmatch(r"(\d+)(-(\d*))?", s[i + 1:j])
+            if not m: raise YaraError(f"bad hex jump [{s[i+1:j]}]")
+            lo = int(m.group(1))
+            rng = "{%d}" % lo if m.group(2) is None else ("{%d,}" % lo if m.group(3) == "" else "{%d,%d}" % (lo, int(m.group(3))))
+            out.append(b"(?s:.)" + rng.encode()); i = j + 1
+            continue
+        if ch in "()|":
+            out.append(ch.encode()); i += 1
+            continue
+        if i + 1 >= len(s): raise YaraError("odd hex nibble in hex string")
+        hi, lo = s[i], s[i + 1]; i += 2
+        if hi == "?" and lo == "?":
+            out.append(b".")
+        elif hi == "?":
+            vals = [k * 16 + int(lo, 16) for k in range(16)]
+            out.append(b"[" + b"".join(re.escape(bytes([v])) for v in vals) + b"]")
+        elif lo == "?":
+            base = int(hi, 16) * 16
+            out.append(b"[" + re.escape(bytes([base])) + b"-" + re.escape(bytes([base + 15])) + b"]")
+        else:
+            out.append(re.escape(bytes([int(hi + lo, 16)])))
+    try:
+        return re.compile(b"".join(out), re.DOTALL)
+    except re.error as e:
+        raise YaraError(f"invalid hex pattern: {e}")
+
+
+def _yara_unescape(s):
+    out, i = [], 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and i + 1 < len(s):
+            n = s[i + 1]
+            if n == "x" and i + 4 <= len(s):
+                try:
+                    out.append(chr(int(s[i + 2:i + 4], 16))); i += 4; continue
+                except ValueError:
+                    pass
+            out.append({"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "0": "\0"}.get(n, n))
+            i += 2; continue
+        out.append(c); i += 1
+    return "".join(out)
+
+
+def _yara_text_variants(text, mods):
+    variants = []
+    if "ascii" in mods or "wide" not in mods:
+        variants.append(text.encode("latin-1", "replace"))
+    if "wide" in mods:
+        variants.append(text.encode("utf-16-le", "replace"))
+    return variants
+
+
+def _yara_fullword(data, start, length):
+    def alnum(b): return (0x30 <= b <= 0x39) or (0x41 <= b <= 0x5A) or (0x61 <= b <= 0x7A) or b == 0x5F
+    before = data[start - 1] if start > 0 else None
+    after = data[start + length] if start + length < len(data) else None
+    return not (before is not None and alnum(before)) and not (after is not None and alnum(after))
+
+
+def _yara_find_text(data, text, mods):
+    offs, nocase, fullword = [], "nocase" in mods, "fullword" in mods
+    hay = data.lower() if nocase else data
+    for pat in _yara_text_variants(text, mods):
+        needle = pat.lower() if nocase else pat
+        if not needle: continue
+        start = 0
+        while len(offs) < 2000:
+            k = hay.find(needle, start)
+            if k < 0: break
+            if not fullword or _yara_fullword(data, k, len(needle)):
+                offs.append(k)
+            start = k + 1
+    return sorted(set(offs))
+
+
+def _yara_find_regex(data, pattern, mods):
+    import re
+    flags = re.DOTALL | (re.IGNORECASE if "nocase" in mods else 0)
+    try:
+        rx = re.compile(pattern.encode("latin-1", "replace"), flags)
+    except re.error as e:
+        raise YaraError(f"invalid regex /{pattern}/: {e}")
+    return [m.start() for m in list(rx.finditer(data))[:2000]]
+
+
+_YARA_STR_LINE = __import__("re").compile(r'\$([A-Za-z0-9_]+)\s*=\s*(.+)')
+
+
+def _yara_parse_strings(block):
+    import re
+    strings = {}
+    for raw in block.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("//"): continue
+        m = _YARA_STR_LINE.match(line)
+        if not m: continue
+        sid, rest = m.group(1), re.sub(r"\s*//.*$", "", m.group(2).strip()).strip()
+        if rest.startswith('"'):
+            end = rest.rfind('"')
+            strings[sid] = ("text", _yara_unescape(rest[1:end]), rest[end + 1:].split())
+        elif rest.startswith("{"):
+            strings[sid] = ("hex", _yara_hex_to_regex(rest[1:rest.rfind("}")]), [])
+        elif rest.startswith("/"):
+            end = rest.rfind("/")
+            mods = rest[end + 1:].split()
+            strings[sid] = ("regex", rest[1:end], ["nocase"] if "i" in mods else [])
+        else:
+            raise YaraError(f"unrecognised string definition for ${sid}")
+    return strings
+
+
+def _yara_scan_strings(data, strings):
+    matches = {}
+    for sid, (kind, body, mods) in strings.items():
+        if kind == "text": matches[sid] = _yara_find_text(data, body, mods)
+        elif kind == "hex": matches[sid] = [m.start() for m in list(body.finditer(data))[:2000]]
+        else: matches[sid] = _yara_find_regex(data, body, mods)
+    return matches
+
+
+_YARA_TOKEN = __import__("re").compile(
+    r"\s*(\(|\)|<=|>=|==|!=|<|>|\band\b|\bor\b|\bnot\b|\ball\b|\bany\b|\bof\b|\bthem\b|"
+    r"\bfilesize\b|\btrue\b|\bfalse\b|uint8|uint16|uint32|#[A-Za-z0-9_]+|"
+    r"\$[A-Za-z0-9_]*\*?|0x[0-9A-Fa-f]+|\d+\s*(?:KB|MB)?|,|\*)")
+
+
+def _yara_tokenize(cond):
+    for bad in ("pe.", "elf.", "math.", "hash.", "cuckoo.", "dotnet.", " for ", " at ", " in ", "@", "!", ".."):
+        if bad in " " + cond + " ":
+            raise YaraError(f"unsupported condition feature '{bad.strip()}' — YARA-lite covers string ids, "
+                            f"#count, of/them, filesize, uint8/16/32 and boolean logic")
+    toks, pos = [], 0
+    while pos < len(cond):
+        if cond[pos].isspace(): pos += 1; continue
+        m = _YARA_TOKEN.match(cond, pos)
+        if not m: raise YaraError(f"cannot parse condition near: {cond[pos:pos+20]!r}")
+        toks.append(m.group(1).strip()); pos = m.end()
+    return toks
+
+
+class _YaraCond:
+    def __init__(self, toks, ctx): self.toks, self.i, self.ctx = toks, 0, ctx
+    def peek(self): return self.toks[self.i] if self.i < len(self.toks) else None
+    def next(self):
+        t = self.peek(); self.i += 1; return t
+
+    def parse(self):
+        v = self.or_expr()
+        if self.i != len(self.toks): raise YaraError(f"trailing tokens in condition: {self.toks[self.i:]}")
+        return v
+
+    def or_expr(self):
+        v = self.and_expr()
+        while self.peek() == "or": self.next(); v = self.and_expr() or v
+        return v
+
+    def and_expr(self):
+        v = self.not_expr()
+        while self.peek() == "and": self.next(); r = self.not_expr(); v = v and r
+        return v
+
+    def not_expr(self):
+        if self.peek() == "not": self.next(); return not self.not_expr()
+        return self.primary()
+
+    def _set_ids(self):
+        t = self.next()
+        if t == "them": return list(self.ctx["strings"].keys())
+        if t == "(":
+            ids = []
+            while True:
+                item = self.next()
+                if item is None: raise YaraError("unterminated set in condition")
+                ids.extend(self._expand(item))
+                nx = self.next()
+                if nx == ")": break
+                if nx != ",": raise YaraError("expected , or ) in set")
+            return ids
+        raise YaraError("expected 'them' or '(' after 'of'")
+
+    def _expand(self, item):
+        if not item.startswith("$"): raise YaraError(f"expected string id in set, got {item!r}")
+        body = item[1:]
+        if body.endswith("*"):
+            pre = body[:-1]
+            return [s for s in self.ctx["strings"] if s.startswith(pre)]
+        return [body]
+
+    def _count(self, ids): return sum(1 for s in ids if self.ctx["matches"].get(s))
+
+    def primary(self):
+        t = self.peek()
+        if t == "(":
+            self.next(); v = self.or_expr()
+            if self.next() != ")": raise YaraError("missing )")
+            return v
+        if t in ("all", "any"):
+            kw = self.next()
+            if self.next() != "of": raise YaraError("expected 'of'")
+            ids = self._set_ids(); n = self._count(ids)
+            return (n == len(ids) and len(ids) > 0) if kw == "all" else (n >= 1)
+        if t == "filesize":
+            self.next(); op = self.next(); return self._cmp(self.ctx["filesize"], op, self._num(self.next()))
+        if t in ("uint8", "uint16", "uint32"):
+            self.next()
+            if self.next() != "(": raise YaraError("expected ( after uint")
+            off = self._num(self.next())
+            if self.next() != ")": raise YaraError("expected ) after uint offset")
+            op = self.next(); num = self._num(self.next())
+            size = {"uint8": 1, "uint16": 2, "uint32": 4}[t]; data = self.ctx["data"]
+            val = int.from_bytes(data[off:off + size], "little") if 0 <= off and off + size <= len(data) else -1
+            return self._cmp(val, op, num)
+        if t == "true": self.next(); return True
+        if t == "false": self.next(); return False
+        if t and t.startswith("#"):
+            self.next(); op = self.next()
+            return self._cmp(len(self.ctx["matches"].get(t[1:], [])), op, self._num(self.next()))
+        if t and t.startswith("$"):
+            self.next(); return bool(self.ctx["matches"].get(t[1:]))
+        if t and t.isdigit():
+            kw = self.next()
+            if self.next() != "of": raise YaraError("expected 'of' after number")
+            return self._count(self._set_ids()) >= int(kw)
+        raise YaraError(f"unexpected token in condition: {t!r}")
+
+    def _num(self, t):
+        if t is None: raise YaraError("expected a number")
+        t = t.strip(); mult = 1
+        if t.endswith("KB"): mult, t = 1024, t[:-2].strip()
+        elif t.endswith("MB"): mult, t = 1024 * 1024, t[:-2].strip()
+        if t.lower().startswith("0x"): return int(t, 16) * mult
+        if not t.isdigit(): raise YaraError(f"expected number, got {t!r}")
+        return int(t) * mult
+
+    def _cmp(self, a, op, b):
+        return {"<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b, "==": a == b, "!=": a != b}[op]
+
+
+_YARA_RULE_RE = __import__("re").compile(r"rule\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^\{]+)?\{", __import__("re").M)
+
+
+def _yara_split_rules(text):
+    rules = []
+    for m in _YARA_RULE_RE.finditer(text):
+        depth, i = 0, m.end() - 1
+        while i < len(text):
+            if text[i] == "{": depth += 1
+            elif text[i] == "}":
+                depth -= 1
+                if depth == 0: break
+            i += 1
+        rules.append((m.group(1), text[m.end():i]))
+    return rules
+
+
+def yara_scan(rule_text: str, data: bytes) -> dict:
+    """YARA-lite: match a file against a subset of YARA — text/hex/regex strings
+    (nocase, wide, ascii, fullword; hex wildcards and [n-m] jumps) and conditions
+    with string ids, #count, of/them, filesize, uint8/16/32 and boolean logic.
+    Rules using unsupported features (modules, loops, positional ops) are reported."""
+    import re, hashlib
+    out = {"size": len(data), "rules": [], "errors": []}
+    rules = _yara_split_rules(rule_text)
+    if not rules:
+        return {"error": "No rules found. Expected: rule name { strings: ... condition: ... }"}
+    for name, body in rules:
+        try:
+            cond_m = re.search(r"\bcondition\s*:\s*(.+?)\s*$", body, re.S)
+            if not cond_m: raise YaraError("no condition section")
+            str_m = re.search(r"\bstrings\s*:\s*(.*?)\bcondition\s*:", body, re.S)
+            strings = _yara_parse_strings(str_m.group(1)) if str_m else {}
+            matches = _yara_scan_strings(data, strings)
+            cond = re.sub(r"//.*", "", cond_m.group(1)).strip()
+            matched = _YaraCond(_yara_tokenize(cond),
+                                {"strings": strings, "matches": matches, "filesize": len(data), "data": data}).parse()
+            hits = [{"id": sid, "count": len(offs), "offsets": [hex(o) for o in offs[:10]]}
+                    for sid, offs in matches.items() if offs]
+            out["rules"].append({"rule": name, "matched": bool(matched), "strings": hits})
+        except YaraError as e:
+            out["errors"].append({"rule": name, "error": str(e)})
+        except Exception as e:
+            out["errors"].append({"rule": name, "error": f"{type(e).__name__}: {e}"})
+    out["match_count"] = sum(1 for r in out["rules"] if r["matched"])
+    out["sha256"] = hashlib.sha256(data).hexdigest()
+    return out
+
+
+def action_yara(rule_text: str, data: bytes):
+    header()
+    print(f"{C.BOLD}  YARA-LITE{C.RESET} {C.GRAY}— match a file against YARA rules (subset){C.RESET}\n")
+    d = yara_scan(rule_text, data)
+    if "error" in d:
+        warn(d["error"]); pause(); return
+    print(f"  {C.GRAY}File:{C.RESET} {d['size']} B  {C.GRAY}Rules matched:{C.RESET} {C.BOLD}{d['match_count']}/{len(d['rules'])}{C.RESET}")
+    for r in d["rules"]:
+        tag = f"{C.GREEN}MATCH{C.RESET}" if r["matched"] else f"{C.GRAY}no{C.RESET}"
+        print(f"\n  [{tag}] {C.BOLD}{r['rule']}{C.RESET}")
+        for s in r["strings"]:
+            print(f"      {C.CYAN}${s['id']}{C.RESET} {C.GRAY}×{s['count']} at {', '.join(s['offsets'])}{C.RESET}")
+    for e in d["errors"]:
+        print(f"\n  {C.YELLOW}[skipped]{C.RESET} {e['rule']}: {e['error']}")
     print(f"\n  {C.GRAY}SHA-256: {d['sha256']}{C.RESET}")
     pause()
 
@@ -10744,6 +11068,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="document" data-desc="PDF / Office document: macros, auto-run, JavaScript, DDE, external loads"><svg class="i"><use href="#i-note"/></svg>Document analyzer</button>
   <button data-tab="sqlite" data-desc="SQLite database: schema, browser history, cookies, row preview"><svg class="i"><use href="#i-archive"/></svg>SQLite inspector</button>
   <button data-tab="regf" data-desc="Windows registry hive: keys, values, persistence and execution artifacts"><svg class="i"><use href="#i-device"/></svg>Registry hive</button>
+  <button data-tab="yara" data-desc="Match a file against YARA rules (strings + subset of conditions)"><svg class="i"><use href="#i-shield"/></svg>YARA scanner</button>
   <button data-tab="url" data-desc="Suspicious link? Phishing signs, risk"><svg class="i"><use href="#i-link"/></svg>URL analyzer</button>
   <button data-tab="exif" data-desc="Image metadata: camera, date, GPS"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
   <button data-tab="reverse-image" data-desc="Reverse image search: Google, TinEye, Yandex, Bing"><svg class="i"><use href="#i-search"/></svg>Image search</button>
@@ -11096,6 +11421,20 @@ nav.side button:hover{padding-left:16px}
   </div>
   <p class="msg" id="regf-msg"></p>
   <div id="regf-out"></div>
+</section>
+
+<section id="tab-yara" hidden>
+  <div class="sec-head"><h2>YARA scanner <span class="tag">lite</span></h2>
+    <p>Paste one or more YARA rules, pick a file, and scan it. This is a from-scratch YARA-lite engine: it supports text, hex and regex strings (with nocase, wide, ascii, fullword; hex wildcards and [n-m] jumps) and conditions built from string identifiers, #counts, "N of them" / "any of ($a*)", filesize and uint8/16/32 checks, with and / or / not. Rules that use features it does not implement (PE/ELF modules, loops, positional operators) are reported as skipped rather than silently mis-evaluated. The file is scanned on your own local server.</p></div>
+  <div class="panel">
+    <label for="yara-rules">Rules</label>
+    <textarea id="yara-rules" rows="8" spellcheck="false" placeholder="rule Suspicious {&#10;  strings:&#10;    $a = &quot;powershell&quot; nocase&#10;    $mz = { 4D 5A 90 00 }&#10;    $c = /https?:\/\/[0-9]{1,3}(\.[0-9]{1,3}){3}/&#10;  condition:&#10;    uint16(0) == 0x5A4D and (any of ($a,$c) or filesize &lt; 10KB)&#10;}"></textarea>
+    <label for="yara-file" style="margin-top:10px">File to scan</label>
+    <input id="yara-file" type="file">
+    <div class="acts"><button type="button" class="btn primary" id="yara-go">Scan</button></div>
+  </div>
+  <p class="msg" id="yara-msg"></p>
+  <div id="yara-out"></div>
 </section>
 
 <section id="tab-url" hidden>
@@ -13607,6 +13946,51 @@ async function loadRegf() {
   }
   if (d.warnings && d.warnings.length) out.appendChild(el("p", "note", d.warnings.join(" · ")));
 }
+async function loadYara() {
+  const rules = $("yara-rules").value, out = $("yara-out"), msg = $("yara-msg"), t = ticket("yara");
+  const f = $("yara-file").files && $("yara-file").files[0];
+  if (!rules.trim()) { msg.className = "msg"; msg.textContent = "Paste at least one YARA rule."; return; }
+  if (!f) { msg.className = "msg"; msg.textContent = "Choose a file to scan."; return; }
+  if (f.size > 32 * 1024 * 1024) { msg.className = "msg"; msg.textContent = "File larger than 32 MB — use the CLI: --yara rules.yar " + f.name; return; }
+  msg.className = "msg"; msg.textContent = "Scanning " + f.name + " …";
+  let d;
+  busy(1);
+  try {
+    const rb = new TextEncoder().encode(rules);
+    const hdr = new Uint8Array(4); new DataView(hdr.buffer).setUint32(0, rb.length, true);
+    const body = new Blob([hdr, rb, await f.arrayBuffer()]);
+    const r = await fetch("/api/yara", {method: "POST", headers: {"Accept": "application/json"}, body});
+    d = await r.json().catch(() => ({error: "Bad response from the server."}));
+    if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+  } catch (e) { busy(-1); if (!stale("yara", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
+  busy(-1);
+  if (stale("yara", t)) return;
+  out.replaceChildren();
+  if (d.error) { msg.className = "msg"; msg.textContent = d.error; return; }
+  msg.className = "msg " + (d.match_count ? "" : "okmsg");
+  msg.textContent = `${d.match_count} of ${d.rules.length} rule${d.rules.length === 1 ? "" : "s"} matched · ${fmtBytes(d.size)}`;
+  for (const r of d.rules) {
+    const c = el("div", "card");
+    const head = el("div", "cat");
+    head.append(el("span", "tag " + (r.matched ? "" : "warn"), r.matched ? "MATCH" : "no match"), el("span", "", " " + r.rule));
+    c.appendChild(head);
+    if (r.strings && r.strings.length) {
+      const ul = el("ul", "issues");
+      for (const s of r.strings) ul.appendChild(el("li", r.matched ? "ok" : "", `$${s.id} ×${s.count}  @ ${s.offsets.join(", ")}`));
+      c.appendChild(ul);
+    } else if (r.matched) {
+      c.appendChild(el("p", "note", "Matched on condition (no string hits to show)."));
+    }
+    out.appendChild(c);
+  }
+  if (d.errors && d.errors.length) {
+    const c = el("div", "card"); c.appendChild(el("div", "cat", "Skipped rules"));
+    const ul = el("ul", "issues");
+    for (const e of d.errors) ul.appendChild(el("li", "warn", `${e.rule}: ${e.error}`));
+    c.appendChild(ul); out.appendChild(c);
+  }
+  out.appendChild(el("p", "note", "SHA-256: " + d.sha256));
+}
 function renderIssues(ul, issues, showOk) {
   ul.replaceChildren();
   if (!issues.length && showOk) { ul.appendChild(el("li", "ok", "No issues found.")); return; }
@@ -14451,6 +14835,7 @@ async function init() {
   $("document-file").addEventListener("change", loadDocument);
   $("sqlite-file").addEventListener("change", loadSqlite);
   $("regf-file").addEventListener("change", loadRegf);
+  $("yara-go").addEventListener("click", loadYara);
   document.querySelectorAll("input[name=cd-mode]").forEach((r) => r.addEventListener("change", loadCodec));
   $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); loadTypo(); loadPhone(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
   loadDorks();
@@ -15366,6 +15751,20 @@ def web_route_post(path: str, body: bytes):
         if not body:
             return bad("No file uploaded.")
         return js(analyze_regf(body))
+    if route == "/api/yara":
+        # framed body: 4-byte little-endian rules length, then rules (UTF-8), then file bytes
+        if len(body) < 4:
+            return bad("Malformed request.")
+        rlen = int.from_bytes(body[:4], "little")
+        if 4 + rlen > len(body):
+            return bad("Malformed request (rules length).")
+        rules = body[4:4 + rlen].decode("utf-8", "replace")
+        filedata = body[4 + rlen:]
+        if not rules.strip():
+            return bad("No YARA rules provided.")
+        if not filedata:
+            return bad("No file uploaded.")
+        return js(yara_scan(rules, filedata))
     return bad("Not found.", 404)
 
 
@@ -16117,6 +16516,17 @@ def cli_main():
         r = analyze_regf(data)
         if "error" in r: return 1
         return 2 if any(n["level"] == "high" for n in r.get("notable", [])) else 0
+    if cmd == "--yara":
+        if len(args) < 3: err("Usage: --yara <rules.yar> <target-file>"); return 1
+        try:
+            with open(args[1], "r", encoding="utf-8", errors="replace") as fh: rules = fh.read(4 * 1024 * 1024)
+            with open(args[2], "rb") as fh: data = fh.read(256 * 1024 * 1024)
+        except OSError as e:
+            err(f"Cannot read file: {e}"); return 1
+        action_yara(rules, data)
+        r = yara_scan(rules, data)
+        if "error" in r: return 1
+        return 2 if r.get("match_count") else 0
     if cmd in ("--lint", "--url", "--hash"):
         if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
         val = " ".join(args[1:])

@@ -1709,6 +1709,76 @@ class TestRegf(unittest.TestCase):
         self.assertIn("error", _json.loads(body))
 
 
+class TestYara(unittest.TestCase):
+    DATA = b"MZ\x90\x00 this file mentions PowerShell and \xde\xad\x00\x00\xbe\xef and http://10.0.0.1/c2"
+
+    def _res(self, rules, data=None):
+        return dork.yara_scan(rules, self.DATA if data is None else data)
+
+    def test_text_hex_regex_and(self):
+        rules = r'''
+rule Combo {
+  strings:
+    $a = "powershell" nocase
+    $hex = { DE AD [1-4] BE EF }
+    $re = /https?:\/\/[0-9.]+\/c2/
+  condition:
+    $a and $hex and $re
+}'''
+        rr = self._res(rules)["rules"][0]
+        self.assertTrue(rr["matched"])
+        self.assertEqual({s["id"] for s in rr["strings"]}, {"a", "hex", "re"})
+
+    def test_of_them_and_counts(self):
+        rules = '''
+rule Nof {
+  strings:
+    $x = "powershell" nocase
+    $y = "absent-string"
+    $z = "MZ"
+  condition:
+    2 of them
+}'''
+        self.assertTrue(self._res(rules)["rules"][0]["matched"])
+
+    def test_uint_and_filesize(self):
+        rules = "rule MZ { condition: uint16(0) == 0x5A4D and filesize > 10 }"
+        self.assertTrue(self._res(rules)["rules"][0]["matched"])
+        rules2 = "rule Big { condition: filesize > 10MB }"
+        self.assertFalse(self._res(rules2)["rules"][0]["matched"])
+
+    def test_wide_and_fullword(self):
+        data = b"\x00" + "SECRET".encode("utf-16-le") + b" wordboundary "
+        rules = 'rule W { strings: $w = "SECRET" wide condition: $w }'
+        self.assertTrue(self._res(rules, data)["rules"][0]["matched"])
+        # fullword: "boundary" is a full word, "bound" is not
+        self.assertTrue(self._res('rule F { strings: $f = "wordboundary" fullword condition: $f }', data)["rules"][0]["matched"])
+        self.assertFalse(self._res('rule F { strings: $f = "word" fullword condition: $f }', data)["rules"][0]["matched"])
+
+    def test_unsupported_feature_reported(self):
+        r = self._res("rule PE { condition: pe.number_of_sections > 2 }")
+        self.assertEqual(r["rules"], [])
+        self.assertEqual(len(r["errors"]), 1)
+        self.assertIn("unsupported", r["errors"][0]["error"])
+
+    def test_no_rules(self):
+        self.assertIn("error", self._res("this is not a rule"))
+
+    def test_route_post_framed(self):
+        import json as _json, struct
+        rules = b'rule Mz { condition: uint16(0) == 0x5A4D }'
+        body = struct.pack("<I", len(rules)) + rules + self.DATA
+        st, ct, resp, _ = dork.web_route_post("/api/yara", body)
+        self.assertEqual(st, 200)
+        self.assertEqual(_json.loads(resp)["match_count"], 1)
+
+    def test_route_post_no_rules(self):
+        import json as _json, struct
+        st, ct, resp, _ = dork.web_route_post("/api/yara", struct.pack("<I", 0) + b"somefiledata")
+        self.assertEqual(st, 400)
+        self.assertIn("error", _json.loads(resp))
+
+
 class TestHuntQueries(unittest.TestCase):
     def test_kind_detection(self):
         cases = {"5d41402abc4b2a76b9719d911017c592": "md5",
