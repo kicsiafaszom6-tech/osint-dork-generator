@@ -1245,6 +1245,83 @@ class TestPE(unittest.TestCase):
         self.assertEqual(st, 404)
 
 
+class TestLnk(unittest.TestCase):
+    @staticmethod
+    def make_lnk(target=r"C:\Windows\System32\cmd.exe",
+                 args="/c powershell -nop -w hidden -enc ZQBjAGgAbwA=",
+                 workdir=r"C:\Windows\System32", name="shortcut", unicode=True, machine="DESKTOP-ABC123"):
+        import struct, datetime
+        CLSID = b"\x01\x14\x02\x00\x00\x00\x00\x00\xc0\x00\x00\x00\x00\x00\x00\x46"
+        flags = 0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40 | (0x80 if unicode else 0)
+        hdr = bytearray(0x4C)
+        struct.pack_into("<I", hdr, 0, 0x4C)
+        hdr[4:20] = CLSID
+        struct.pack_into("<I", hdr, 0x14, flags)
+        struct.pack_into("<I", hdr, 0x18, 0x20)
+        ft = int((datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc).timestamp() + 11644473600) * 1e7)
+        struct.pack_into("<QQQ", hdr, 0x1C, ft, ft, ft)
+        struct.pack_into("<IIIH", hdr, 0x34, 12345, 0, 1, 0)
+
+        def enc(s):
+            b = s.encode("utf-16-le" if unicode else "latin-1")
+            return struct.pack("<H", len(s)) + b
+
+        lbp = target.encode("latin-1") + b"\x00"
+        li = struct.pack("<IIIIIII", 0x1C + len(lbp), 0x1C, 0x1, 0, 0x1C, 0, 0) + lbp
+        body = bytearray(li)
+        body += enc(name) + enc(target) + enc(workdir) + enc(args) + enc(r"%SystemRoot%\System32\shell32.dll")
+        tdb = bytearray(0x60)
+        struct.pack_into("<II", tdb, 0, 0x60, 0xA0000003)
+        struct.pack_into("<II", tdb, 8, 0x58, 0)
+        mid = machine.encode("latin-1")[:15] + b"\x00"
+        tdb[16:16 + len(mid)] = mid
+        body += tdb + b"\x00\x00\x00\x00"
+        return bytes(hdr) + bytes(body)
+
+    def test_fields(self):
+        d = dork.analyze_lnk(self.make_lnk())
+        self.assertEqual(d["local_base_path"], r"C:\Windows\System32\cmd.exe")
+        self.assertIn("powershell", d["arguments"])
+        self.assertEqual(d["working_dir"], r"C:\Windows\System32")
+        self.assertEqual(d["machine_id"], "DESKTOP-ABC123")
+        self.assertEqual(d["created"], "2026-01-02 03:04:05 UTC")
+        self.assertEqual(d["target_size"], 12345)
+        self.assertEqual(d["show_command"], "SW_SHOWNORMAL")
+        self.assertIn("IsUnicode", d["link_flags"])
+        self.assertEqual(len(d["sha256"]), 64)
+
+    def test_suspicious_flag(self):
+        d = dork.analyze_lnk(self.make_lnk())
+        self.assertEqual(d["flags"][0]["level"], "high")
+        self.assertIn("powershell", d["flags"][0]["message"])
+
+    def test_clean(self):
+        d = dork.analyze_lnk(self.make_lnk(target=r"C:\Windows\notepad.exe", args="", workdir=r"C:\Windows", machine="PC1"))
+        self.assertEqual(d["flags"], [])
+
+    def test_ansi(self):
+        d = dork.analyze_lnk(self.make_lnk(unicode=False, args="", target=r"C:\tools\x.exe", workdir="", machine="M"))
+        self.assertEqual(d["local_base_path"], r"C:\tools\x.exe")
+
+    def test_not_lnk(self):
+        self.assertIn("error", dork.analyze_lnk(b"this is not a shortcut, just some text here!"))
+        self.assertIn("error", dork.analyze_lnk(b""))
+
+    def test_route_post(self):
+        import json as _json
+        st, ct, body, _ = dork.web_route_post("/api/lnk", self.make_lnk())
+        self.assertEqual(st, 200)
+        data = _json.loads(body)
+        self.assertEqual(data["machine_id"], "DESKTOP-ABC123")
+        self.assertTrue(any(f["level"] == "high" for f in data["flags"]))
+
+    def test_route_post_empty(self):
+        import json as _json
+        st, ct, body, _ = dork.web_route_post("/api/lnk", b"")
+        self.assertEqual(st, 400)
+        self.assertIn("error", _json.loads(body))
+
+
 class TestHuntQueries(unittest.TestCase):
     def test_kind_detection(self):
         cases = {"5d41402abc4b2a76b9719d911017c592": "md5",

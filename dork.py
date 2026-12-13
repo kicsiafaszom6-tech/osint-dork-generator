@@ -764,6 +764,7 @@ def action_help():
         ("--hunt <indicator> [--kind K]", "Sigma / KQL / SPL hunting queries from an IOC"),
         ("--weblog <access.log|->", "Apache/Nginx access log: attacks (SQLi, XSS, traversal), top IPs"),
         ("--pe <file.exe|.dll|->", "PE static analysis: headers, sections+entropy, imports, imphash, flags"),
+        ("--lnk <shortcut.lnk|->", "Windows .lnk: target, arguments, timestamps, machine id, flags"),
         ("--defang / --refang", "defang / refang indicators"),
         ("--ip <address|CIDR>", "IP type, network math, recon links"),
         ("--lint <dork>", "check a query (syntax, removed operators)"),
@@ -2523,6 +2524,152 @@ def action_pe(data: bytes):
             print(f"    {C.CYAN}{imp['dll']}{C.RESET} {C.GRAY}({imp['count']}): {', '.join(imp['functions'][:8])}{'…' if imp['count'] > 8 else ''}{C.RESET}")
     if d.get("exports"):
         print(f"\n  {C.BOLD}Exports ({d['export_count']}):{C.RESET} {C.GRAY}{', '.join(d['exports'][:15])}{C.RESET}")
+    if d.get("flags"):
+        print(f"\n  {C.BOLD}Flags:{C.RESET}")
+        for f in d["flags"]:
+            col = C.RED if f["level"] == "high" else (C.YELLOW if f["level"] == "medium" else C.GRAY)
+            print(f"    {col}[{f['level']}]{C.RESET} {f['message']}")
+    pause()
+
+
+_LNK_CLSID = b"\x01\x14\x02\x00\x00\x00\x00\x00\xc0\x00\x00\x00\x00\x00\x00\x46"
+_LNK_FLAGS = [
+    ("HasLinkTargetIDList", 0x00000001), ("HasLinkInfo", 0x00000002), ("HasName", 0x00000004),
+    ("HasRelativePath", 0x00000008), ("HasWorkingDir", 0x00000010), ("HasArguments", 0x00000020),
+    ("HasIconLocation", 0x00000040), ("IsUnicode", 0x00000080), ("ForceNoLinkInfo", 0x00000100),
+    ("HasExpString", 0x00000200), ("RunInSeparateProcess", 0x00000400), ("HasDarwinID", 0x00001000),
+    ("RunAsUser", 0x00002000), ("HasExpIcon", 0x00004000), ("RunWithShimLayer", 0x00020000),
+]
+_LNK_SHOW = {1: "SW_SHOWNORMAL", 3: "SW_SHOWMAXIMIZED", 7: "SW_SHOWMINNOACTIVE"}
+_LNK_SUSP = ("powershell", "cmd.exe", "cmd /", "-enc", "-encodedcommand", "-nop", "-w hidden",
+             "-windowstyle hidden", "iex", "invoke-", "downloadstring", "downloadfile", "mshta",
+             "rundll32", "regsvr32", "wscript", "cscript", "bitsadmin", "certutil", "http://",
+             "https://", "\\\\", ".vbs", ".js", ".hta", ".scr", ".bat", "frombase64", "javascript:")
+
+
+def _lnk_filetime(ft: int):
+    import datetime
+    if not ft or ft >= 0x8000000000000000:
+        return None
+    try:
+        return datetime.datetime.fromtimestamp(ft / 1e7 - 11644473600, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def analyze_lnk(data: bytes) -> dict:
+    """Parse a Windows Shell Link (.lnk) per MS-SHLLINK: target path, arguments,
+    working dir, MAC timestamps, and the originating machine id from the tracker
+    block. Pure parsing — nothing is launched."""
+    import struct, hashlib
+    out = {"size": len(data), "warnings": []}
+    try:
+        if len(data) < 0x4C or struct.unpack_from("<I", data, 0)[0] != 0x4C or data[4:20] != _LNK_CLSID:
+            return {"error": "Not a Windows .lnk shortcut (bad header or CLSID)."}
+        flags = struct.unpack_from("<I", data, 0x14)[0]
+        ctime, atime, wtime = struct.unpack_from("<QQQ", data, 0x1C)
+        fsize, icon_index, show, hotkey = struct.unpack_from("<IIIH", data, 0x34)
+        out["link_flags"] = [n for n, b in _LNK_FLAGS if flags & b]
+        out["target_size"] = fsize
+        out["icon_index"] = icon_index
+        out["show_command"] = _LNK_SHOW.get(show, f"0x{show:x}")
+        out["created"] = _lnk_filetime(ctime)
+        out["accessed"] = _lnk_filetime(atime)
+        out["modified"] = _lnk_filetime(wtime)
+        unicode = bool(flags & 0x00000080)
+        pos = 0x4C
+        if flags & 0x00000001:  # LinkTargetIDList
+            idl = struct.unpack_from("<H", data, pos)[0]
+            pos += 2 + idl
+        local_path = network_path = None
+        if flags & 0x00000002 and pos + 24 <= len(data):  # LinkInfo
+            li_start = pos
+            li_size = struct.unpack_from("<I", data, pos)[0]
+            li_flags = struct.unpack_from("<I", data, pos + 8)[0]
+            if li_flags & 0x1:  # VolumeIDAndLocalBasePath
+                lbp_off = struct.unpack_from("<I", data, pos + 16)[0]
+                if lbp_off:
+                    end = data.find(b"\x00", li_start + lbp_off)
+                    local_path = data[li_start + lbp_off:end if end >= 0 else li_start + lbp_off].decode("latin-1", "replace")
+            if li_flags & 0x2:  # CommonNetworkRelativeLinkAndPathSuffix
+                cnrl_off = struct.unpack_from("<I", data, pos + 20)[0]
+                if cnrl_off and li_start + cnrl_off + 12 <= len(data):
+                    netname_off = struct.unpack_from("<I", data, li_start + cnrl_off + 8)[0]
+                    base = li_start + cnrl_off + netname_off
+                    end = data.find(b"\x00", base)
+                    network_path = data[base:end if end >= 0 else base].decode("latin-1", "replace")
+            if 0 < li_size <= len(data) - li_start:
+                pos = li_start + li_size
+        out["local_base_path"] = local_path
+        out["network_path"] = network_path
+
+        def rd_str():
+            nonlocal pos
+            if pos + 2 > len(data): return None
+            n = struct.unpack_from("<H", data, pos)[0]
+            pos += 2
+            if unicode:
+                raw = data[pos:pos + n * 2]; pos += n * 2
+                return raw.decode("utf-16-le", "replace")
+            raw = data[pos:pos + n]; pos += n
+            return raw.decode("latin-1", "replace")
+
+        out["name"] = rd_str() if flags & 0x00000004 else None
+        out["relative_path"] = rd_str() if flags & 0x00000008 else None
+        out["working_dir"] = rd_str() if flags & 0x00000010 else None
+        out["arguments"] = rd_str() if flags & 0x00000020 else None
+        out["icon_location"] = rd_str() if flags & 0x00000040 else None
+
+        machine_id = None
+        while pos + 8 <= len(data):
+            bsize = struct.unpack_from("<I", data, pos)[0]
+            if bsize < 4 or pos + bsize > len(data): break
+            sig = struct.unpack_from("<I", data, pos + 4)[0]
+            if sig == 0xA0000003 and bsize >= 0x60:  # TrackerDataBlock
+                machine_id = data[pos + 16:pos + 32].split(b"\x00")[0].decode("latin-1", "replace")
+            elif sig == 0xA0000001 and not local_path:  # EnvironmentVariableDataBlock
+                ev = data[pos + 8:pos + 268].split(b"\x00")[0].decode("latin-1", "replace")
+                if ev: out["local_base_path"] = out["local_base_path"] or ev
+            pos += bsize
+        out["machine_id"] = machine_id
+
+        fl = []
+        target = " ".join(filter(None, [out.get("local_base_path"), out.get("network_path"),
+                                        out.get("relative_path"), out.get("arguments"), out.get("icon_location")])).lower()
+        hits = sorted({s for s in _LNK_SUSP if s in target})
+        if hits:
+            fl.append(("high", "Suspicious target/arguments: " + ", ".join(hits[:10])))
+        if out.get("network_path"):
+            fl.append(("medium", f"Points to a network/UNC path: {out['network_path']}"))
+        for env in ("\\temp\\", "\\appdata\\", "\\programdata\\", "\\public\\", "\\downloads\\"):
+            if env in target:
+                fl.append(("medium", f"Target under {env.strip(chr(92))} — common malware staging"))
+                break
+        if out.get("arguments") and len(out["arguments"]) > 200:
+            fl.append(("low", f"Unusually long argument string ({len(out['arguments'])} chars)"))
+        order = {"high": 0, "medium": 1, "low": 2}
+        out["flags"] = [{"level": l, "message": m} for l, m in sorted(fl, key=lambda x: order[x[0]])]
+        out["sha256"] = hashlib.sha256(data).hexdigest()
+    except Exception as e:
+        out["warnings"].append(f"Parse stopped: {type(e).__name__}: {e}")
+    return out
+
+
+def action_lnk(data: bytes):
+    header()
+    print(f"{C.BOLD}  LNK ANALYZER{C.RESET} {C.GRAY}— Windows shortcut: target, arguments, timestamps, machine id{C.RESET}\n")
+    d = analyze_lnk(data)
+    if "error" in d:
+        warn(d["error"]); pause(); return
+    rows = [("Target", d.get("local_base_path") or d.get("network_path")), ("Relative path", d.get("relative_path")),
+            ("Arguments", d.get("arguments")), ("Working dir", d.get("working_dir")),
+            ("Icon", d.get("icon_location")), ("Name", d.get("name")),
+            ("Created", d.get("created")), ("Modified", d.get("modified")), ("Accessed", d.get("accessed")),
+            ("Target size", d.get("target_size")), ("Show", d.get("show_command")),
+            ("Machine id", d.get("machine_id")), ("SHA-256", d.get("sha256"))]
+    for k, v in rows:
+        if v not in (None, ""):
+            print(f"  {C.GRAY}{k + ':':<14}{C.RESET} {C.BOLD}{v}{C.RESET}")
     if d.get("flags"):
         print(f"\n  {C.BOLD}Flags:{C.RESET}")
         for f in d["flags"]:
@@ -9719,6 +9866,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="hunt" data-desc="Sigma / KQL / SPL hunting queries from an indicator"><svg class="i"><use href="#i-search"/></svg>Hunting queries</button>
   <button data-tab="weblog" data-desc="Apache/Nginx access log: attacks, scanners, top IPs and status"><svg class="i"><use href="#i-scan"/></svg>Web log analyzer</button>
   <button data-tab="pe" data-desc="Windows EXE/DLL static analysis: imports, imphash, entropy, flags"><svg class="i"><use href="#i-build"/></svg>PE analyzer</button>
+  <button data-tab="lnk" data-desc="Windows .lnk shortcut: target, arguments, timestamps, machine id"><svg class="i"><use href="#i-link"/></svg>LNK analyzer</button>
   <button data-tab="url" data-desc="Suspicious link? Phishing signs, risk"><svg class="i"><use href="#i-link"/></svg>URL analyzer</button>
   <button data-tab="exif" data-desc="Image metadata: camera, date, GPS"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
   <button data-tab="reverse-image" data-desc="Reverse image search: Google, TinEye, Yandex, Bing"><svg class="i"><use href="#i-search"/></svg>Image search</button>
@@ -10016,6 +10164,17 @@ nav.side button:hover{padding-left:16px}
   </div>
   <p class="msg" id="pe-msg"></p>
   <div id="pe-out"></div>
+</section>
+
+<section id="tab-lnk" hidden>
+  <div class="sec-head"><h2>LNK analyzer</h2>
+    <p>Parse a Windows shortcut (.lnk). Malware often ships as a shortcut that quietly runs PowerShell or cmd. This reads the structure only — nothing is launched — and shows the target path, command-line arguments, working directory, the MAC timestamps, and the machine id recorded in the tracker block (the computer the shortcut was built on). It flags LolBins, encoded commands, UNC paths and staging folders. The file is parsed on your own local server; nothing leaves the machine.</p></div>
+  <div class="panel">
+    <label for="lnk-file">Shortcut (.lnk)</label>
+    <input id="lnk-file" type="file" accept=".lnk,application/x-ms-shortcut,application/octet-stream">
+  </div>
+  <p class="msg" id="lnk-msg"></p>
+  <div id="lnk-out"></div>
 </section>
 
 <section id="tab-url" hidden>
@@ -12285,6 +12444,49 @@ function fmtBytes(n) {
   if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
   return (n / 1048576).toFixed(2) + " MB";
 }
+async function loadLnk() {
+  const inp = $("lnk-file"), out = $("lnk-out"), msg = $("lnk-msg"), t = ticket("lnk");
+  const f = inp.files && inp.files[0];
+  if (!f) { out.replaceChildren(); msg.textContent = ""; return; }
+  if (f.size > 16 * 1024 * 1024) { msg.className = "msg"; msg.textContent = "File too large for a shortcut (max 16 MB)."; return; }
+  msg.className = "msg"; msg.textContent = "Analyzing " + f.name + " …";
+  let d;
+  busy(1);
+  try {
+    const r = await fetch("/api/lnk", {method: "POST", headers: {"Accept": "application/json"}, body: f});
+    d = await r.json().catch(() => ({error: "Bad response from the server."}));
+    if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+  } catch (e) { busy(-1); if (!stale("lnk", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
+  busy(-1);
+  if (stale("lnk", t)) return;
+  out.replaceChildren();
+  if (d.error) { msg.className = "msg"; msg.textContent = d.error; return; }
+  const high = (d.flags || []).some((x) => x.level === "high");
+  const target = d.local_base_path || d.network_path || d.relative_path || "(none)";
+  msg.className = "msg " + (high ? "" : "okmsg");
+  msg.textContent = high ? "Suspicious shortcut" : "Parsed shortcut";
+  if (d.flags && d.flags.length) {
+    const c = el("div", "card"); c.appendChild(el("div", "cat", "Flags"));
+    const ul = el("ul", "issues"); renderIssues(ul, d.flags, false);
+    c.appendChild(ul); out.appendChild(c);
+  }
+  const kv = el("div", "card kv");
+  const h = el("div", "cat", f.name + " · " + fmtBytes(d.size)); h.style.gridColumn = "1 / -1"; kv.appendChild(h);
+  const rows = [["Target", target], ["Arguments", d.arguments || "—"], ["Working dir", d.working_dir || "—"],
+    ["Network path", d.network_path || "—"], ["Icon", d.icon_location || "—"], ["Name", d.name || "—"],
+    ["Created", d.created || "—"], ["Modified", d.modified || "—"], ["Accessed", d.accessed || "—"],
+    ["Target size", d.target_size ? fmtBytes(d.target_size) : "—"], ["Show window", d.show_command],
+    ["Machine id", d.machine_id || "—"]];
+  for (const [k, v] of rows) kv.append(el("div", "k", k), el("div", "v", String(v)));
+  if (d.sha256) { const sr = el("div", "v", d.sha256); sr.style.wordBreak = "break-all"; kv.append(el("div", "k", "SHA-256"), sr); }
+  out.appendChild(kv);
+  if (d.link_flags && d.link_flags.length) {
+    const c = el("div", "card"); c.appendChild(el("div", "cat", "Link flags"));
+    c.appendChild(el("pre", "wrap", d.link_flags.join(", ")));
+    out.appendChild(c);
+  }
+  if (d.warnings && d.warnings.length) out.appendChild(el("p", "note", d.warnings.join(" · ")));
+}
 function renderIssues(ul, issues, showOk) {
   ul.replaceChildren();
   if (!issues.length && showOk) { ul.appendChild(el("li", "ok", "No issues found.")); return; }
@@ -13124,6 +13326,7 @@ async function init() {
   $("hunt-kind").addEventListener("change", loadHunt);
   $("wl-text").addEventListener("input", () => debounce("wl", loadWeblog));
   $("pe-file").addEventListener("change", loadPe);
+  $("lnk-file").addEventListener("change", loadLnk);
   document.querySelectorAll("input[name=cd-mode]").forEach((r) => r.addEventListener("change", loadCodec));
   $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); loadTypo(); loadPhone(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
   loadDorks();
@@ -14019,6 +14222,10 @@ def web_route_post(path: str, body: bytes):
         if not body:
             return bad("No file uploaded.")
         return js(analyze_pe(body))
+    if route == "/api/lnk":
+        if not body:
+            return bad("No file uploaded.")
+        return js(analyze_lnk(body))
     return bad("Not found.", 404)
 
 
@@ -14704,6 +14911,19 @@ def cli_main():
                 err(f"Cannot read file: {e}"); return 1
         action_pe(data)
         r = analyze_pe(data)
+        if "error" in r: return 1
+        return 2 if any(f["level"] == "high" for f in r.get("flags", [])) else 0
+    if cmd == "--lnk":
+        if len(args) < 2: err("Usage: --lnk <shortcut.lnk|-> (Windows shortcut static analysis)"); return 1
+        if args[1:] == ["-"]:
+            data = sys.stdin.buffer.read(16 * 1024 * 1024)
+        else:
+            try:
+                with open(args[1], "rb") as fh: data = fh.read(16 * 1024 * 1024)
+            except OSError as e:
+                err(f"Cannot read file: {e}"); return 1
+        action_lnk(data)
+        r = analyze_lnk(data)
         if "error" in r: return 1
         return 2 if any(f["level"] == "high" for f in r.get("flags", [])) else 0
     if cmd in ("--lint", "--url", "--hash"):
