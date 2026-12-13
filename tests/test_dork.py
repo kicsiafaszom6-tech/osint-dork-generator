@@ -3451,7 +3451,7 @@ class TestSunShadow(unittest.TestCase):
     def test_time_and_shadow(self):
         d = dork.sun_report(47.4979, 19.0402, "2024-06-21", "14:30", "eu", 2, 1)
         a = d["at"]
-        self.assertEqual(a["compass"], "DNy"); self.assertEqual(a["shadow_compass"], "ÉK")
+        self.assertEqual(a["compass"], "SW"); self.assertEqual(a["shadow_compass"], "NE")
         self.assertAlmostEqual(a["shadow_ratio"], 1 / __import__("math").tan(__import__("math").radians(a["altitude"])), places=2)
         times = [t["time"] for t in d["shadow"]["times"]]
         self.assertEqual(len(times), 2)
@@ -3464,9 +3464,9 @@ class TestSunShadow(unittest.TestCase):
         self.assertTrue(d["shadow"]["note"])
 
     def test_compass(self):
-        self.assertEqual(dork.compass_hu(0), "É"); self.assertEqual(dork.compass_hu(359), "É")
-        self.assertEqual(dork.compass_hu(90), "K"); self.assertEqual(dork.compass_hu(180), "D")
-        self.assertEqual(dork.compass_hu(270), "Ny")
+        self.assertEqual(dork.compass_dir(0), "N"); self.assertEqual(dork.compass_dir(359), "N")
+        self.assertEqual(dork.compass_dir(90), "E"); self.assertEqual(dork.compass_dir(180), "S")
+        self.assertEqual(dork.compass_dir(270), "W")
 
     def test_bad_input(self):
         for args in ((91, 0, "2024-01-01"), (0, 181, "2024-01-01"), (0, 0, "2024-13-01"), (0, 0, "x"),

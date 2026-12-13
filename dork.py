@@ -3855,11 +3855,11 @@ def username_scan(name: str, cat: str = "", deadline: float = 55.0, _probe=None,
 
 
 # ── sun & shadow (chronolocation): NOAA solar position, no network ──
-_COMPASS_HU = ("É", "ÉÉK", "ÉK", "KÉK", "K", "KDK", "DK", "DDK", "D", "DDNy", "DNy", "NyDNy", "Ny", "NyÉNy", "ÉNy", "ÉÉNy")
+_COMPASS = ("N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW")
 
 
-def compass_hu(deg: float) -> str:
-    return _COMPASS_HU[int(((deg % 360) + 11.25) // 22.5) % 16]
+def compass_dir(deg: float) -> str:
+    return _COMPASS[int(((deg % 360) + 11.25) // 22.5) % 16]
 
 
 def sun_position(when, lat: float, lon: float) -> dict:
@@ -3962,28 +3962,28 @@ def sun_report(lat: float, lon: float, date: str, time_s: str = "", tz: str = "e
            "day_length": None, "golden": [f"{hm(a)}–{hm(b)}" for a, b in gold], "curve": curve, "polar": None}
     if events["sunrise"] is not None and events["sunset"] is not None:
         dl = (events["sunset"] - events["sunrise"]) % 1440
-        out["day_length"] = f"{dl // 60} óra {dl % 60} perc"
-    elif best[0] < -0.27: out["polar"] = "Sarki éjszaka: a nap egész nap a horizont alatt van."
-    elif curve and min(c[1] for c in curve) > -0.27: out["polar"] = "Éjféli nap: a nap egész nap a horizont felett van."
+        out["day_length"] = f"{dl // 60} h {dl % 60} min"
+    elif best[0] < -0.27: out["polar"] = "Polar night: the sun stays below the horizon all day."
+    elif curve and min(c[1] for c in curve) > -0.27: out["polar"] = "Midnight sun: the sun stays above the horizon all day."
     if time_s:
         m = re.fullmatch(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", time_s.strip())
-        if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59: return {"error": "Érvénytelen időpont (ÓÓ:PP)."}
+        if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59: return {"error": "Invalid time (HH:MM)."}
         naive = datetime.datetime(day.year, day.month, day.day, int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
         t = _local_to_utc(naive, tz)
         sp = sun_position(t, lat, lon)
         at = {"time": f"{naive:%H:%M}", "utc": t.strftime("%Y-%m-%d %H:%M UTC"), "altitude": sp["altitude"], "azimuth": sp["azimuth"],
-              "compass": compass_hu(sp["azimuth"]), "minute": naive.hour * 60 + naive.minute}
+              "compass": compass_dir(sp["azimuth"]), "minute": naive.hour * 60 + naive.minute}
         if sp["altitude"] > 0.5:
             at["shadow_ratio"] = round(1 / math.tan(math.radians(sp["altitude"])), 3)
             at["shadow_azimuth"] = round((sp["azimuth"] + 180) % 360, 1)
-            at["shadow_compass"] = compass_hu(at["shadow_azimuth"])
+            at["shadow_compass"] = compass_dir(at["shadow_azimuth"])
         out["at"] = at
     if height is not None or shadow is not None:
         try:
             h, sh = float(height), float(shadow)
             if not (h > 0 and sh > 0 and h < 1e6 and sh < 1e6): raise ValueError
         except (TypeError, ValueError):
-            return {"error": "Az árnyékhoz adj meg pozitív tárgymagasságot és árnyékhosszt (ugyanabban a mértékegységben)."}
+            return {"error": "For the shadow, give a positive object height and shadow length (in the same unit)."}
         want = math.degrees(math.atan(h / sh))
         hits, prev = [], None
         for i in range(0, 1441):
@@ -3993,11 +3993,11 @@ def sun_report(lat: float, lon: float, date: str, time_s: str = "", tz: str = "e
                 sp = sun_position(t, lat, lon)
                 hits.append({"time": hm(i), "minute": i, "sun_azimuth": round(sp["azimuth"], 1),
                              "shadow_azimuth": round((sp["azimuth"] + 180) % 360, 1),
-                             "shadow_compass": compass_hu((sp["azimuth"] + 180) % 360)})
+                             "shadow_compass": compass_dir((sp["azimuth"] + 180) % 360)})
             prev = a
         out["shadow"] = {"height": h, "length": sh, "sun_altitude": round(want, 2), "times": hits[:4],
-                         "note": "Ellenőrizd az árnyék irányát is: a két lehetséges időpont közül az az igazi, amelyiknél egyezik."
-                                 if len(hits) > 1 else ("Ezen a napon ilyen hosszú árnyék nem lehetett ezen a helyen."
+                         "note": "Check the shadow direction too: of the two possible times, the real one is where it matches."
+                                 if len(hits) > 1 else ("A shadow this long was not possible at this place on this day."
                                                         if not hits else "")}
     return out
 
@@ -10041,7 +10041,7 @@ function linkify(text) {   // every http(s) URL in the text becomes a link; no H
   return frag;
 }
 function caution() {
-  return el("p", "caution", "Koppintásra azonnal megnyílik. Gyanús oldalt csak óvatosan nyiss meg (pl. külön böngészőprofilban).");
+  return el("p", "caution", "Tapping opens it right away. Open a suspicious site only with care (e.g. in a separate browser profile).");
 }
 const VT = (v) => "https://www.virustotal.com/gui/search/" + v;
 const IOC_URL = {
@@ -11243,7 +11243,7 @@ async function loadIp() {
     for (const f of d.facts) { card.append(el("div", "k", f.name), el("div", "v", f.value)); }
     facts.appendChild(card);
     if (d.links.length) d.links.forEach((l) => links.appendChild(linkCard(l)));
-    else { msg.className = "msg okmsg"; msg.textContent = "Nem publikus cím: külső recon-linkek nem relevánsak."; }
+    else { msg.className = "msg okmsg"; msg.textContent = "Non-public address: external recon links are not relevant."; }
   } catch (e) { if (!stale("ip", t)) { msg.className = "msg"; msg.textContent = e.message; } }
 }
 async function loadIocs() {
@@ -11254,7 +11254,7 @@ async function loadIocs() {
     const d = await api(`/api/iocs?text=${enc(text.slice(0, 15000))}`);
     if (stale("ioc", t)) return;
     out.replaceChildren(); acts.replaceChildren();
-    if (text.length <= 15000) { msg.className = d.total ? "msg okmsg" : "msg"; msg.textContent = d.total ? `${d.total} indikátor` : "Nem találtam indikátort."; }
+    if (text.length <= 15000) { msg.className = d.total ? "msg okmsg" : "msg"; msg.textContent = d.total ? `${d.total} indicators` : "No indicators found."; }
     if (!d.total) return;
     out.appendChild(caution());
     const all = [];
@@ -11270,10 +11270,10 @@ async function loadIocs() {
       out.appendChild(c);
     }
     acts.append(copyBtn(all.join("\n")));
-    acts.lastChild.textContent = "Összes másolása";
-    const df = el("button", "btn small", "Defangolt szöveg másolása"); df.type = "button";
-    df.addEventListener("click", () => navigator.clipboard.writeText(d.defanged).then(() => { df.textContent = "Másolva ✓"; setTimeout(() => (df.textContent = "Defangolt szöveg másolása"), 1500); }));
-    const dl = el("a", "btn small", "Letöltés (.txt)");
+    acts.lastChild.textContent = "Copy all";
+    const df = el("button", "btn small", "Copy defanged text"); df.type = "button";
+    df.addEventListener("click", () => navigator.clipboard.writeText(d.defanged).then(() => { df.textContent = "Copied ✓"; setTimeout(() => (df.textContent = "Copy defanged text"), 1500); }));
+    const dl = el("a", "btn small", "Download (.txt)");
     dl.href = "data:text/plain;charset=utf-8," + enc(all.join("\n"));
     dl.setAttribute("download", "iocs.txt");
     acts.append(df, dl);
@@ -11300,7 +11300,7 @@ async function loadUrl() {
     if (stale("url", t)) return;
     out.replaceChildren();
     const head = el("div", "card");
-    const title = el("div", "", "Kockázat");
+    const title = el("div", "", "Risk");
     title.appendChild(el("span", "risk " + d.risk, d.risk));
     head.appendChild(title);
     const ul = el("ul", "issues");
@@ -11308,7 +11308,7 @@ async function loadUrl() {
     if (!d.flags.length) ul.appendChild(el("li", "ok", "No suspicious signs found. (This is no guarantee that it is safe.)"));
     head.appendChild(ul);
     const ha = el("div", "acts"), href = safeHref(d.url);
-    if (href) ha.appendChild(extLink(href, d.risk === "low" ? "Megnyitás" : "Megnyitás (óvatosan)", "btn small"));
+    if (href) ha.appendChild(extLink(href, d.risk === "low" ? "Open" : "Open (with caution)", "btn small"));
     ha.appendChild(copyBtn(d.url));
     head.appendChild(ha);
     out.appendChild(head);
@@ -11318,7 +11318,7 @@ async function loadUrl() {
     if (d.params.length) {
       const pc = el("div", "card kv");
       for (const p of d.params) { const v = el("div", "v"); v.appendChild(linkify(p.value)); pc.append(el("div", "k", p.name), v); }
-      out.append(el("div", "cat", "Paraméterek"), pc);
+      out.append(el("div", "cat", "Parameters"), pc);
     }
   } catch (e) { if (!stale("url", t)) { msg.className = "msg"; msg.textContent = e.message; } }
 }
@@ -11544,7 +11544,7 @@ function sunSvg(tag, attrs, text) { return gSvgEl(tag, attrs, text); }
 function sunCurve(d) {
   const css = getComputedStyle(document.documentElement), C = (v) => css.getPropertyValue(v).trim();
   const W = 640, H = 260, L = 34, B = 26, T = 10, R = 10, x = (m) => L + (m / 1440) * (W - L - R), y = (a) => T + (1 - (a + 20) / 110) * (H - T - B);
-  const svg = sunSvg("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "A nap magassága a nap folyamán"});
+  const svg = sunSvg("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Sun's altitude through the day"});
   for (let h = 0; h <= 24; h += 3) {
     svg.appendChild(sunSvg("line", {x1: x(h * 60), x2: x(h * 60), y1: T, y2: H - B, stroke: C("--line"), "stroke-width": 1}));
     svg.appendChild(sunSvg("text", {x: x(h * 60), y: H - 8, "text-anchor": "middle", "font-size": 11, fill: C("--faint")}, String(h).padStart(2, "0")));
@@ -11567,9 +11567,9 @@ function sunCurve(d) {
 }
 function sunCompass(d) {
   const css = getComputedStyle(document.documentElement), C = (v) => css.getPropertyValue(v).trim();
-  const svg = sunSvg("svg", {viewBox: "0 0 220 220", role: "img", "aria-label": "Iránytű: a nap és az árnyék iránya"}), c = 110, r = 84;
+  const svg = sunSvg("svg", {viewBox: "0 0 220 220", role: "img", "aria-label": "Compass: direction of the sun and the shadow"}), c = 110, r = 84;
   svg.appendChild(sunSvg("circle", {cx: c, cy: c, r, fill: C("--surface-2"), stroke: C("--line-strong"), "stroke-width": 2}));
-  [["É", 0], ["K", 90], ["D", 180], ["Ny", 270]].forEach(([t, a]) => {
+  [["N", 0], ["E", 90], ["S", 180], ["W", 270]].forEach(([t, a]) => {
     const rr = r + 14, rad = (a - 90) * Math.PI / 180;
     svg.appendChild(sunSvg("text", {x: c + rr * Math.cos(rad), y: c + rr * Math.sin(rad) + 4, "text-anchor": "middle", "font-size": 13, "font-weight": 700, fill: C("--mute")}, t));
   });
@@ -11602,34 +11602,34 @@ async function sunCalc(ev) {
     if (stale("sun", t)) return;
     msg.className = "msg okmsg"; msg.textContent = `${d.date} · ${d.lat}, ${d.lon}`;
     const st = el("div", "stats");
-    st.append(stat(d.sunrise || "–", "napkelte"), stat(`${d.noon} · ${d.max_altitude}°`, "dél (legmagasabban)"), stat(d.sunset || "–", "napnyugta"), stat(d.day_length || "–", "nappal"));
+    st.append(stat(d.sunrise || "–", "sunrise"), stat(`${d.noon} · ${d.max_altitude}°`, "noon (highest)"), stat(d.sunset || "–", "sunset"), stat(d.day_length || "–", "daylight"));
     out.appendChild(st);
     if (d.polar) out.appendChild(el("p", "note", d.polar));
     const grid = el("div", "sun-grid"), c1 = el("div", "card"), c2 = el("div", "card");
-    c1.append(el("div", "cat", "A nap magassága a nap folyamán"), sunCurve(d));
-    c2.append(el("div", "cat", "Irány"), sunCompass(d));
+    c1.append(el("div", "cat", "Sun's altitude through the day"), sunCurve(d));
+    c2.append(el("div", "cat", "Direction"), sunCompass(d));
     grid.append(c1, c2); out.appendChild(grid);
     const kv = [];
     if (d.at) {
       const a = d.at;
-      kv.push([`${a.time} (${a.utc})`, a.altitude > 0 ? `a nap ${a.altitude}° magasan, ${a.azimuth}° (${a.compass}) irányban` : "a nap a horizont alatt van"]);
-      if (a.shadow_ratio != null) kv.push(["Árnyék", `1 m magas tárgy árnyéka ${a.shadow_ratio} m, ${a.shadow_compass} felé (${a.shadow_azimuth}°)`]);
+      kv.push([`${a.time} (${a.utc})`, a.altitude > 0 ? `sun ${a.altitude}° high, bearing ${a.azimuth}° (${a.compass})` : "the sun is below the horizon"]);
+      if (a.shadow_ratio != null) kv.push(["Shadow", `a 1 m tall object casts a ${a.shadow_ratio} m shadow toward ${a.shadow_compass} (${a.shadow_azimuth}°)`]);
     }
-    kv.push(["Hajnal / alkony (polgári)", `${d.dawn || "–"} / ${d.dusk || "–"}`], ["Arany óra", d.golden.join(", ") || "–"]);
+    kv.push(["Dawn / dusk (civil)", `${d.dawn || "–"} / ${d.dusk || "–"}`], ["Golden hour", d.golden.join(", ") || "–"]);
     if (d.shadow) {
-      kv.push(["Árnyék alapján a nap magassága", `${d.shadow.sun_altitude}°`]);
-      d.shadow.times.forEach((x) => kv.push([`Lehetséges időpont: ${x.time}`, `az árnyék ${x.shadow_compass} felé mutat (${x.shadow_azimuth}°)`]));
-      if (d.shadow.note) kv.push(["Megjegyzés", d.shadow.note]);
+      kv.push(["Sun altitude from shadow", `${d.shadow.sun_altitude}°`]);
+      d.shadow.times.forEach((x) => kv.push([`Possible time: ${x.time}`, `the shadow points toward ${x.shadow_compass} (${x.shadow_azimuth}°)`]));
+      if (d.shadow.note) kv.push(["Note", d.shadow.note]);
     }
     const card = el("div", "card"), box = el("div", "kv");
     kv.forEach(([k, v]) => { box.append(el("div", "k", k), el("div", "", v)); });
     card.appendChild(box); out.appendChild(card);
-    const lk = [{name: "SunCalc (térképen)", url: `https://www.suncalc.org/#/${d.lat},${d.lon},16/${d.date.replace(/-/g, ".")}/${($("sun-time").value || "12:00")}/1/3`},
-      {name: "Bellingcat Shadow Finder (hol készült?)", url: "https://github.com/bellingcat/ShadowFinder"},
+    const lk = [{name: "SunCalc (on a map)", url: `https://www.suncalc.org/#/${d.lat},${d.lon},16/${d.date.replace(/-/g, ".")}/${($("sun-time").value || "12:00")}/1/3`},
+      {name: "Bellingcat Shadow Finder (where was it taken?)", url: "https://github.com/bellingcat/ShadowFinder"},
       {name: "Google Maps", url: `https://www.google.com/maps/@${d.lat},${d.lon},17z`}];
-    links(out, "Tovább", lk);
-    const sum = `Nap és árnyék ${d.date} ${d.lat},${d.lon}: napkelte ${d.sunrise}, napnyugta ${d.sunset}` + (d.at ? `; ${d.at.time}: ${d.at.altitude}°, ${d.at.compass}` : "") +
-      (d.shadow ? `; árnyékból: ${d.shadow.times.map((x) => x.time).join(" vagy ") || "nincs"}` : "");
+    links(out, "More", lk);
+    const sum = `Sun and shadow ${d.date} ${d.lat},${d.lon}: sunrise ${d.sunrise}, sunset ${d.sunset}` + (d.at ? `; ${d.at.time}: ${d.at.altitude}°, ${d.at.compass}` : "") +
+      (d.shadow ? `; from shadow: ${d.shadow.times.map((x) => x.time).join(" or ") || "none"}` : "");
     const a = el("div", "acts"); a.append(copyBtn(sum), noteBtn(sum)); out.appendChild(a);
   } catch (e) { if (!stale("sun", t)) { msg.className = "msg"; msg.textContent = e.message; } }
 }
