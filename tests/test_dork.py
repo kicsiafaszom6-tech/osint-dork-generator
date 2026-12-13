@@ -1322,6 +1322,103 @@ class TestLnk(unittest.TestCase):
         self.assertIn("error", _json.loads(body))
 
 
+class TestPcap(unittest.TestCase):
+    @staticmethod
+    def _eth_ipv4(src, dst, proto, l4):
+        import struct, socket
+        eth = bytes.fromhex("aabbccddeeff112233445566") + struct.pack(">H", 0x0800)
+        ip = struct.pack(">BBHHHBBH", 0x45, 0, 20 + len(l4), 1, 0, 64, proto, 0) + socket.inet_aton(src) + socket.inet_aton(dst)
+        return eth + ip + l4
+
+    @staticmethod
+    def _udp(sp, dp, pl):
+        import struct
+        return struct.pack(">HHHH", sp, dp, 8 + len(pl), 0) + pl
+
+    @staticmethod
+    def _tcp(sp, dp, pl):
+        import struct
+        return struct.pack(">HHIIBBHHH", sp, dp, 0, 0, 0x50, 0x18, 1024, 0, 0) + pl
+
+    @staticmethod
+    def _dns(name):
+        import struct
+        q = b"".join(bytes([len(l)]) + l.encode() for l in name.split(".")) + b"\x00"
+        return struct.pack(">HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0) + q + struct.pack(">HH", 1, 1)
+
+    @classmethod
+    def make_pcap(cls):
+        import struct
+        pkts = [
+            cls._eth_ipv4("192.168.1.10", "8.8.8.8", 17, cls._udp(50000, 53, cls._dns("evil-c2.example.com"))),
+            cls._eth_ipv4("192.168.1.10", "93.184.216.34", 6,
+                          cls._tcp(50001, 80, b"GET /x.bin HTTP/1.1\r\nHost: downloads.evil.net\r\n\r\n")),
+            cls._eth_ipv4("192.168.1.10", "10.0.0.5", 6, cls._tcp(50002, 445, b"\x00\x00")),
+        ]
+        hdr = b"\xd4\xc3\xb2\xa1" + struct.pack("<HHiIII", 2, 4, 0, 0, 65535, 1)
+        body = b"".join(struct.pack("<IIII", 1700000000 + i, 0, len(p), len(p)) + p for i, p in enumerate(pkts))
+        return hdr + body
+
+    def test_counts_and_protocols(self):
+        d = dork.analyze_pcap(self.make_pcap())
+        self.assertEqual(d["format"], "pcap")
+        self.assertEqual(d["packets"], 3)
+        protos = {p["proto"]: p["count"] for p in d["protocols"]}
+        self.assertEqual(protos.get("TCP"), 2)
+        self.assertEqual(protos.get("UDP"), 1)
+
+    def test_dns_and_http(self):
+        d = dork.analyze_pcap(self.make_pcap())
+        self.assertIn("evil-c2.example.com", [q["value"] for q in d["dns_queries"]])
+        self.assertIn("downloads.evil.net", [h["value"] for h in d["http_hosts"]])
+
+    def test_ports_and_talkers(self):
+        d = dork.analyze_pcap(self.make_pcap())
+        ports = [p["value"] for p in d["server_ports"]]
+        self.assertTrue(any("53 (DNS)" in p for p in ports))
+        self.assertTrue(any("445 (SMB)" in p for p in ports))
+        self.assertEqual(d["top_talkers"][0]["value"], "192.168.1.10")
+
+    def test_http_flag(self):
+        d = dork.analyze_pcap(self.make_pcap())
+        self.assertTrue(any("Plaintext HTTP" in f["message"] for f in d["flags"]))
+
+    def test_pcapng(self):
+        import struct
+
+        def blk(btype, body):
+            total = (12 + len(body) + 3) & ~3
+            pad = total - 12 - len(body)
+            return struct.pack("<II", btype, total) + body + b"\x00" * pad + struct.pack("<I", total)
+
+        shb = blk(0x0A0D0D0A, struct.pack("<IHHq", 0x1A2B3C4D, 1, 0, -1))
+        idb = blk(0x00000001, struct.pack("<HHI", 1, 0, 65535))
+        pkt = self._eth_ipv4("10.0.0.2", "1.1.1.1", 17,
+                             self._udp(40000, 53, self._dns("tunnel.very-long-subdomain-for-exfil-testing-abcdefgh.example.com")))
+        epb = blk(0x00000006, struct.pack("<IIIII", 0, 0, 0, len(pkt), len(pkt)) + pkt)
+        d = dork.analyze_pcap(shb + idb + epb)
+        self.assertEqual(d["format"], "pcapng")
+        self.assertEqual(d["packets"], 1)
+        self.assertTrue(any("tunneling" in f["message"] for f in d["flags"]))
+
+    def test_not_pcap(self):
+        self.assertIn("error", dork.analyze_pcap(b"PK\x03\x04 not a capture file"))
+        self.assertIn("error", dork.analyze_pcap(b""))
+
+    def test_route_post(self):
+        import json as _json
+        st, ct, body, _ = dork.web_route_post("/api/pcap", self.make_pcap())
+        self.assertEqual(st, 200)
+        data = _json.loads(body)
+        self.assertEqual(data["packets"], 3)
+
+    def test_route_post_empty(self):
+        import json as _json
+        st, ct, body, _ = dork.web_route_post("/api/pcap", b"")
+        self.assertEqual(st, 400)
+        self.assertIn("error", _json.loads(body))
+
+
 class TestHuntQueries(unittest.TestCase):
     def test_kind_detection(self):
         cases = {"5d41402abc4b2a76b9719d911017c592": "md5",

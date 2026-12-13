@@ -765,6 +765,7 @@ def action_help():
         ("--weblog <access.log|->", "Apache/Nginx access log: attacks (SQLi, XSS, traversal), top IPs"),
         ("--pe <file.exe|.dll|->", "PE static analysis: headers, sections+entropy, imports, imphash, flags"),
         ("--lnk <shortcut.lnk|->", "Windows .lnk: target, arguments, timestamps, machine id, flags"),
+        ("--pcap <capture.pcap|->", "pcap/pcapng: conversations, protocols, DNS queries, HTTP hosts"),
         ("--defang / --refang", "defang / refang indicators"),
         ("--ip <address|CIDR>", "IP type, network math, recon links"),
         ("--lint <dork>", "check a query (syntax, removed operators)"),
@@ -2670,6 +2671,221 @@ def action_lnk(data: bytes):
     for k, v in rows:
         if v not in (None, ""):
             print(f"  {C.GRAY}{k + ':':<14}{C.RESET} {C.BOLD}{v}{C.RESET}")
+    if d.get("flags"):
+        print(f"\n  {C.BOLD}Flags:{C.RESET}")
+        for f in d["flags"]:
+            col = C.RED if f["level"] == "high" else (C.YELLOW if f["level"] == "medium" else C.GRAY)
+            print(f"    {col}[{f['level']}]{C.RESET} {f['message']}")
+    pause()
+
+
+_PCAP_MAGICS = {
+    b"\xd4\xc3\xb2\xa1": ("<", 1_000_000), b"\xa1\xb2\xc3\xd4": (">", 1_000_000),
+    b"\x4d\x3c\xb2\xa1": ("<", 1_000_000_000), b"\xa1\xb2\x3c\x4d": (">", 1_000_000_000),
+}
+_PCAP_PROTO = {1: "ICMP", 6: "TCP", 17: "UDP", 2: "IGMP", 47: "GRE", 50: "ESP", 58: "ICMPv6", 89: "OSPF", 132: "SCTP"}
+_PCAP_PORTS = {20: "FTP-data", 21: "FTP", 22: "SSH", 23: "Telnet", 25: "SMTP", 53: "DNS", 67: "DHCP", 68: "DHCP",
+               69: "TFTP", 80: "HTTP", 110: "POP3", 123: "NTP", 135: "RPC", 137: "NetBIOS", 139: "NetBIOS",
+               143: "IMAP", 161: "SNMP", 389: "LDAP", 443: "HTTPS", 445: "SMB", 465: "SMTPS", 514: "Syslog",
+               587: "SMTP", 636: "LDAPS", 993: "IMAPS", 995: "POP3S", 1433: "MSSQL", 1521: "Oracle",
+               3306: "MySQL", 3389: "RDP", 5060: "SIP", 5432: "Postgres", 5900: "VNC", 6379: "Redis",
+               8080: "HTTP-alt", 8443: "HTTPS-alt", 9001: "Tor", 4444: "Metasploit", 1337: "suspicious"}
+
+
+def _pcap_ip4(b): return ".".join(str(x) for x in b)
+def _pcap_ip6(b): return ":".join(f"{b[i]:02x}{b[i+1]:02x}" for i in range(0, 16, 2))
+
+
+def _pcap_iter(data):
+    """Yield (linktype, pkt_bytes) for classic pcap or pcapng. Bounded to 500k packets."""
+    import struct
+    if len(data) < 24:
+        return
+    magic = data[:4]
+    if magic in _PCAP_MAGICS:
+        endian, _div = _PCAP_MAGICS[magic]
+        linktype = struct.unpack_from(endian + "I", data, 20)[0]
+        pos, n = 24, 0
+        while pos + 16 <= len(data) and n < 500_000:
+            ts_sec, ts_usec, incl, orig = struct.unpack_from(endian + "IIII", data, pos)
+            pos += 16
+            if incl > 262144 or pos + incl > len(data):
+                break
+            yield linktype, data[pos:pos + incl]
+            pos += incl
+            n += 1
+    elif magic == b"\x0a\x0d\x0d\x0a":  # pcapng Section Header Block
+        endian = "<" if data[8:12] == b"\x4d\x3c\x2b\x1a" else ">"
+        pos, n, iface = 0, 0, 0
+        linktypes = {}
+        while pos + 12 <= len(data) and n < 500_000:
+            btype, blen = struct.unpack_from(endian + "II", data, pos)
+            if blen < 12 or pos + blen > len(data):
+                break
+            body = data[pos + 8:pos + blen - 4]
+            if btype == 0x00000001 and len(body) >= 2:          # Interface Description Block
+                linktypes[iface] = struct.unpack_from(endian + "H", body, 0)[0]; iface += 1
+            elif btype == 0x00000006 and len(body) >= 20:       # Enhanced Packet Block
+                if_id, tsh, tsl, caplen, origlen = struct.unpack_from(endian + "IIIII", body, 0)
+                yield linktypes.get(if_id, 1), body[20:20 + caplen]
+            elif btype == 0x00000003 and len(body) >= 4:        # Simple Packet Block
+                origlen = struct.unpack_from(endian + "I", body, 0)[0]
+                yield linktypes.get(0, 1), body[4:4 + origlen]
+            pos += blen
+            n += 1
+
+
+def _pcap_decode(linktype, pkt):
+    """Return (l3_proto, src, dst, l4_proto, sport, dport, payload) or None."""
+    import struct
+    off, eth = 0, None
+    if linktype == 1:  # Ethernet
+        if len(pkt) < 14: return None
+        eth = struct.unpack_from(">H", pkt, 12)[0]; off = 14
+        while eth == 0x8100 and len(pkt) >= off + 4:  # VLAN tag(s)
+            eth = struct.unpack_from(">H", pkt, off + 2)[0]; off += 4
+    elif linktype == 113:  # Linux cooked (SLL)
+        if len(pkt) < 16: return None
+        eth = struct.unpack_from(">H", pkt, 14)[0]; off = 16
+    elif linktype in (101, 12, 14):  # raw IP
+        if not pkt: return None
+        eth = 0x0800 if (pkt[0] >> 4) == 4 else (0x86DD if (pkt[0] >> 4) == 6 else None); off = 0
+    else:
+        return None
+    if eth == 0x0800:  # IPv4
+        if len(pkt) < off + 20: return None
+        ihl = (pkt[off] & 0x0F) * 4
+        proto = pkt[off + 9]
+        src = _pcap_ip4(pkt[off + 12:off + 16]); dst = _pcap_ip4(pkt[off + 16:off + 20]); l4 = off + ihl
+    elif eth == 0x86DD:  # IPv6
+        if len(pkt) < off + 40: return None
+        proto = pkt[off + 6]
+        src = _pcap_ip6(pkt[off + 8:off + 24]); dst = _pcap_ip6(pkt[off + 24:off + 40]); l4 = off + 40
+    elif eth == 0x0806:
+        return ("ARP", None, None, "ARP", None, None, b"")
+    else:
+        return None
+    sport = dport = None; payload = b""
+    if proto in (6, 17) and len(pkt) >= l4 + 4:
+        sport, dport = struct.unpack_from(">HH", pkt, l4)
+        if proto == 6:
+            if len(pkt) >= l4 + 13:
+                doff = (pkt[l4 + 12] >> 4) * 4
+                payload = pkt[l4 + doff:]
+        else:
+            payload = pkt[l4 + 8:]
+    return (_PCAP_PROTO.get(proto, f"IP/{proto}"), src, dst, _PCAP_PROTO.get(proto, str(proto)), sport, dport, payload)
+
+
+def _pcap_dns_qname(payload):
+    import struct
+    try:
+        if len(payload) < 13: return None
+        if struct.unpack_from(">H", payload, 4)[0] < 1: return None
+        pos, labels = 12, []
+        for _ in range(40):
+            ln = payload[pos]
+            if ln == 0 or ln & 0xC0: break
+            labels.append(payload[pos + 1:pos + 1 + ln].decode("latin-1", "replace"))
+            pos += 1 + ln
+        return ".".join(labels) if labels else None
+    except (IndexError, struct.error):
+        return None
+
+
+def analyze_pcap(data: bytes) -> dict:
+    """Parse a pcap or pcapng capture: conversations, protocol mix, top talkers,
+    DNS queries and HTTP hosts. Read-only — no packets are ever sent."""
+    import hashlib
+    from collections import Counter
+    out = {"size": len(data), "warnings": []}
+    magic = data[:4]
+    if magic not in _PCAP_MAGICS and magic != b"\x0a\x0d\x0d\x0a":
+        return {"error": "Not a pcap or pcapng capture (unknown magic)."}
+    out["format"] = "pcapng" if magic == b"\x0a\x0d\x0d\x0a" else "pcap"
+    packets = byte_total = http_plain = 0
+    l3 = Counter(); talkers = Counter(); convs = Counter(); conv_bytes = Counter()
+    dns = Counter(); http_hosts = Counter(); server_ports = Counter(); unsupported = Counter()
+    try:
+        for linktype, pkt in _pcap_iter(data):
+            packets += 1; byte_total += len(pkt)
+            dec = _pcap_decode(linktype, pkt)
+            if not dec:
+                unsupported[linktype] += 1
+                continue
+            l3p, src, dst, l4p, sport, dport, payload = dec
+            l3[l3p] += 1
+            if src and dst:
+                talkers[src] += len(pkt)
+                if sport is not None:
+                    key = f"{src}:{sport} -> {dst}:{dport} {l3p}"
+                    convs[key] += 1; conv_bytes[key] += len(pkt)
+                    lo = min(sport, dport)
+                    if lo in _PCAP_PORTS:
+                        server_ports[f"{lo} ({_PCAP_PORTS[lo]})"] += 1
+            if (sport == 53 or dport == 53) and l4p == "UDP" and payload:
+                q = _pcap_dns_qname(payload)
+                if q: dns[q] += 1
+            if (dport == 80 or sport == 80) and payload[:4] in (b"GET ", b"POST", b"HEAD", b"PUT ", b"HTTP"):
+                http_plain += 1
+                i = payload.lower().find(b"host:")
+                if i >= 0:
+                    end = payload.find(b"\r\n", i)
+                    host = payload[i + 5:end if end >= 0 else i + 80].strip().decode("latin-1", "replace")
+                    if host: http_hosts[host] += 1
+        out["packets"] = packets
+        out["bytes"] = byte_total
+        out["protocols"] = [{"proto": k, "count": v} for k, v in l3.most_common()]
+        out["top_talkers"] = [{"value": k, "count": v} for k, v in talkers.most_common(10)]
+        out["conversations"] = [{"value": k, "packets": convs[k], "bytes": conv_bytes[k]}
+                                for k, _ in conv_bytes.most_common(12)]
+        out["dns_queries"] = [{"value": k, "count": v} for k, v in dns.most_common(20)]
+        out["http_hosts"] = [{"value": k, "count": v} for k, v in http_hosts.most_common(15)]
+        out["server_ports"] = [{"value": k, "count": v} for k, v in server_ports.most_common(12)]
+        if unsupported:
+            out["warnings"].append("Unsupported link/packet types skipped: " +
+                                   ", ".join(f"{k}×{v}" for k, v in unsupported.most_common(3)))
+        fl = []
+        if http_plain:
+            fl.append(("medium", f"Plaintext HTTP traffic seen ({http_plain} request packets) — credentials/data may be exposed"))
+        long_dns = [q["value"] for q in out["dns_queries"] if len(q["value"]) > 50]
+        if long_dns:
+            fl.append(("medium", f"Unusually long DNS names (possible tunneling/exfil): {long_dns[0][:60]}…"))
+        for sp in out["server_ports"]:
+            if any(x in sp["value"] for x in ("Metasploit", "suspicious", "Tor")):
+                fl.append(("high", f"Traffic on notable port {sp['value']}"))
+        order = {"high": 0, "medium": 1, "low": 2}
+        out["flags"] = [{"level": l, "message": m} for l, m in sorted(fl, key=lambda x: order[x[0]])]
+        out["sha256"] = hashlib.sha256(data).hexdigest()
+    except Exception as e:
+        out["warnings"].append(f"Parse stopped: {type(e).__name__}: {e}")
+    return out
+
+
+def action_pcap(data: bytes):
+    header()
+    print(f"{C.BOLD}  PCAP ANALYZER{C.RESET} {C.GRAY}— conversations, protocols, DNS, HTTP hosts{C.RESET}\n")
+    d = analyze_pcap(data)
+    if "error" in d:
+        warn(d["error"]); pause(); return
+    print(f"  {C.GRAY}Format:{C.RESET} {C.BOLD}{d['format']}{C.RESET}  "
+          f"{C.GRAY}Packets:{C.RESET} {C.BOLD}{d['packets']}{C.RESET}  {C.GRAY}Bytes:{C.RESET} {C.BOLD}{d['bytes']}{C.RESET}")
+    if d.get("protocols"):
+        print(f"\n  {C.BOLD}Protocols:{C.RESET} " + ", ".join(f"{p['proto']} {p['count']}" for p in d["protocols"]))
+    if d.get("top_talkers"):
+        print(f"\n  {C.BOLD}Top talkers:{C.RESET}")
+        for t in d["top_talkers"][:8]:
+            print(f"    {C.CYAN}{t['value']:<40}{C.RESET} {C.GRAY}{t['count']} bytes{C.RESET}")
+    if d.get("conversations"):
+        print(f"\n  {C.BOLD}Conversations:{C.RESET}")
+        for c in d["conversations"][:10]:
+            print(f"    {C.GRAY}{c['value']:<52}{C.RESET} {c['packets']} pkt / {c['bytes']} B")
+    if d.get("dns_queries"):
+        print(f"\n  {C.BOLD}DNS queries:{C.RESET}")
+        for q in d["dns_queries"][:12]:
+            print(f"    {C.CYAN}{q['value']}{C.RESET} {C.GRAY}×{q['count']}{C.RESET}")
+    if d.get("http_hosts"):
+        print(f"\n  {C.BOLD}HTTP hosts:{C.RESET} " + ", ".join(f"{h['value']} ×{h['count']}" for h in d["http_hosts"][:10]))
     if d.get("flags"):
         print(f"\n  {C.BOLD}Flags:{C.RESET}")
         for f in d["flags"]:
@@ -9867,6 +10083,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="weblog" data-desc="Apache/Nginx access log: attacks, scanners, top IPs and status"><svg class="i"><use href="#i-scan"/></svg>Web log analyzer</button>
   <button data-tab="pe" data-desc="Windows EXE/DLL static analysis: imports, imphash, entropy, flags"><svg class="i"><use href="#i-build"/></svg>PE analyzer</button>
   <button data-tab="lnk" data-desc="Windows .lnk shortcut: target, arguments, timestamps, machine id"><svg class="i"><use href="#i-link"/></svg>LNK analyzer</button>
+  <button data-tab="pcap" data-desc="Network capture: conversations, protocols, DNS queries, HTTP hosts"><svg class="i"><use href="#i-net"/></svg>PCAP analyzer</button>
   <button data-tab="url" data-desc="Suspicious link? Phishing signs, risk"><svg class="i"><use href="#i-link"/></svg>URL analyzer</button>
   <button data-tab="exif" data-desc="Image metadata: camera, date, GPS"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
   <button data-tab="reverse-image" data-desc="Reverse image search: Google, TinEye, Yandex, Bing"><svg class="i"><use href="#i-search"/></svg>Image search</button>
@@ -10175,6 +10392,17 @@ nav.side button:hover{padding-left:16px}
   </div>
   <p class="msg" id="lnk-msg"></p>
   <div id="lnk-out"></div>
+</section>
+
+<section id="tab-pcap" hidden>
+  <div class="sec-head"><h2>PCAP analyzer</h2>
+    <p>Upload a network capture (.pcap or .pcapng). It decodes Ethernet / IPv4 / IPv6 / TCP / UDP and summarises the conversations, protocol mix and top talkers, then pulls out the DNS queries and plaintext HTTP Host headers — the fast triage view of who talked to whom and what domains were resolved. It flags cleartext HTTP, suspiciously long DNS names (tunneling) and notable ports. Read-only; no packets are sent. The capture is parsed on your own local server. Large captures: use the CLI --pcap.</p></div>
+  <div class="panel">
+    <label for="pcap-file">Capture (.pcap / .pcapng)</label>
+    <input id="pcap-file" type="file" accept=".pcap,.pcapng,.cap,application/vnd.tcpdump.pcap,application/octet-stream">
+  </div>
+  <p class="msg" id="pcap-msg"></p>
+  <div id="pcap-out"></div>
 </section>
 
 <section id="tab-url" hidden>
@@ -12487,6 +12715,57 @@ async function loadLnk() {
   }
   if (d.warnings && d.warnings.length) out.appendChild(el("p", "note", d.warnings.join(" · ")));
 }
+async function loadPcap() {
+  const inp = $("pcap-file"), out = $("pcap-out"), msg = $("pcap-msg"), t = ticket("pcap");
+  const f = inp.files && inp.files[0];
+  if (!f) { out.replaceChildren(); msg.textContent = ""; return; }
+  if (f.size > 32 * 1024 * 1024) { msg.className = "msg"; msg.textContent = "Capture larger than 32 MB — use the CLI: --pcap " + f.name; return; }
+  msg.className = "msg"; msg.textContent = "Parsing " + f.name + " …";
+  let d;
+  busy(1);
+  try {
+    const r = await fetch("/api/pcap", {method: "POST", headers: {"Accept": "application/json"}, body: f});
+    d = await r.json().catch(() => ({error: "Bad response from the server."}));
+    if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+  } catch (e) { busy(-1); if (!stale("pcap", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
+  busy(-1);
+  if (stale("pcap", t)) return;
+  out.replaceChildren();
+  if (d.error) { msg.className = "msg"; msg.textContent = d.error; return; }
+  const high = (d.flags || []).some((x) => x.level === "high");
+  msg.className = "msg " + (high ? "" : "okmsg");
+  msg.textContent = `${d.format} · ${d.packets} packets · ${fmtBytes(d.bytes)}`;
+  const tiles = el("div", "stats");
+  tiles.append(stat(String(d.packets), "packets"), stat(fmtBytes(d.bytes), "captured"),
+    stat(String((d.protocols || []).length), "protocols"), stat(String((d.conversations || []).length), "conversations"));
+  out.appendChild(tiles);
+  if (d.flags && d.flags.length) {
+    const c = el("div", "card"); c.appendChild(el("div", "cat", "Flags"));
+    const ul = el("ul", "issues"); renderIssues(ul, d.flags, false);
+    c.appendChild(ul); out.appendChild(c);
+  }
+  if (d.protocols && d.protocols.length) {
+    const c = el("div", "card"); c.appendChild(el("div", "cat", "Protocols"));
+    c.appendChild(el("pre", "wrap", d.protocols.map((p) => `${p.proto} ${p.count}`).join("   ")));
+    out.appendChild(c);
+  }
+  const mk = (title, rows, fmt) => {
+    const c = el("div", "card kv"); const h = el("div", "cat", title); h.style.gridColumn = "1 / -1"; c.appendChild(h);
+    for (const r of rows) c.append(el("div", "k", r.value), el("div", "v", fmt(r)));
+    return c;
+  };
+  if (d.conversations && d.conversations.length)
+    out.appendChild(mk("Conversations", d.conversations, (r) => `${r.packets} pkt · ${fmtBytes(r.bytes)}`));
+  const grid = el("div", "sun-grid");
+  if (d.top_talkers && d.top_talkers.length) grid.appendChild(mk("Top talkers", d.top_talkers, (r) => fmtBytes(r.count)));
+  if (d.server_ports && d.server_ports.length) grid.appendChild(mk("Service ports", d.server_ports, (r) => String(r.count)));
+  if (grid.children.length) out.appendChild(grid);
+  if (d.dns_queries && d.dns_queries.length)
+    out.appendChild(mk("DNS queries", d.dns_queries, (r) => `×${r.count}`));
+  if (d.http_hosts && d.http_hosts.length)
+    out.appendChild(mk("HTTP hosts (plaintext)", d.http_hosts, (r) => `×${r.count}`));
+  if (d.warnings && d.warnings.length) out.appendChild(el("p", "note", d.warnings.join(" · ")));
+}
 function renderIssues(ul, issues, showOk) {
   ul.replaceChildren();
   if (!issues.length && showOk) { ul.appendChild(el("li", "ok", "No issues found.")); return; }
@@ -13327,6 +13606,7 @@ async function init() {
   $("wl-text").addEventListener("input", () => debounce("wl", loadWeblog));
   $("pe-file").addEventListener("change", loadPe);
   $("lnk-file").addEventListener("change", loadLnk);
+  $("pcap-file").addEventListener("change", loadPcap);
   document.querySelectorAll("input[name=cd-mode]").forEach((r) => r.addEventListener("change", loadCodec));
   $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); loadTypo(); loadPhone(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
   loadDorks();
@@ -14226,6 +14506,10 @@ def web_route_post(path: str, body: bytes):
         if not body:
             return bad("No file uploaded.")
         return js(analyze_lnk(body))
+    if route == "/api/pcap":
+        if not body:
+            return bad("No file uploaded.")
+        return js(analyze_pcap(body))
     return bad("Not found.", 404)
 
 
@@ -14924,6 +15208,19 @@ def cli_main():
                 err(f"Cannot read file: {e}"); return 1
         action_lnk(data)
         r = analyze_lnk(data)
+        if "error" in r: return 1
+        return 2 if any(f["level"] == "high" for f in r.get("flags", [])) else 0
+    if cmd == "--pcap":
+        if len(args) < 2: err("Usage: --pcap <capture.pcap|.pcapng|-> (network capture analysis)"); return 1
+        if args[1:] == ["-"]:
+            data = sys.stdin.buffer.read(256 * 1024 * 1024)
+        else:
+            try:
+                with open(args[1], "rb") as fh: data = fh.read(256 * 1024 * 1024)
+            except OSError as e:
+                err(f"Cannot read file: {e}"); return 1
+        action_pcap(data)
+        r = analyze_pcap(data)
         if "error" in r: return 1
         return 2 if any(f["level"] == "high" for f in r.get("flags", [])) else 0
     if cmd in ("--lint", "--url", "--hash"):
