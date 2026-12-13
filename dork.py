@@ -762,6 +762,7 @@ def action_help():
         ("--iocs <text|->", "extract IOCs (IP, domain, URL, e-mail, hash, CVE)"),
         ("--psdeobf <text|->", "deobfuscate PowerShell: Base64/-enc, Gzip, concat, [char], backticks"),
         ("--hunt <indicator> [--kind K]", "Sigma / KQL / SPL hunting queries from an IOC"),
+        ("--weblog <access.log|->", "Apache/Nginx access log: attacks (SQLi, XSS, traversal), top IPs"),
         ("--defang / --refang", "defang / refang indicators"),
         ("--ip <address|CIDR>", "IP type, network math, recon links"),
         ("--lint <dork>", "check a query (syntax, removed operators)"),
@@ -2195,6 +2196,117 @@ def action_hunt(value: Optional[str] = None, kind: Optional[str] = None):
         for line in q["query"].splitlines():
             print(f"    {line}")
         print()
+    pause()
+
+
+_LOG_RE = re.compile(
+    r'(?P<ip>\d{1,3}(?:\.\d{1,3}){3}|[A-Fa-f0-9:]+)\s+\S+\s+\S+\s+\[(?P<time>[^\]]+)\]\s+'
+    r'"(?P<method>[A-Z!]+)\s+(?P<path>[^"]*?)\s+HTTP/[\d.]+"\s+(?P<status>\d{3})\s+(?P<size>\d+|-)'
+    r'(?:\s+"(?P<referer>[^"]*)"\s+"(?P<ua>[^"]*)")?')
+
+_WEBLOG_SIGS = [
+    ("high", "SQL injection", re.compile(r"(?i)union\s+select|\bor\s+1=1\b|'\s*or\s*'|sleep\(\d|benchmark\(|information_schema|concat\(0x|xp_cmdshell|pg_sleep\(")),
+    ("high", "Path traversal / LFI", re.compile(r"(?i)\.\./|\.\.%2f|%2e%2e|/etc/passwd|boot\.ini|php://|file://|/proc/self|win\.ini")),
+    ("high", "Cross-site scripting (XSS)", re.compile(r"(?i)<script|onerror=|onload=|javascript:|%3cscript|document\.cookie")),
+    ("high", "Command injection", re.compile(r"(?i);\s*(?:id|whoami|cat|wget|curl|uname)\b|\|\s*(?:id|whoami|nc|bash)\b|%0a(?:id|whoami)|\$\((?:id|whoami)")),
+    ("high", "Log4Shell / JNDI", re.compile(r"(?i)\$\{jndi:|\$\{lower:|\$\{env:")),
+    ("high", "Webshell / RCE attempt", re.compile(r"(?i)c99\.php|r57\.php|eval\(|base64_decode\(|/cgi-bin/.*\.sh|\?cmd=|system\(")),
+    ("medium", "Sensitive file probe", re.compile(r"(?i)/\.env|/\.git/|/wp-config|/\.aws|/\.ssh|\.sql\b|/phpinfo|/server-status|/\.htpasswd")),
+    ("medium", "Admin / login probing", re.compile(r"(?i)/wp-login|/wp-admin|/administrator|/manager/html|/phpmyadmin|/admin[/?]|/\.well-known/.*admin")),
+    ("low", "Scanner / tool user-agent", re.compile(r"(?i)sqlmap|nikto|nmap|masscan|acunetix|nessus|dirbuster|gobuster|wpscan|hydra|zgrab|nuclei|python-requests|go-http-client|curl/|libwww")),
+]
+
+
+def parse_web_log(text: str, max_lines: int = 50000) -> dict:
+    """Parse Apache/Nginx access logs (common & combined), flag attack signatures
+    (SQLi, XSS, traversal, Log4Shell, scanners...) and summarise top IPs, paths,
+    status codes. Read-only text analysis."""
+    import ipaddress
+    lines = (text or "").splitlines()
+    parsed = unparsed = 0
+    ip_c, path_c, status_c, method_c, ua_c = {}, {}, {}, {}, {}
+    cls = {"2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0, "other": 0}
+    notfound_by_ip = {}
+    first_t = last_t = None
+    findings = {}
+
+    def bump(d, k):
+        if k: d[k] = d.get(k, 0) + 1
+
+    for raw in lines[:max_lines]:
+        if not raw.strip():
+            continue
+        m = _LOG_RE.match(raw.strip())
+        if not m:
+            unparsed += 1
+            continue
+        parsed += 1
+        ip, path, ua = m.group("ip"), m.group("path") or "", m.group("ua") or ""
+        st = m.group("status")
+        if first_t is None: first_t = m.group("time")
+        last_t = m.group("time")
+        bump(ip_c, ip); bump(path_c, path.split("?")[0][:120]); bump(status_c, st)
+        bump(method_c, m.group("method")); bump(ua_c, ua[:80])
+        c = f"{st[0]}xx"
+        cls[c if c in cls else "other"] += 1
+        if st == "404":
+            notfound_by_ip[ip] = notfound_by_ip.get(ip, 0) + 1
+        hay = f"{path} {m.group('referer') or ''} {ua}"
+        for level, name, rx in _WEBLOG_SIGS:
+            if rx.search(hay):
+                f = findings.setdefault(name, {"level": level, "type": name, "count": 0, "sample": raw.strip()[:300], "ips": {}})
+                f["count"] += 1
+                f["ips"][ip] = f["ips"].get(ip, 0) + 1
+
+    def top(d, n=10):
+        return [{"value": k, "count": v} for k, v in sorted(d.items(), key=lambda x: -x[1])[:n]]
+
+    order = {"high": 0, "medium": 1, "low": 2}
+    find_list = []
+    for f in sorted(findings.values(), key=lambda x: (order[x["level"]], -x["count"])):
+        f["ips"] = [{"value": k, "count": v} for k, v in sorted(f["ips"].items(), key=lambda x: -x[1])[:3]]
+        find_list.append(f)
+    scanners = [{"value": k, "count": v} for k, v in sorted(notfound_by_ip.items(), key=lambda x: -x[1]) if v >= 10][:10]
+    return {"lines": len(lines), "parsed": parsed, "unparsed": unparsed,
+            "time_span": {"first": first_t, "last": last_t} if first_t else None,
+            "top_ips": top(ip_c), "top_paths": top(path_c), "top_status": top(status_c),
+            "methods": top(method_c, 8), "status_classes": cls,
+            "findings": find_list, "scanning_ips": scanners}
+
+
+def action_weblog(text: Optional[str] = None):
+    header()
+    print(f"{C.BOLD}  WEB LOG ANALYZER{C.RESET} {C.GRAY}— Apache/Nginx access logs: attacks, top IPs, status{C.RESET}\n")
+    if text is None:
+        print(f"  {C.GRAY}Paste the log; an empty line ends it.{C.RESET}")
+        lines = []
+        while True:
+            line = prompt("")
+            if line in ("", "0") or _INPUT_CLOSED: break
+            lines.append(line)
+        text = "\n".join(lines)
+        if not text: return
+    d = parse_web_log(text)
+    print(f"  {C.GRAY}Parsed {d['parsed']} of {d['lines']} lines ({d['unparsed']} not matched).{C.RESET}")
+    if d["time_span"]:
+        print(f"  {C.GRAY}Span: {d['time_span']['first']} → {d['time_span']['last']}{C.RESET}")
+    sc = d["status_classes"]
+    print(f"  {C.GRAY}Status: 2xx={sc['2xx']} 3xx={sc['3xx']} 4xx={sc['4xx']} 5xx={sc['5xx']}{C.RESET}")
+    if d["findings"]:
+        print(f"\n  {C.BOLD}Attack signatures:{C.RESET}")
+        for f in d["findings"]:
+            col = C.RED if f["level"] == "high" else (C.YELLOW if f["level"] == "medium" else C.GRAY)
+            ips = ", ".join(x["value"] for x in f["ips"])
+            print(f"    {col}[{f['level']}]{C.RESET} {f['type']} {C.GRAY}×{f['count']} (from {ips}){C.RESET}")
+    else:
+        print(f"\n  {C.GRAY}No attack signatures matched.{C.RESET}")
+    if d["scanning_ips"]:
+        print(f"\n  {C.BOLD}Likely scanning (many 404s):{C.RESET}")
+        for x in d["scanning_ips"]:
+            print(f"    {C.CYAN}{x['value']}{C.RESET} {C.GRAY}— {x['count']} × 404{C.RESET}")
+    print(f"\n  {C.BOLD}Top IPs:{C.RESET}")
+    for x in d["top_ips"][:5]:
+        print(f"    {C.CYAN}{x['value']:<20}{C.RESET} {C.GRAY}{x['count']}{C.RESET}")
     pause()
 
 
@@ -9384,6 +9496,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="ioc" data-desc="IPs, domains, hashes, CVEs from text"><svg class="i"><use href="#i-shield"/></svg>IOC extractor</button>
   <button data-tab="psdeobf" data-desc="Peel Base64/-enc, Gzip, concat obfuscation from a PowerShell script"><svg class="i"><use href="#i-code"/></svg>PowerShell deobfuscator</button>
   <button data-tab="hunt" data-desc="Sigma / KQL / SPL hunting queries from an indicator"><svg class="i"><use href="#i-search"/></svg>Hunting queries</button>
+  <button data-tab="weblog" data-desc="Apache/Nginx access log: attacks, scanners, top IPs and status"><svg class="i"><use href="#i-scan"/></svg>Web log analyzer</button>
   <button data-tab="url" data-desc="Suspicious link? Phishing signs, risk"><svg class="i"><use href="#i-link"/></svg>URL analyzer</button>
   <button data-tab="exif" data-desc="Image metadata: camera, date, GPS"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
   <button data-tab="reverse-image" data-desc="Reverse image search: Google, TinEye, Yandex, Bing"><svg class="i"><use href="#i-search"/></svg>Image search</button>
@@ -9659,6 +9772,17 @@ nav.side button:hover{padding-left:16px}
   </div>
   <p class="msg" id="hunt-msg"></p>
   <div id="hunt-out"></div>
+</section>
+
+<section id="tab-weblog" hidden>
+  <div class="sec-head"><h2>Web log analyzer</h2>
+    <p>Paste Apache or Nginx access-log lines (common or combined format). It flags attack signatures — SQL injection, XSS, path traversal, Log4Shell, command injection, sensitive-file and admin probing, scanner user-agents — and summarises the top IPs, paths and status codes. Read-only; nothing is fetched. For large files use the CLI: --weblog access.log</p></div>
+  <div class="panel">
+    <label for="wl-text">Access log</label>
+    <textarea id="wl-text" rows="7" placeholder='185.220.101.4 - - [13/Dec/2026:10:00:01 +0000] "GET /app?id=1 UNION SELECT ... HTTP/1.1" 200 55 "-" "sqlmap/1.7"' spellcheck="false"></textarea>
+  </div>
+  <p class="msg" id="wl-msg"></p>
+  <div id="wl-out"></div>
 </section>
 
 <section id="tab-url" hidden>
@@ -11828,6 +11952,40 @@ async function loadHunt() {
     }
   } catch (e) { if (!stale("hunt", t)) { msg.className = "msg"; msg.textContent = e.message; } }
 }
+async function loadWeblog() {
+  const text = $("wl-text").value, out = $("wl-out"), msg = $("wl-msg"), t = ticket("wl");
+  if (!text.trim()) { out.replaceChildren(); msg.textContent = ""; return; }
+  const capped = text.slice(0, 18000);
+  if (text.length > 18000) { msg.className = "msg"; msg.textContent = "Only the first ~18,000 characters are processed here — use the CLI (--weblog) for full files."; }
+  try {
+    const d = await api(`/api/weblog?text=${enc(capped)}`);
+    if (stale("wl", t)) return;
+    out.replaceChildren();
+    if (text.length <= 18000) { msg.className = "msg okmsg"; msg.textContent = `Parsed ${d.parsed} of ${d.lines} lines (${d.unparsed} not matched)`; }
+    const sc = d.status_classes;
+    const sttiles = el("div", "stats");
+    sttiles.append(stat(String(sc["2xx"]), "2xx"), stat(String(sc["3xx"]), "3xx"), stat(String(sc["4xx"]), "4xx"), stat(String(sc["5xx"]), "5xx"));
+    out.appendChild(sttiles);
+    if (d.findings.length) {
+      const c = el("div", "card"); c.appendChild(el("div", "cat", "Attack signatures"));
+      const ul = el("ul", "issues");
+      for (const f of d.findings) ul.appendChild(el("li", f.level, `${f.type} · ×${f.count} — from ${f.ips.map((x) => x.value).join(", ")}`));
+      c.appendChild(ul); out.appendChild(c);
+    } else {
+      out.appendChild(el("p", "note", "No attack signatures matched."));
+    }
+    const mk = (title, rows) => {
+      const c = el("div", "card kv"); const h = el("div", "cat", title); h.style.gridColumn = "1 / -1"; c.appendChild(h);
+      for (const r of rows) c.append(el("div", "k", r.value || "–"), el("div", "v", String(r.count)));
+      return c;
+    };
+    if (d.scanning_ips.length) out.appendChild(mk("Likely scanning (many 404s)", d.scanning_ips));
+    const grid = el("div", "sun-grid");
+    grid.append(mk("Top IPs", d.top_ips.slice(0, 8)), mk("Top paths", d.top_paths.slice(0, 8)));
+    out.appendChild(grid);
+    out.appendChild(mk("Status codes", d.top_status));
+  } catch (e) { if (!stale("wl", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+}
 function renderIssues(ul, issues, showOk) {
   ul.replaceChildren();
   if (!issues.length && showOk) { ul.appendChild(el("li", "ok", "No issues found.")); return; }
@@ -12665,6 +12823,7 @@ async function init() {
   $("psd-text").addEventListener("input", () => debounce("psd", loadPsdeobf));
   $("hunt-q").addEventListener("input", () => debounce("hunt", loadHunt));
   $("hunt-kind").addEventListener("change", loadHunt);
+  $("wl-text").addEventListener("input", () => debounce("wl", loadWeblog));
   document.querySelectorAll("input[name=cd-mode]").forEach((r) => r.addEventListener("change", loadCodec));
   $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); loadTypo(); loadPhone(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
   loadDorks();
@@ -12926,6 +13085,8 @@ def web_route(path: str):
         d = hunt_queries((qs.get("q", [""])[0] or "")[:512], (qs.get("kind", [""])[0] or None))
         if "error" in d: return bad(d["error"])
         return js(d)
+    if route == "/api/weblog":
+        return js(parse_web_log((qs.get("text", [""])[0] or "")[:60000]))
     if route == "/api/lint":
         q = (qs.get("q", [""])[0] or "")[:4000]
         return js({"q": q, "issues": [{"level": l, "message": m} for l, m in lint_dork(q)]})
@@ -14164,6 +14325,17 @@ def cli_main():
         if len(args) < 2: err("Usage: --hunt <indicator> [--kind ip|domain|url|md5|sha1|sha256|email|filename|cve]"); return 1
         action_hunt(args[1], kind=k4)
         return 0
+    if cmd == "--weblog":
+        if len(args) < 2: err("Usage: --weblog <access.log|-> (Apache/Nginx access log)"); return 1
+        if args[1:] == ["-"]:
+            text = sys.stdin.read()
+        else:
+            try:
+                with open(args[1], "r", encoding="utf-8", errors="replace") as fh: text = fh.read(32 * 1024 * 1024)
+            except OSError as e:
+                err(f"Cannot read file: {e}"); return 1
+        action_weblog(text)
+        return 2 if any(f["level"] == "high" for f in parse_web_log(text)["findings"]) else 0
     if cmd in ("--lint", "--url", "--hash"):
         if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
         val = " ".join(args[1:])
