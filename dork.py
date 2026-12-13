@@ -8117,7 +8117,7 @@ def _selftests() -> List[Tuple[str, bool]]:
               ("Időbélyeg", lambda: parse_time("1700000000")["utc"].year == 2023),
               ("Dork-ellenőrző", lambda: lint_dork("cache:x")[0][0] == "error"),
               ("Titokkereső", lambda: bool(find_secrets("AKIAQWERTYUIOPASDFGH"))),
-              ("Webes felület", lambda: web_route("/")[0] == 200 and web_route("/api/version")[0] == 200),
+              ("Web interface", lambda: web_route("/")[0] == 200 and web_route("/api/version")[0] == 200),
               ("Koordináták", lambda: plus_code(47.4979, 19.0402) == "8FVXF2XR+53"))
     out = []
     for name, fn in checks:
@@ -13379,23 +13379,23 @@ def serve(host: str = "127.0.0.1", port: int = 8080, password: Optional[str] = N
     try:
         srv = make_server(host, port, password)
     except OSError as e:
-        err(f"A szerver nem indult el ({host}:{port}): {e}")
+        err(f"The server did not start ({host}:{port}): {e}")
         return 1
     except ValueError as e:
         err(str(e))
         return 1
     if password and len(password) < 12:
-        warn("Rövid jelszó: legalább 12 karaktert ajánlok (pl. négy véletlen szó).")
+        warn("Short password: at least 12 characters is recommended (e.g. four random words).")
     if os.environ.get("OSINT_VAULT_TOTP_SECRET"):
-        ok("Kétlépcsős belépés bekapcsolva (jelszó + 6 jegyű kód).")
+        ok("Two-step login enabled (password + 6-digit code).")
     real_port = srv.server_address[1]
     shown = "localhost" if host in ("127.0.0.1", "::1", "localhost") else host
-    ok(f"Webes felület: http://{shown}:{real_port}/   (leállítás: Ctrl+C)")
+    ok(f"Web interface: http://{shown}:{real_port}/   (stop: Ctrl+C)")
     if host not in ("127.0.0.1", "::1", "localhost"):
         if password:
-            ok("Jelszóval védve: a böngészőben belépőoldal, szkriptből Basic auth (ha nincs kétlépcsős kód).")
+            ok("Password-protected: a login page in the browser, Basic auth from scripts (if no two-step code).")
         else:
-            warn("Más gépekről is elérhető, jelszó nélkül! Állíts be OSINT_VAULT_PASSWORD-öt.")
+            warn("Reachable from other machines, with no password! Set OSINT_VAULT_PASSWORD.")
     import time
     restarts = []
     while True:                       # self-healing: an unexpected crash restarts the server instead of ending it
@@ -13406,34 +13406,34 @@ def serve(host: str = "127.0.0.1", port: int = 8080, password: Optional[str] = N
             print(); break
         except Exception as e:
             restarts = [t for t in restarts if time.time() - t < 600] + [time.time()]
-            err(f"A szerver hibával leállt ({type(e).__name__}: {e}); újraindítás… ({len(restarts)}/5 tíz percen belül)")
+            err(f"The server stopped with an error ({type(e).__name__}: {e}); restarting... ({len(restarts)}/5 within ten minutes)")
             try:
                 srv.server_close()
             except Exception:
                 pass
             if len(restarts) > 5:
-                err("Túl sok újraindítás: kilépek, hogy a felügyelő (Docker / systemd) tisztán indíthassa újra.")
+                err("Too many restarts: exiting so the supervisor (Docker / systemd) can restart it cleanly.")
                 return 1
             time.sleep(2)
             try:
                 srv = make_server(host, real_port, password)
             except (OSError, ValueError) as e2:
-                err(f"Az újraindítás nem sikerült: {e2}"); return 1
+                err(f"Restart failed: {e2}"); return 1
     srv.server_close()
-    ok("Szerver leállítva.")
+    ok("Server stopped.")
     return 0
 
 
 def action_serve():
     header()
-    print(f"{C.BOLD}  WEBES FELÜLET{C.RESET} {C.GRAY}— böngészőből használható, telefonról is{C.RESET}\n")
-    p = prompt("Port (Enter = 8080, 0 = vissza):")
+    print(f"{C.BOLD}  WEB INTERFACE{C.RESET} {C.GRAY}— usable from a browser, phone included{C.RESET}\n")
+    p = prompt("Port (Enter = 8080, 0 = back):")
     if p == "0": return
     try:
         port = int(p) if p else 8080
         if not 1 <= port <= 65535: raise ValueError
     except ValueError:
-        invalid("Érvénytelen port."); return
+        invalid("Invalid port."); return
     serve("127.0.0.1", port, os.environ.get("OSINT_VAULT_PASSWORD") or None)
     pause()
 
@@ -13960,7 +13960,7 @@ MENU = [
     ("28", C.BLUE, "Keresés a dorkok között", action_find),
     ("29", C.BLUE, "Exportálás (txt/md/csv/json)", action_export),
     ("30", C.BLUE, "Keresőmotor váltása", action_engine),
-    ("31", C.BLUE, "Webes felület indítása", action_serve),
+    ("31", C.BLUE, "Start web interface", action_serve),
     ("32", C.BLUE, "E-mail formátumok", action_emails),
     ("33", C.BLUE, "Dekódoló / kódoló / hash", action_codec),
     ("34", C.BLUE, "IOC-kinyerő (defang)", action_iocs),
