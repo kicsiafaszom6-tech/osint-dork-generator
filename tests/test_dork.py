@@ -99,7 +99,7 @@ class TestHelpers(unittest.TestCase):
     def test_find_category(self):
         self.assertEqual(dork.find_category("exposure")[0], "Exposure")
         self.assertEqual(dork.find_category(" CLOUD ")[0], "Cloud")
-        self.assertEqual(dork.find_category("Dokumentumok")[0], "Document")
+        self.assertEqual(dork.find_category("Document")[0], "Document")
         self.assertEqual(dork.find_category("1")[0], "Identity")
         self.assertEqual(dork.find_category("6")[0], "Cloud")
         self.assertIsNone(dork.find_category("7"))
@@ -343,7 +343,7 @@ class TestCLI(unittest.TestCase):
             self.assertIn(f, out)
 
     def test_category(self):
-        for arg in ("Exposure", "exposure", "4", "Kitettség / Kiszivárgás"):
+        for arg in ("Exposure", "exposure", "4", "Exposure / Leaks"):
             with self.subTest(arg=arg):
                 r = run(["--category", arg])
                 self.assertEqual(r.returncode, 0)
@@ -434,7 +434,7 @@ class TestTargetPack(unittest.TestCase):
         self.assertEqual(len(dork.find_dorks("S3")), 2)
         self.assertTrue(dork.find_dorks("PASSWORD"))
         self.assertTrue(any(c == "Operator" for c, _, _ in dork.find_dorks("intitle")))
-        self.assertTrue(dork.find_dorks("bizalmas"))  # Hungarian description
+        self.assertTrue(dork.find_dorks("confidential"))  # English description
         self.assertEqual(dork.find_dorks(""), [])
         self.assertEqual(dork.find_dorks("zzzznincs"), [])
 
@@ -517,7 +517,7 @@ class TestExport(unittest.TestCase):
         data = json.loads(read(self.path("a.JSON")))
         self.assertEqual(len(data), 28)
         self.assertEqual(set(data[0]), {"category", "dork", "description", "search_url"})
-        self.assertIn("címek", read(self.path("a.JSON")))  # UTF-8, not \u escapes
+        self.assertIn("addresses", read(self.path("a.JSON")))  # English content present
 
     def test_bad_extension(self):
         with self.assertRaises(ValueError):
@@ -950,8 +950,8 @@ class TestEmailsAndCodec(unittest.TestCase):
         self.assertEqual(self.dec("aGVsbG8_"), {"Base64url": "hello?"})
         self.assertEqual(self.dec("hello%20vil%C3%A1g")["URL"], "hello világ")
         self.assertEqual(self.dec("0x68:65:6c:6c:6f")["Hex"], "hello")
-        self.assertEqual(self.dec("01101000 01101001")["Bináris"], "hi")
-        self.assertEqual(self.dec("&lt;b&gt; &amp;")["HTML-entitás"], "<b> &")
+        self.assertEqual(self.dec("01101000 01101001")["Binary"], "hi")
+        self.assertEqual(self.dec("&lt;b&gt; &amp;")["HTML entity"], "<b> &")
         self.assertEqual(self.dec("uryyb"), {"ROT13": "hello"})
         jwt = self.dec("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig")["JWT"]
         self.assertIn('"alg": "HS256"', jwt)
@@ -1101,7 +1101,7 @@ class TestIocAndIp(unittest.TestCase):
         self.assertEqual(dork.unix_time("1700000000123456"), "2023-11-14 22:13:20 UTC (µs)")
         for bad in ("123", "99999999999999999", "abc", "", "1700000000x"):
             self.assertIsNone(dork.unix_time(bad), bad)
-        self.assertIn(("Unix-időbélyeg", "2023-11-14 22:13:20 UTC (s)"), dork.decode_all("1700000000"))
+        self.assertIn(("Unix timestamp", "2023-11-14 22:13:20 UTC (s)"), dork.decode_all("1700000000"))
 
     def test_web(self):
         get = lambda p, st=200: (lambda r: (self.assertEqual(r[0], st, r[2][:200]), json.loads(r[2]))[1])(dork.web_route(p))
@@ -1279,18 +1279,18 @@ class TestTypoAndPhone(unittest.TestCase):
     def test_phone(self):
         p = dork.phone_info("+36 30 123 4567")
         f = dict(p["facts"])
-        self.assertEqual((p["e164"], f["Típus"], f["Belföldi formátum"]), ("+36301234567", "mobil", "06 30 123 4567"))
-        self.assertIn("Telekom", f["Megjegyzés"])
+        self.assertEqual((p["e164"], f["Type"], f["Domestic format"]), ("+36301234567", "mobile", "06 30 123 4567"))
+        self.assertIn("Telekom", f["Note"])
         for same in ("06301234567", "06-30-123-4567", "0036 30 123 4567", "+36 (30) 123-4567", "06/30/1234567"):
             self.assertEqual(dork.phone_info(same)["e164"], "+36301234567", same)
-        self.assertEqual(dict(dork.phone_info("06 1 234 5678")["facts"])["Megjegyzés"], "Budapest")
-        self.assertEqual(dict(dork.phone_info("06 46 123 456")["facts"])["Típus"], "vezetékes")
-        self.assertEqual(dict(dork.phone_info("06 80 123 456")["facts"])["Típus"], "zöld szám")
+        self.assertEqual(dict(dork.phone_info("06 1 234 5678")["facts"])["Note"], "Budapest")
+        self.assertEqual(dict(dork.phone_info("06 46 123 456")["facts"])["Type"], "landline")
+        self.assertEqual(dict(dork.phone_info("06 80 123 456")["facts"])["Type"], "toll-free")
         us = dork.phone_info("+1 (415) 555-0123")
-        self.assertEqual((us["country"], dict(us["facts"])["Nemzetközi formátum"]), ("USA / Kanada", "+1 (415) 555-0123"))
+        self.assertEqual((us["country"], dict(us["facts"])["International format"]), ("USA / Canada", "+1 (415) 555-0123"))
         self.assertIn("415-555-0123", us["variants"])
-        self.assertEqual(dork.phone_info("+421 905 123 456")["country"], "Szlovákia")   # 3-digit code wins
-        self.assertEqual(dork.phone_info("+44 20 7946 0958")["country"], "Egyesült Királyság")
+        self.assertEqual(dork.phone_info("+421 905 123 456")["country"], "Slovakia")   # 3-digit code wins
+        self.assertEqual(dork.phone_info("+44 20 7946 0958")["country"], "United Kingdom")
         for bad in ("", "abc", "123456789", "+999 123456", "06 30 123 456", "06 30 123 45678", "06 1 234 567",
                     "+36 0301234567", "+1 2", "+36 30 123 4567; drop"):
             self.assertIsNone(dork.phone_info(bad), bad)
@@ -1306,7 +1306,7 @@ class TestTypoAndPhone(unittest.TestCase):
         self.assertTrue(t["dorks"][0]["search_url"].startswith("https://www.bing.com/"))
         get("/api/typo?domain=x", 400)
         ph = get("/api/phone?q=" + urllib.parse.quote("+36 30 123 4567"))
-        self.assertEqual((ph["e164"], ph["country"]), ("+36301234567", "Magyarország"))
+        self.assertEqual((ph["e164"], ph["country"]), ("+36301234567", "Hungary"))
         self.assertGreaterEqual(len(ph["dorks"]), 12)  # Expanded: 16+ dorking options
         get("/api/phone?q=abc", 400)
         get("/api/phone", 400)
@@ -1416,12 +1416,12 @@ class TestExifTimeNotes(unittest.TestCase):
         self.assertEqual(row("1700000000", "Windows FILETIME"), "133444736000000000")
         self.assertEqual(row("1700000000", "Budapest"), "2023-11-14 23:13:20 CET (UTC+1)")
         self.assertEqual(row("1700000000", "New York"), "2023-11-14 17:13:20 EST (UTC-5)")
-        self.assertEqual(row("1700000000", "Nap"), "kedd, 46. hét, az év 318. napja")
-        self.assertEqual(row("1700000000", "Relatív"), "2 éve")
-        self.assertEqual(row("1800000000", "Relatív"), "1 év múlva")
+        self.assertEqual(row("1700000000", "Day"), "Tuesday, week 46, day 318 of the year")
+        self.assertEqual(row("1700000000", "Relative"), "2 years ago")
+        self.assertEqual(row("1800000000", "Relative"), "in 1 year")
         self.assertEqual(row("2024-07-01 12:00", "UTC"), "2024-07-01 10:00:00 UTC")     # summer time
         self.assertEqual(row("2024-07-01 12:00", "New York"), "2024-07-01 06:00:00 EDT (UTC-4)")
-        self.assertEqual(row("most", "Relatív"), "most")
+        self.assertEqual(row("now", "Relative"), "now")
         self.assertEqual(row("2024-03-31", "UTC"), "2024-03-30 23:00:00 UTC")
         for bad in ("", "abc", "2024-13-01", "2024-02-30 10:00", "99999999999999999999", "1" * 70):
             self.assertIsNone(dork.parse_time(bad), bad)
@@ -2678,7 +2678,7 @@ class TestHardening(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         r = subprocess.run(["bash", os.path.join(ROOT, "deploy", "laptop", "install.sh"), "rovid"], capture_output=True, text=True,
                            encoding="utf-8", stdin=subprocess.DEVNULL, env=dict(ENV, HOME=tempfile.mkdtemp()))
-        self.assertEqual(r.returncode, 1); self.assertIn("12 karakteres", r.stdout)       # refuses a short password, changes nothing
+        self.assertEqual(r.returncode, 1); self.assertIn("at least 12 characters", r.stdout)       # refuses a short password, changes nothing
         r = subprocess.run(["bash", "-n", os.path.join(ROOT, "deploy", "laptop", "update.sh")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         src = open(os.path.join(ROOT, "deploy", "laptop", "install.sh"), encoding="utf-8").read()
@@ -3360,7 +3360,7 @@ class TestLinkChart(unittest.TestCase):
     def test_safe_rendering_and_exports(self):
         js = self.page.split("// ── link chart", 1)[1].split("// ── appearance settings", 1)[0]
         self.assertNotIn("innerHTML", js)                    # labels only ever go in through textContent
-        for k in ("gReport", "gRedact", "gSvgString", "gLayout", "gImport", "image/png", "Ügyriport kitakarva"):
+        for k in ("gReport", "gRedact", "gSvgString", "gLayout", "gImport", "image/png", "personal data redacted"):
             self.assertIn(k, js)
         self.assertIn("slice(0, 400)", js)                   # imported files are capped and re-validated
 
