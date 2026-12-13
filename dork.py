@@ -1012,9 +1012,9 @@ def action_forensics():
 
 def action_legal():
     header()
-    print(f"{C.BOLD}  LEGAL — APAC{C.RESET} {C.GRAY}(12. fej.){C.RESET}\n")
+    print(f"{C.BOLD}  LEGAL — APAC{C.RESET} {C.GRAY}(ch. 12){C.RESET}\n")
     for n, d in LEGAL_APAC: print(f"  {C.YELLOW}{n:<12}{C.RESET} {d}")
-    print(f"\n{C.BOLD}Nemzetközi keretek:{C.RESET}")
+    print(f"\n{C.BOLD}International frameworks:{C.RESET}")
     for n, url in LEGAL_INTL:
         print(f"  {C.CYAN}{n}{C.RESET}")
         print(f"      {C.GRAY}{url}{C.RESET}")
@@ -1023,7 +1023,7 @@ def action_legal():
 
 def action_book():
     header()
-    print(f"{C.BOLD}  FORRÁSKÖNYV{C.RESET}\n")
+    print(f"{C.BOLD}  SOURCE BOOK{C.RESET}\n")
     b = BOOK_INFO
     print(f"  {C.CYAN}{b['title']}{C.RESET}")
     print(f"  {C.BOLD}{b['authors']}{C.RESET}")
@@ -1098,16 +1098,16 @@ def recon_links(domain: str, engine: Optional[str] = None) -> List[Tuple[str, st
     return [
         ("Wayback Machine", f"https://web.archive.org/web/*/{d}/*"),
         ("archive.today", f"https://archive.ph/{d}"),
-        ("crt.sh (tanúsítványok, aldomainek)", f"https://crt.sh/?q={q('%.' + d)}"),
+        ("crt.sh (certificates, subdomains)", f"https://crt.sh/?q={q('%.' + d)}"),
         ("Shodan", f"https://www.shodan.io/search?query={q('hostname:' + d)}"),
         ("Censys", f"https://search.censys.io/search?resource=hosts&q={q(d)}"),
         ("VirusTotal", f"https://www.virustotal.com/gui/domain/{d}"),
         ("SecurityTrails DNS", f"https://securitytrails.com/domain/{d}/dns"),
         ("DomainTools WHOIS", f"https://whois.domaintools.com/{d}"),
         ("urlscan.io", f"https://urlscan.io/search/#domain:{d}"),
-        ("BuiltWith (technológiák)", f"https://builtwith.com/{d}"),
-        (f"{en}: aldomainek", search_url(f"site:*.{d} -site:www.{d}", engine)),
-        (f"{en}: dokumentumok", search_url(f"site:{d} filetype:pdf OR filetype:docx OR filetype:xlsx", engine)),
+        ("BuiltWith (technologies)", f"https://builtwith.com/{d}"),
+        (f"{en}: subdomains", search_url(f"site:*.{d} -site:www.{d}", engine)),
+        (f"{en}: documents", search_url(f"site:{d} filetype:pdf OR filetype:docx OR filetype:xlsx", engine)),
     ]
 
 
@@ -1148,7 +1148,7 @@ def export_dorks(path: str, domain: Optional[str] = None) -> int:
     Returns the number of dorks written. Raises ValueError on unknown extension."""
     ext = os.path.splitext(path)[1].lower()
     if ext not in EXPORT_FORMATS:
-        raise ValueError(f"Ismeretlen formátum: {ext or '(nincs)'} — {', '.join(EXPORT_FORMATS)}")
+        raise ValueError(f"Unknown format: {ext or '(none)'} — {', '.join(EXPORT_FORMATS)}")
     text = render_export(ext, domain)
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(text)
@@ -1159,9 +1159,9 @@ def render_export(ext: str, domain: Optional[str] = None, engine: Optional[str] 
     """Return the dork library as .txt/.md/.csv/.json text."""
     ext = ext.lower() if ext.startswith(".") else "." + ext.lower()
     if ext not in EXPORT_FORMATS:
-        raise ValueError(f"Ismeretlen formátum: {ext} — {', '.join(EXPORT_FORMATS)}")
+        raise ValueError(f"Unknown format: {ext} — {', '.join(EXPORT_FORMATS)}")
     rows = all_dorks(domain)
-    title = f"OSINT Vault dorkok — {domain}" if domain else "OSINT Vault dorkok"
+    title = f"OSINT Vault dorks — {domain}" if domain else "OSINT Vault dorks"
     f = io.StringIO(newline="")
     if ext == ".txt":
         f.write(f"# {title}\n")
@@ -1171,7 +1171,7 @@ def render_export(ext: str, domain: Optional[str] = None, engine: Optional[str] 
                 f.write(f"\n# {cat}\n"); last = cat
             f.write(f"{d}\n")
     elif ext == ".md":
-        f.write(f"# {title}\n\n| Kategória | Dork | Leírás |\n|---|---|---|\n")
+        f.write(f"# {title}\n\n| Category | Dork | Description |\n|---|---|---|\n")
         for cat, d, desc in rows:
             f.write(f"| {cat} | `{d}` | {desc.replace('|', '/')} |\n")
     elif ext == ".csv":
@@ -1195,32 +1195,32 @@ def print_links(links):
 def pick_links(links):
     """Interactive: open one link by number, or all with 'a'."""
     while True:
-        ch = prompt(f"Megnyitás (1-{len(links)}, a = mind, 0 = vissza):").lower()
+        ch = prompt(f"Open (1-{len(links)}, a = all, 0 = back):").lower()
         if ch in ("0", ""): return
         if ch == "a":
             opened = sum(1 for _, u in links if open_google(u))
-            ok(f"{opened}/{len(links)} megnyitva.")
+            ok(f"{opened}/{len(links)} opened.")
             continue
         try:
             i = int(ch) - 1
         except ValueError:
-            warn("Érvénytelen."); continue
+            warn("Invalid."); continue
         if 0 <= i < len(links):
             url = links[i][1]
-            if copy_to_clipboard(url): ok("URL vágólapra.")
-            if open_google(url): ok("Megnyitva.")
+            if copy_to_clipboard(url): ok("URL to clipboard.")
+            if open_google(url): ok("Opened.")
             else: warn("Couldn't open a browser.")
         else:
-            warn("Érvénytelen.")
+            warn("Invalid.")
 
 
 def ask_domain() -> Optional[str]:
     while True:
-        v = prompt("Cél domain (pl. example.com, 0 = vissza):")
+        v = prompt("Target domain (e.g. example.com, 0 = back):")
         if v in ("0", ""): return None
         d = normalize_domain(v)
         if d: return d
-        warn("Érvénytelen domain.")
+        warn("Invalid domain.")
 
 
 def print_dork_rows(rows):
@@ -1239,18 +1239,18 @@ def pick_dork(rows):
         try:
             i = int(ch) - 1
         except ValueError:
-            warn("Érvénytelen."); continue
+            warn("Invalid."); continue
         if 0 <= i < len(rows): handle_dork(rows[i][1], rows[i][2])
-        else: warn("Érvénytelen.")
+        else: warn("Invalid.")
 
 
 def action_target(domain: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  CÉLZOTT DORK-CSOMAG{C.RESET} {C.GRAY}— a 28 dork egy domainre szabva{C.RESET}\n")
+    print(f"{C.BOLD}  TARGETED DORK PACK{C.RESET} {C.GRAY}— the 28 dorks tailored to one domain{C.RESET}\n")
     domain = domain or ask_domain()
     if not domain: return
     rows = all_dorks(domain)
-    print(f"  {C.GRAY}Cél:{C.RESET} {C.BOLD}{domain}{C.RESET}")
+    print(f"  {C.GRAY}Target:{C.RESET} {C.BOLD}{domain}{C.RESET}")
     print_dork_rows(rows)
     print()
     if not CLI_MODE: pick_dork(rows)
@@ -1258,10 +1258,10 @@ def action_target(domain: Optional[str] = None):
 
 def action_recon(domain: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  DOMAIN RECON LINKEK{C.RESET} {C.GRAY}— passzív források, a célt nem éri forgalom{C.RESET}\n")
+    print(f"{C.BOLD}  DOMAIN RECON LINKS{C.RESET} {C.GRAY}— passive sources, no traffic hits the target{C.RESET}\n")
     domain = domain or ask_domain()
     if not domain: return
-    print(f"  {C.GRAY}Cél:{C.RESET} {C.BOLD}{domain}{C.RESET}\n")
+    print(f"  {C.GRAY}Target:{C.RESET} {C.BOLD}{domain}{C.RESET}\n")
     links = recon_links(domain)
     print_links(links)
     print()
@@ -1270,28 +1270,28 @@ def action_recon(domain: Optional[str] = None):
 
 def action_username(user: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  FELHASZNÁLÓNÉV-KERESÉS{C.RESET} {C.GRAY}— profil-linkek, nem ellenőrzi, létezik-e{C.RESET}\n")
+    print(f"{C.BOLD}  USERNAME SEARCH{C.RESET} {C.GRAY}— profile links, does not check if it exists{C.RESET}\n")
     while not user:
-        v = prompt("Felhasználónév (0 = vissza):")
+        v = prompt("Username (0 = back):")
         if v in ("0", ""): return
         if valid_username(v): user = v
-        else: warn("Csak betű, szám, pont, kötőjel és aláhúzás (max. 40).")
+        else: warn("Only letters, digits, dot, hyphen and underscore (max. 40).")
     links = username_links(user)
     print_links(links)
-    print(f"\n  {C.GRAY}Automatikus ellenőrzéshez: Sherlock / Maigret.{C.RESET}\n")
+    print(f"\n  {C.GRAY}For automatic checking: Sherlock / Maigret.{C.RESET}\n")
     if not CLI_MODE: pick_links(links)
 
 
 def action_find(term: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  KERESÉS A DORKOK KÖZÖTT{C.RESET}\n")
+    print(f"{C.BOLD}  SEARCH THE DORKS{C.RESET}\n")
     if term is None:
-        term = prompt("Keresett szó (pl. password, pdf, S3):")
+        term = prompt("Search term (e.g. password, pdf, S3):")
         if term in ("0", ""): return
     rows = find_dorks(term)
     if not rows:
-        warn(f"Nincs találat: {term}"); pause(); return
-    print(f"  {C.GRAY}{len(rows)} találat erre: {C.RESET}{C.BOLD}{term}{C.RESET}")
+        warn(f"No results: {term}"); pause(); return
+    print(f"  {C.GRAY}{len(rows)} results for: {C.RESET}{C.BOLD}{term}{C.RESET}")
     print_dork_rows(rows)
     print()
     if not CLI_MODE: pick_dork(rows)
@@ -1299,18 +1299,18 @@ def action_find(term: Optional[str] = None):
 
 def action_export():
     header()
-    print(f"{C.BOLD}  EXPORTÁLÁS{C.RESET} {C.GRAY}— {' / '.join(EXPORT_FORMATS)}{C.RESET}\n")
-    path = prompt("Fájlnév (pl. dorkok.csv, 0 = vissza):")
+    print(f"{C.BOLD}  EXPORT{C.RESET} {C.GRAY}— {' / '.join(EXPORT_FORMATS)}{C.RESET}\n")
+    path = prompt("File name (e.g. dorks.csv, 0 = back):")
     if path in ("0", ""): return
     domain = None
-    v = prompt("Célzott csomag? Domain vagy Enter = általános:")
+    v = prompt("Targeted pack? A domain, or Enter = general:")
     if v and v != "0":
         domain = normalize_domain(v)
         if not domain:
-            warn("Érvénytelen domain."); pause(); return
+            warn("Invalid domain."); pause(); return
     try:
         n = export_dorks(path, domain)
-        ok(f"{n} dork kiírva: {os.path.abspath(path)}")
+        ok(f"{n} dorks written: {os.path.abspath(path)}")
     except (ValueError, OSError) as e:
         err(str(e))
     pause()
@@ -1319,19 +1319,19 @@ def action_export():
 def action_engine():
     global ENGINE
     header()
-    print(f"{C.BOLD}  KERESŐMOTOR{C.RESET} {C.GRAY}— jelenleg: {engine_name()}{C.RESET}\n")
+    print(f"{C.BOLD}  SEARCH ENGINE{C.RESET} {C.GRAY}— currently: {engine_name()}{C.RESET}\n")
     keys = list(SEARCH_ENGINES)
     for i, k in enumerate(keys, 1):
         mark = " ◂" if k == ENGINE else ""
         print(f"  {C.YELLOW}[{i}]{C.RESET} {SEARCH_ENGINES[k][0]}{C.GREEN}{mark}{C.RESET}")
-    print(f"\n  {C.GRAY}A dork-operátorokat a Google támogatja a legjobban.{C.RESET}\n")
-    ch = prompt(f"Válassz (1-{len(keys)}, 0 = vissza):")
+    print(f"\n  {C.GRAY}The dork operators are best supported by Google.{C.RESET}\n")
+    ch = prompt(f"Choose (1-{len(keys)}, 0 = back):")
     try:
         i = int(ch) - 1
     except ValueError:
         invalid(); return
     if 0 <= i < len(keys):
-        ENGINE = keys[i]; ok(f"Keresőmotor: {engine_name()}"); pause()
+        ENGINE = keys[i]; ok(f"Search engine: {engine_name()}"); pause()
     elif ch != "0":
         invalid()
 
@@ -1340,7 +1340,7 @@ def action_engine():
 # EXTENSIONS — e-mail formats, decoder / encoder, hash identification
 # ══════════════════════════════════════════════════════
 def ascii_slug(text: str) -> str:
-    """'Kovács-Nagy Péter' -> 'kovacsnagypeter' (accents removed, a-z0-9 only)."""
+    """'Renée Dubois-Léon' -> 'reneeduboisleon' (accents removed, a-z0-9 only)."""
     import unicodedata
     t = unicodedata.normalize("NFKD", text or "")
     t = "".join(ch for ch in t if not unicodedata.combining(ch)).lower()
@@ -1370,12 +1370,12 @@ def email_candidates(full_name: str, domain: str) -> List[str]:
 
 def email_dorks(full_name: str, domain: str) -> List[Tuple[str, str]]:
     name = " ".join((full_name or "").split())
-    rows = [(f'"@{domain}"', "Bármely nyilvános cím ezen a domainen"),
-            (f'"@{domain}" filetype:pdf OR filetype:docx OR filetype:xlsx', "Címek dokumentumokban"),
+    rows = [(f'"@{domain}"', "Any public address on this domain"),
+            (f'"@{domain}" filetype:pdf OR filetype:docx OR filetype:xlsx', "Addresses in documents"),
             (f'site:{domain} "mailto:"', "mailto-linkek a domainen"),
-            (f'site:linkedin.com "{company_of(domain)}"', "Munkatársak a LinkedInen")]
+            (f'site:linkedin.com "{company_of(domain)}"', "Employees on LinkedIn")]
     if name:
-        rows.insert(0, (f'"{name}" "@{domain}"', "A személy címe"))
+        rows.insert(0, (f'"{name}" "@{domain}"', "The person's address"))
     return rows
 
 
@@ -1419,7 +1419,7 @@ def _jwt(text: str) -> Optional[str]:
         except ValueError:
             return None
         out.append(f"{name}: {json.dumps(obj, ensure_ascii=False)}")
-    return "\n".join(out) + "\n(az aláírást nem ellenőrzi)"
+    return "\n".join(out) + "\n(the signature is not verified)"
 
 
 def unix_time(text: str) -> Optional[str]:
@@ -1482,8 +1482,8 @@ def encode_all(text: str) -> List[Tuple[str, str]]:
             ("Base64url", base64.urlsafe_b64encode(b).decode().rstrip("=")),
             ("URL", urllib.parse.quote(t, safe="")),
             ("Hex", b.hex()),
-            ("Bináris", " ".join(f"{x:08b}" for x in b)),
-            ("HTML-entitás", html.escape(t, quote=True)),
+            ("Binary", " ".join(f"{x:08b}" for x in b)),
+            ("HTML entity", html.escape(t, quote=True)),
             ("ROT13", codecs.encode(t, "rot_13"))]
 
 
@@ -1514,9 +1514,9 @@ def identify_hash(text: str) -> List[str]:
 
 def action_emails(name: Optional[str] = None, domain: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  E-MAIL FORMÁTUMOK{C.RESET} {C.GRAY}— lehetséges címek, nem ellenőrzi, hogy léteznek-e{C.RESET}\n")
+    print(f"{C.BOLD}  E-MAIL FORMATS{C.RESET} {C.GRAY}— likely addresses, does not check whether they exist{C.RESET}\n")
     if name is None:
-        name = prompt("Név (Keresztnév Vezetéknév, 0 = vissza):")
+        name = prompt("Name (First Last, 0 = back):")
         if name in ("0", "") or not ascii_slug(name): return
     if domain is None:
         domain = ask_domain()
@@ -1524,12 +1524,12 @@ def action_emails(name: Optional[str] = None, domain: Optional[str] = None):
     emails = email_candidates(name, domain)
     for e in emails:
         print(f"  {C.CYAN}{e}{C.RESET}")
-    print(f"\n{C.BOLD}Kereső dorkok:{C.RESET}")
+    print(f"\n{C.BOLD}Search dorks:{C.RESET}")
     rows = [("E-mail", d, desc) for d, desc in email_dorks(name, domain)]
     print_dork_rows(rows)
     print()
     if not CLI_MODE:
-        if copy_to_clipboard("\n".join(emails)): ok("A címlista a vágólapra került.")
+        if copy_to_clipboard("\n".join(emails)): ok("The address list was copied to the clipboard.")
         pick_dork(rows)
 
 
@@ -1544,26 +1544,26 @@ def print_codec(results, empty_msg):
 
 def action_codec(mode: Optional[str] = None, text: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  DEKÓDOLÓ / KÓDOLÓ{C.RESET} {C.GRAY}— Base64, URL, hex, bináris, HTML, ROT13, JWT, hash{C.RESET}\n")
+    print(f"{C.BOLD}  DECODER / ENCODER{C.RESET} {C.GRAY}— Base64, URL, hex, binary, HTML, ROT13, JWT, hash{C.RESET}\n")
     if mode is None:
-        mode = prompt("[1] Dekódolás  [2] Kódolás  [0] Vissza:")
+        mode = prompt("[1] Decode  [2] Encode  [0] Back:")
         if mode not in ("1", "2"):
             if mode != "0": invalid()
             return
         mode = "decode" if mode == "1" else "encode"
     if text is None:
-        text = prompt("Szöveg:")
+        text = prompt("Text:")
         if text in ("0", ""): return
     if mode == "decode":
         hashes = identify_hash(text)
         if hashes:
-            print(f"  {C.BOLD}Lehetséges hash:{C.RESET} {C.GREEN}{', '.join(hashes)}{C.RESET}")
-            print(f"  {C.GRAY}A hash egyirányú: nem dekódolható, csak összevethető.{C.RESET}\n")
+            print(f"  {C.BOLD}Likely hash:{C.RESET} {C.GREEN}{', '.join(hashes)}{C.RESET}")
+            print(f"  {C.GRAY}A hash is one-way: it cannot be decoded, only compared.{C.RESET}\n")
         results = decode_all(text)
         if results or not hashes:
-            print_codec(results, "Nem találtam olvasható dekódolást.")
+            print_codec(results, "No readable decoding found.")
     else:
-        print_codec(encode_all(text), "Üres szöveg.")
+        print_codec(encode_all(text), "Empty text.")
     pause()
 
 
@@ -1607,9 +1607,9 @@ def _sub_domains(t: str, fn, before: str = "@") -> str:
 _RE_CVE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.I)
 _RE_HASH = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{128}|[0-9A-Fa-f]{64}|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{32})(?![0-9A-Fa-f])")
 
-IOC_TYPES = [("url", "URL-ek"), ("domain", "Domainek"), ("ipv4", "IPv4-címek"), ("ipv6", "IPv6-címek"),
-             ("email", "E-mail-címek"), ("md5", "MD5"), ("sha1", "SHA-1"), ("sha256", "SHA-256"),
-             ("sha512", "SHA-512"), ("cve", "CVE-k")]
+IOC_TYPES = [("url", "URLs"), ("domain", "Domains"), ("ipv4", "IPv4 addresses"), ("ipv6", "IPv6 addresses"),
+             ("email", "E-mail addresses"), ("md5", "MD5"), ("sha1", "SHA-1"), ("sha256", "SHA-256"),
+             ("sha512", "SHA-512"), ("cve", "CVEs")]
 
 
 def refang(text: str) -> str:
@@ -1704,15 +1704,15 @@ def ip_info(text: str) -> Optional[dict]:
                 hosts = net.num_addresses - (2 if v4 and net.prefixlen < 31 else 0)
                 first = net.network_address + (1 if v4 and net.prefixlen < 31 else 0)
                 last = net.broadcast_address - (1 if v4 and net.prefixlen < 31 else 0)
-                facts = [("Hálózat", str(net)), ("Verzió", f"IPv{net.version}"),
-                         ("Hálózati cím", str(net.network_address))]
+                facts = [("Network", str(net)), ("Version", f"IPv{net.version}"),
+                         ("Network address", str(net.network_address))]
                 if v4:
-                    facts += [("Broadcast", str(net.broadcast_address)), ("Netmaszk", str(net.netmask)),
+                    facts += [("Broadcast", str(net.broadcast_address)), ("Netmask", str(net.netmask)),
                               ("Wildcard", str(net.hostmask))]
-                facts += [("Címek száma", f"{net.num_addresses:,}".replace(",", " ")),
-                          ("Kiosztható hosztok", f"{hosts:,}".replace(",", " ")),
-                          ("Tartomány", f"{first} – {last}"),
-                          ("Típus", _ip_kind(net.network_address))]
+                facts += [("Address count", f"{net.num_addresses:,}".replace(",", " ")),
+                          ("Assignable hosts", f"{hosts:,}".replace(",", " ")),
+                          ("Range", f"{first} – {last}"),
+                          ("Type", _ip_kind(net.network_address))]
                 links = [("Shodan: net", "https://www.shodan.io/search?query=" + urllib.parse.quote(f"net:{net}")),
                          ("Censys", "https://search.censys.io/search?resource=hosts&q=" + urllib.parse.quote(f"ip:{net}"))]
                 return {"input": text.strip(), "kind": "network", "facts": facts,
@@ -1720,10 +1720,10 @@ def ip_info(text: str) -> Optional[dict]:
         ip = ipaddress.ip_address(t)
     except ValueError:
         return None
-    facts = [("Cím", str(ip)), ("Verzió", f"IPv{ip.version}"), ("Típus", _ip_kind(ip)),
-             ("Reverse DNS név", ip.reverse_pointer)]
+    facts = [("Address", str(ip)), ("Version", f"IPv{ip.version}"), ("Type", _ip_kind(ip)),
+             ("Reverse DNS name", ip.reverse_pointer)]
     if ip.version == 6 and ip.ipv4_mapped:
-        facts.append(("IPv4-leképezés", str(ip.ipv4_mapped)))
+        facts.append(("IPv4 mapping", str(ip.ipv4_mapped)))
     q = urllib.parse.quote(str(ip))
     links = [("Shodan", f"https://www.shodan.io/host/{q}"),
              ("Censys", f"https://search.censys.io/hosts/{q}"),
@@ -1739,17 +1739,17 @@ def ip_info(text: str) -> Optional[dict]:
 
 def _ip_kind(ip) -> str:
     for attr, name in (("is_loopback", "loopback"), ("is_link_local", "link-local"),
-                       ("is_multicast", "multicast"), ("is_unspecified", "meghatározatlan"),
-                       ("is_reserved", "fenntartott"), ("is_private", "privát (nem publikus)")):
+                       ("is_multicast", "multicast"), ("is_unspecified", "unspecified"),
+                       ("is_reserved", "reserved"), ("is_private", "private (not public)")):
         if getattr(ip, attr): return name
-    return "publikus" if ip.is_global else "speciális célú"
+    return "public" if ip.is_global else "special-purpose"
 
 
 def action_iocs(text: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  IOC-KINYERŐ{C.RESET} {C.GRAY}— IP, domain, URL, e-mail, hash, CVE (defangolt bemenet is){C.RESET}\n")
+    print(f"{C.BOLD}  IOC EXTRACTOR{C.RESET} {C.GRAY}— IP, domain, URL, e-mail, hash, CVE (defanged input too){C.RESET}\n")
     if text is None:
-        print(f"  {C.GRAY}Illeszd be a szöveget; üres sor = vége.{C.RESET}")
+        print(f"  {C.GRAY}Paste the text; an empty line ends it.{C.RESET}")
         lines = []
         while True:
             line = prompt("")
@@ -1760,24 +1760,24 @@ def action_iocs(text: Optional[str] = None):
     found = extract_iocs(text)
     total = sum(len(v) for v in found.values())
     if not total:
-        warn("Nem találtam indikátort."); pause(); return
+        warn("No indicators found."); pause(); return
     for key, label in IOC_TYPES:
         if found[key]:
             print(f"\n  {C.BOLD}{label}{C.RESET} {C.GRAY}({len(found[key])}){C.RESET}")
             for v in found[key]:
                 print(f"    {C.CYAN}{defang(v) if key in ('url', 'domain', 'ipv4', 'email') else v}{C.RESET}")
-    print(f"\n  {C.GRAY}{total} indikátor · a hálózati IOC-k defangolva jelennek meg.{C.RESET}")
+    print(f"\n  {C.GRAY}{total} indicators · network IOCs are shown defanged.{C.RESET}")
     pause()
 
 
 def action_ip(text: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  IP / CIDR{C.RESET} {C.GRAY}— cím típusa, hálózat-számítás, recon-linkek{C.RESET}\n")
+    print(f"{C.BOLD}  IP / CIDR{C.RESET} {C.GRAY}— address type, network math, recon links{C.RESET}\n")
     while text is None:
-        v = prompt("IP-cím vagy hálózat (pl. 8.8.8.8, 10.0.0.0/24, 0 = vissza):")
+        v = prompt("IP address or network (e.g. 8.8.8.8, 10.0.0.0/24, 0 = back):")
         if v in ("0", ""): return
         if ip_info(v): text = v
-        else: warn("Érvénytelen IP-cím vagy hálózat.")
+        else: warn("Invalid IP address or network.")
     info = ip_info(text)
     for k, v in info["facts"]:
         print(f"  {C.GRAY}{k + ':':<20}{C.RESET} {C.BOLD}{v}{C.RESET}")
@@ -1787,7 +1787,7 @@ def action_ip(text: Optional[str] = None):
         print()
         if not CLI_MODE: pick_links(info["links"])
     else:
-        print(f"  {C.GRAY}Nem publikus cím: külső recon-linkek nem relevánsak.{C.RESET}\n")
+        print(f"  {C.GRAY}Non-public address: external recon links are not relevant.{C.RESET}\n")
         pause()
 
 
@@ -1797,23 +1797,23 @@ def action_ip(text: Optional[str] = None):
 KNOWN_OPERATORS = {"site", "filetype", "ext", "intitle", "allintitle", "inurl", "allinurl", "intext",
                    "allintext", "inanchor", "before", "after", "define", "source", "loc", "location",
                    "map", "movie", "weather", "stocks", "info", "AROUND"}
-DEAD_OPERATORS = {"cache": "a Google 2024-ben megszüntette",
-                  "related": "a Google 2023-ban megszüntette",
-                  "link": "a Google 2017-ben megszüntette",
-                  "inpostauthor": "megszűnt (Blogger-keresés)",
-                  "phonebook": "régen megszűnt",
-                  "daterange": "nem megbízható; használd a before:/after: operátort"}
-NOT_GOOGLE = {"filename": "GitHub-keresés operátora, a Google figyelmen kívül hagyja",
-              "path": "GitHub-keresés operátora, a Google figyelmen kívül hagyja",
-              "language": "GitHub-keresés operátora, a Google figyelmen kívül hagyja",
-              "hostname": "Shodan-operátor, a Google nem ismeri",
-              "port": "Shodan-operátor, a Google nem ismeri",
-              "net": "Shodan-operátor, a Google nem ismeri",
-              "org": "Shodan-operátor, a Google nem ismeri",
-              "domain": "Bing-operátor (a Google-ben használd a site:-ot)",
-              "ip": "Bing-operátor, a Google nem ismeri",
-              "contains": "Bing-operátor, a Google nem ismeri",
-              "instreamset": "Bing-operátor, a Google nem ismeri"}
+DEAD_OPERATORS = {"cache": "Google discontinued it in 2024",
+                  "related": "Google discontinued it in 2023",
+                  "link": "Google discontinued it in 2017",
+                  "inpostauthor": "discontinued (Blogger search)",
+                  "phonebook": "discontinued long ago",
+                  "daterange": "unreliable; use the before:/after: operator"}
+NOT_GOOGLE = {"filename": "a GitHub-search operator; Google ignores it",
+              "path": "a GitHub-search operator; Google ignores it",
+              "language": "a GitHub-search operator; Google ignores it",
+              "hostname": "a Shodan operator; Google doesn't know it",
+              "port": "a Shodan operator; Google doesn't know it",
+              "net": "a Shodan operator; Google doesn't know it",
+              "org": "a Shodan operator; Google doesn't know it",
+              "domain": "a Bing operator (in Google use site:)",
+              "ip": "a Bing operator; Google doesn't know it",
+              "contains": "a Bing operator; Google doesn't know it",
+              "instreamset": "a Bing operator; Google doesn't know it"}
 
 
 def lint_dork(q: str) -> List[Tuple[str, str]]:
@@ -1821,11 +1821,11 @@ def lint_dork(q: str) -> List[Tuple[str, str]]:
     out: List[Tuple[str, str]] = []
     s = (q or "").strip()
     if not s:
-        return [("error", "Üres lekérdezés.")]
+        return [("error", "Empty query.")]
     if s.count('"') % 2:
-        out.append(("error", "Páratlan számú idézőjel: a pontos kifejezés nincs lezárva."))
+        out.append(("error", "Odd number of quotes: the exact phrase is not closed."))
     if s.count("(") != s.count(")"):
-        out.append(("error", "A zárójelek nincsenek párban."))
+        out.append(("error", "The parentheses are not balanced."))
     # operators outside quoted phrases
     outside = re.sub(r'"[^"]*"', "\x01", s)   # placeholder: not a letter, not a space -> operator:"phrase" stays adjacent
     for w in re.finditer(r"[A-Za-z]+", outside):     # linear: whole letter runs, never a run's tail
@@ -1843,26 +1843,26 @@ def lint_dork(q: str) -> List[Tuple[str, str]]:
         elif low in NOT_GOOGLE:
             out.append(("warn", f"{op}: — {NOT_GOOGLE[low]}."))
         elif low not in {o.lower() for o in KNOWN_OPERATORS}:
-            out.append(("warn", f"{op}: — ismeretlen operátor, a Google sima szövegként kezeli."))
+            out.append(("warn", f"{op}: — unknown operator; Google treats it as plain text."))
         elif space or not nxt:
-            out.append(("error", f"{op}: után nem lehet szóköz (helyesen: {op}:érték)."))
+            out.append(("error", f"{op}: can't be followed by a space (correct: {op}:value)."))
         if low == "site" and nxt and re.match(r"https?", outside[sp:], re.I):
-            out.append(("warn", "site: után ne legyen http(s):// — csak a domain kell."))
+            out.append(("warn", "site: should not be followed by http(s):// — only the domain is needed."))
     if re.search(r"(?<!\w)or(?!\w)", outside):
-        out.append(("warn", "A kisbetűs „or” sima szó; a VAGY kapcsolathoz nagybetű kell: OR."))
+        out.append(("warn", "Lowercase 'or' is a plain word; use uppercase OR for a logical OR."))
     if re.search(r"(?<!\w)and(?!\w)", outside, re.I):
-        out.append(("info", "Az AND fölösleges: a Google alapból minden szót megkövetel."))
+        out.append(("info", "AND is redundant: Google requires every word by default."))
     if re.search(r"(?:^|\s)-\s", s):
-        out.append(("error", "A kizáró - után nem lehet szóköz (helyesen: -szó)."))
+        out.append(("error", "The exclusion - can't be followed by a space (correct: -word)."))
     if re.search(r"(?:^|\s)OR\s*$|^\s*OR\s", s):
-        out.append(("error", "Az OR nem állhat a lekérdezés elején vagy végén."))
+        out.append(("error", "OR can't be at the start or end of the query."))
     words = len(re.findall(r"\S+", outside))
     if words > 32:
-        out.append(("warn", f"{words} kifejezés: a Google csak az első 32-t veszi figyelembe."))
+        out.append(("warn", f"{words} terms: Google only considers the first 32."))
     if len(s) > 2048:
-        out.append(("warn", "Nagyon hosszú lekérdezés (2048 karakter fölött)."))
+        out.append(("warn", "Very long query (over 2048 characters)."))
     if re.search(r"filetype:\.", s, re.I):
-        out.append(("warn", "filetype: után nem kell pont (helyesen: filetype:pdf)."))
+        out.append(("warn", "filetype: doesn't need a dot (correct: filetype:pdf)."))
     return out
 
 
@@ -1896,7 +1896,7 @@ def analyze_url(raw: str) -> Optional[dict]:
     flags: List[Tuple[str, str]] = []
     try:
         ipaddress.ip_address(host)
-        flags.append(("warn", "IP-cím áll a domain helyén."))
+        flags.append(("warn", "An IP address is used instead of a domain."))
         is_ip = True
     except ValueError:
         is_ip = False
@@ -1905,43 +1905,43 @@ def analyze_url(raw: str) -> Optional[dict]:
             puny = host.encode("idna").decode("ascii")
         except UnicodeError:
             puny = host
-        flags.append(("warn", f"Nem ASCII karakterek a domainben (IDN), lehetséges hasonló-karakteres csalás: {puny}"))
+        flags.append(("warn", f"Non-ASCII characters in the domain (IDN), possible look-alike-character spoofing: {puny}"))
     if "xn--" in host:
         try:
             shown = host.encode("ascii").decode("idna")
         except UnicodeError:
             shown = host
-        flags.append(("warn", f"Punycode domain; így jelenik meg: {shown}"))
+        flags.append(("warn", f"Punycode domain; it displays as: {shown}"))
     if p.username or p.password or "@" in p.netloc:
-        flags.append(("warn", "„@” az URL-ben: a böngésző az utána lévő részt tekinti valódi címnek."))
+        flags.append(("warn", "'@' in the URL: the browser treats the part after it as the real address."))
     if port and port not in (80, 443):
-        flags.append(("info", f"Nem szabványos port: {port}."))
+        flags.append(("info", f"Non-standard port: {port}."))
     if had_scheme and p.scheme.lower() == "http":
-        flags.append(("info", "Titkosítatlan HTTP-kapcsolat."))
+        flags.append(("info", "Unencrypted HTTP connection."))
     labels = host.split(".")
     if not is_ip and len(labels) > 4:
-        flags.append(("warn", f"Sok aldomain ({len(labels) - 2}): gyakori trükk a valódi domain elrejtésére."))
+        flags.append(("warn", f"Many subdomains ({len(labels) - 2}): a common trick to hide the real domain."))
     if host.lower() in URL_SHORTENERS:
-        flags.append(("warn", "URL-rövidítő: a valódi cél nem látszik."))
+        flags.append(("warn", "URL shortener: the real destination is hidden."))
     tld = labels[-1].lower() if labels else ""
     if not is_ip and tld in _SUSPICIOUS_TLDS:
-        flags.append(("info", f".{tld} TLD: gyakran használják visszaélésre."))
+        flags.append(("info", f".{tld} TLD: often used for abuse."))
     reg = ".".join(labels[-2:]).lower() if len(labels) >= 2 else host.lower()
     for b in _BRANDS:
         if b in host.lower() and not reg.startswith(b + "."):
-            flags.append(("warn", f"A(z) „{b}” név szerepel, de a regisztrált domain {reg}."))
+            flags.append(("warn", f"The name '{b}' appears, but the registered domain is {reg}."))
             break
     if len(u) > 200:
-        flags.append(("info", f"Nagyon hosszú URL ({len(u)} karakter)."))
+        flags.append(("info", f"Very long URL ({len(u)} characters)."))
     if re.search(r"%[0-9A-Fa-f]{2}", p.netloc):
-        flags.append(("warn", "Kódolt karakterek a hosztnévben."))
+        flags.append(("warn", "Encoded characters in the hostname."))
     params = urllib.parse.parse_qsl(p.query, keep_blank_values=True)
     for k, v in params:
         if re.fullmatch(r"https?://\S+", v) or re.fullmatch(r"https?%3A%2F%2F\S+", v, re.I):
-            flags.append(("warn", f"Átirányító paraméter: {k} → {v[:80]}"))
+            flags.append(("warn", f"Redirect parameter: {k} → {v[:80]}"))
             break
-    parts = [("Séma", p.scheme), ("Hoszt", host), ("Regisztrált domain (becslés)", reg if not is_ip else "—"),
-             ("Port", str(port) if port else "alapértelmezett"), ("Útvonal", urllib.parse.unquote(p.path) or "/"),
+    parts = [("Scheme", p.scheme), ("Host", host), ("Registered domain (estimate)", reg if not is_ip else "—"),
+             ("Port", str(port) if port else "default"), ("Path", urllib.parse.unquote(p.path) or "/"),
              ("Fragment", p.fragment or "—")]
     return {"url": u, "parts": parts, "params": params, "flags": flags,
             "risk": "magas" if sum(1 for l, _ in flags if l == "warn") >= 2
@@ -1967,16 +1967,16 @@ def hash_file(path: str) -> List[Tuple[str, str]]:
 
 def print_lint(issues):
     if not issues:
-        ok("Nem találtam hibát a lekérdezésben."); return
+        ok("No issues found in the query."); return
     for level, msg in issues:
         (err if level == "error" else warn if level == "warn" else info)(msg)
 
 
 def action_lint(q: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  DORK-ELLENŐRZŐ{C.RESET} {C.GRAY}— gyakori szintaktikai hibák és megszűnt operátorok{C.RESET}\n")
+    print(f"{C.BOLD}  DORK LINTER{C.RESET} {C.GRAY}— common syntax mistakes and removed operators{C.RESET}\n")
     if q is None:
-        q = prompt("Lekérdezés (0 = vissza):")
+        q = prompt("Query (0 = back):")
         if q in ("0", ""): return
     print(f"  {C.CYAN}{q}{C.RESET}\n")
     print_lint(lint_dork(q))
@@ -1985,17 +1985,17 @@ def action_lint(q: Optional[str] = None):
 
 def action_url(raw: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  URL-ELEMZŐ{C.RESET} {C.GRAY}— részek, paraméterek, adathalászat-jelek (nem nyitja meg){C.RESET}\n")
+    print(f"{C.BOLD}  URL ANALYZER{C.RESET} {C.GRAY}— parts, parameters, phishing signals (does not open it){C.RESET}\n")
     while raw is None:
         v = prompt("URL (defangolt is lehet, 0 = vissza):")
         if v in ("0", ""): return
         if analyze_url(v): raw = v
-        else: warn("Érvénytelen URL.")
+        else: warn("Invalid URL.")
     a = analyze_url(raw)
     for k, v in a["parts"]:
         print(f"  {C.GRAY}{k + ':':<30}{C.RESET} {C.BOLD}{v}{C.RESET}")
     if a["params"]:
-        print(f"\n  {C.BOLD}Paraméterek:{C.RESET}")
+        print(f"\n  {C.BOLD}Parameters:{C.RESET}")
         for k, v in a["params"]:
             print(f"    {C.YELLOW}{k}{C.RESET} = {C.CYAN}{v}{C.RESET}")
     print(f"\n  {C.BOLD}Kockázat:{C.RESET} {a['risk']}")
@@ -2240,7 +2240,7 @@ def action_typo(domain: Optional[str] = None):
         v = prompt("Domain (pl. example.com, 0 = vissza):")
         if v in ("0", ""): return
         if typo_domains(v): domain = v
-        else: warn("Érvénytelen domain.")
+        else: warn("Invalid domain.")
     rows = typo_domains(domain)
     labels = dict(TYPO_KINDS)
     for kind, _ in TYPO_KINDS:

@@ -534,7 +534,7 @@ class TestExport(unittest.TestCase):
 class TestExtensionMenus(InteractiveBase):
     def test_target_pick(self):
         out, cp, og = self.drive(dork.action_target, ["rossz", "https://www.acme.hu/", "15", "i", "", "0"])
-        self.assertIn("Érvénytelen domain", out)
+        self.assertIn("Invalid domain", out)
         cp.assert_called_once_with('site:pastebin.com "password" "username" "acme.hu"')
         og.assert_called_once()
 
@@ -542,27 +542,27 @@ class TestExtensionMenus(InteractiveBase):
         out, cp, og = self.drive(dork.action_recon, ["acme.hu", "3", "a", "x", "0"])
         cp.assert_called_once_with("https://crt.sh/?q=%25.acme.hu")
         self.assertEqual(og.call_count, 1 + 12)
-        self.assertIn("12/12 megnyitva", out)
+        self.assertIn("12/12 opened", out)
 
     def test_username(self):
         out, cp, og = self.drive(dork.action_username, ["a b", "john_doe", "1", "0"])
-        self.assertIn("Csak betű", out)
+        self.assertIn("Only letters", out)
         cp.assert_called_once_with("https://github.com/john_doe")
 
     def test_find(self):
         out, cp, _ = self.drive(dork.action_find, ["s3", "2", "n", "", "0"])
         cp.assert_called_once_with('inurl:s3.amazonaws.com "AllUsers" OR "public"')
         out, _, _ = self.drive(dork.action_find, ["zzzz", ""])
-        self.assertIn("Nincs találat", out)
+        self.assertIn("No results", out)
 
     def test_export(self):
         with tempfile.TemporaryDirectory() as t:
             p = os.path.join(t, "x.csv")
             out, _, _ = self.drive(dork.action_export, [p, "acme.hu", ""])
-            self.assertIn("28 dork kiírva", out)
+            self.assertIn("28 dorks written", out)
             self.assertIn("acme.hu", read(p))
             out, _, _ = self.drive(dork.action_export, [os.path.join(t, "x.pdf"), "", ""])
-            self.assertIn("Ismeretlen formátum", out)
+            self.assertIn("Unknown format", out)
 
     def test_engine_switch(self):
         out, _, _ = self.drive(lambda: (dork.action_engine(), print("NOW=" + dork.ENGINE)), ["3", ""])
@@ -600,7 +600,7 @@ class TestExtensionCLI(unittest.TestCase):
     def test_recon_username_find(self):
         self.assertIn("crt.sh", self.out(["--recon", "acme.hu"]))
         self.assertIn("https://github.com/john_doe", self.out(["--username", "john_doe"]))
-        self.assertIn("2 találat", self.out(["--find", "s3"]))
+        self.assertIn("2 results", self.out(["--find", "s3"]))
         self.out(["--find", "zzzznincs"], rc=1)
         self.out(["--recon", "nem domain"], rc=1)
         self.out(["--username", "a/b"], rc=1)
@@ -967,7 +967,7 @@ class TestEmailsAndCodec(unittest.TestCase):
         for text in ("Hé! árvíztűrő tükörfúrógép", "a&b <c> \"d\"", "x"):
             enc = dict(dork.encode_all(text))
             self.assertEqual(len(enc), 7)
-            for method in ("Base64", "Base64url", "URL", "Hex", "Bináris", "HTML-entitás"):
+            for method in ("Base64", "Base64url", "URL", "Hex", "Binary", "HTML entity"):
                 with self.subTest(text=text, method=method):
                     back = dict(dork.decode_all(enc[method]))
                     if enc[method] == text:      # e.g. HTML escaping of plain text is a no-op
@@ -1077,21 +1077,21 @@ class TestIocAndIp(unittest.TestCase):
 
     def test_ip_info(self):
         f = lambda x: dict(dork.ip_info(x)["facts"])
-        self.assertEqual(f("8.8.8.8")["Típus"], "publikus")
+        self.assertEqual(f("8.8.8.8")["Type"], "public")
         self.assertEqual(len(dork.ip_info("8.8.8.8")["links"]), 8)
-        self.assertEqual(f("10.1.2.3")["Típus"], "privát (nem publikus)")
+        self.assertEqual(f("10.1.2.3")["Type"], "private (not public)")
         self.assertEqual(dork.ip_info("10.1.2.3")["links"], [])
-        self.assertEqual(f("127.0.0.1")["Típus"], "loopback")
-        self.assertEqual(f("fe80::1")["Típus"], "link-local")
-        self.assertEqual(f("224.0.0.1")["Típus"], "multicast")
+        self.assertEqual(f("127.0.0.1")["Type"], "loopback")
+        self.assertEqual(f("fe80::1")["Type"], "link-local")
+        self.assertEqual(f("224.0.0.1")["Type"], "multicast")
         n = f("192.168.0.0/22")
-        self.assertEqual((n["Kiosztható hosztok"], n["Broadcast"], n["Netmaszk"]), ("1 022", "192.168.3.255", "255.255.252.0"))
-        self.assertEqual(n["Tartomány"], "192.168.0.1 – 192.168.3.254")
-        self.assertEqual(f("10.0.0.0/31")["Kiosztható hosztok"], "2")
-        self.assertEqual(f("192.168.1.77/24")["Hálózat"], "192.168.1.0/24")   # host bits allowed
+        self.assertEqual((n["Assignable hosts"], n["Broadcast"], n["Netmask"]), ("1 022", "192.168.3.255", "255.255.252.0"))
+        self.assertEqual(n["Range"], "192.168.0.1 – 192.168.3.254")
+        self.assertEqual(f("10.0.0.0/31")["Assignable hosts"], "2")
+        self.assertEqual(f("192.168.1.77/24")["Network"], "192.168.1.0/24")   # host bits allowed
         self.assertEqual(dork.ip_info("1.2.3.4/32")["kind"], "address")
         self.assertEqual(dork.ip_info("8.8.8.0/24")["links"][0][0], "Shodan: net")
-        self.assertIn("Címek száma", f("2001:db8::/48"))
+        self.assertIn("Address count", f("2001:db8::/48"))
         for bad in ("", "x", "300.1.1.1", "1.2.3", "10.0.0.0/33"):
             self.assertIsNone(dork.ip_info(bad), bad)
 
@@ -1135,10 +1135,10 @@ class TestIocAndIp(unittest.TestCase):
         out, _, _ = t.drive(dork.action_iocs, ["see 1.2.3.4 and evil.com", "", ""])
         self.assertIn("1[.]2[.]3[.]4", out)
         out, cp, og = t.drive(dork.action_ip, ["rossz", "8.8.8.8", "1", "0"])
-        self.assertIn("Invalid choice", out)
+        self.assertIn("Invalid IP", out)
         og.assert_called_once_with("https://www.shodan.io/host/8.8.8.8")
         out, _, og = t.drive(dork.action_ip, ["10.0.0.1", ""])
-        self.assertIn("Nem publikus", out)
+        self.assertIn("Non-public address", out)
         og.assert_not_called()
 
 
@@ -1189,16 +1189,16 @@ class TestLintUrlHash(unittest.TestCase):
         f = self.flags("hxxp://paypal-login.secure-update[.]xyz:8080/a?next=https://evil.com")
         for needle in ("8080", "HTTP", ".xyz", "paypal", "next"):
             self.assertIn(needle, f)
-        self.assertIn("IP-cím", self.flags("http://192.168.1.1/x"))
-        self.assertIn("IP-cím", self.flags("http://[2001:db8::1]/x"))
+        self.assertIn("IP address", self.flags("http://192.168.1.1/x"))
+        self.assertIn("IP address", self.flags("http://[2001:db8::1]/x"))
         self.assertIn("@", self.flags("https://user@evil.com"))
-        self.assertIn("rövidítő", self.flags("https://bit.ly/abc"))
+        self.assertIn("shortener", self.flags("https://bit.ly/abc"))
         self.assertIn("pаypal.com", self.flags("https://xn--pypal-4ve.com"))   # Cyrillic а
         self.assertIn("xn--pple-43d.com", self.flags("https://аpple.com"))
-        self.assertIn("aldomain", self.flags("https://a.b.c.d.e.example.com/"))
+        self.assertIn("subdomains", self.flags("https://a.b.c.d.e.example.com/"))
         self.assertNotIn("HTTP", self.flags("example.com/x"))                 # no scheme given
         a = dork.analyze_url("https://x.com/p%C3%A1th?q=%C3%A9&b=")
-        self.assertEqual(dict(a["parts"])["Útvonal"], "/páth")
+        self.assertEqual(dict(a["parts"])["Path"], "/páth")
         self.assertEqual(a["params"], [("q", "é"), ("b", "")])
         for bad in ("", "not a url", "javascript:alert(1)", "http://x", "evil", "http://"):
             self.assertIsNone(dork.analyze_url(bad), bad)
@@ -1240,14 +1240,14 @@ class TestLintUrlHash(unittest.TestCase):
     def test_menus(self):
         t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
         out, _, _ = t.drive(dork.action_lint, ["cache:x", ""])
-        self.assertIn("megszüntette", out)
+        self.assertIn("discontinued", out)
         out, _, _ = t.drive(dork.action_url, ["nope", "https://bit.ly/x", ""])
-        self.assertIn("Érvénytelen URL", out)
-        self.assertIn("rövidítő", out)
+        self.assertIn("Invalid URL", out)
+        self.assertIn("shortener", out)
         out, _, _ = t.drive(dork.action_hash, ["hello", ""])
         self.assertIn("5d41402abc4b2a76b9719d911017c592", out)
         out, _, _ = t.drive(dork.action_builder, ["", "", "", "", "", "", "", "cache:x", "n", ""])
-        self.assertIn("megszüntette", out)
+        self.assertIn("discontinued", out)
 
 
 class TestTypoAndPhone(unittest.TestCase):
@@ -1324,7 +1324,7 @@ class TestTypoAndPhone(unittest.TestCase):
     def test_menus(self):
         t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
         out, _, _ = t.drive(dork.action_typo, ["x", "paypal.com", ""])
-        self.assertIn("Érvénytelen domain", out)
+        self.assertIn("Invalid domain", out)
         self.assertIn("paypa1.com", out)
         out, _, _ = t.drive(dork.action_phone, ["123", "06301234567", "0"])
         self.assertIn("Érvénytelen szám", out)
@@ -2109,7 +2109,7 @@ class TestLinearRegexes(unittest.TestCase):
 
     def test_lint_no_longer_skips_the_next_operator(self):
         msgs = " ".join(m for _, m in dork.lint_dork("-site: cache:x"))
-        self.assertIn("site: után nem lehet szóköz", msgs)
+        self.assertIn("site: can't be followed by a space", msgs)
         self.assertIn("cache:", msgs)            # the old regex swallowed " c" and never saw cache:
         self.assertEqual(dork.lint_dork('"ftp"ftp: x'), [])     # no "QQftp:" placeholder leak
         self.assertEqual(dork.lint_dork('intitle:"index of" "parent directory"'), [])
