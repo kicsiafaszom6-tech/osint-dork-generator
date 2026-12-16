@@ -1,7 +1,7 @@
 # The OSINT Vault — web interface in a container.
 #   docker build -t osint-vault .
 #   docker run -d -p 8080:8080 -e OSINT_VAULT_PASSWORD=valami-eros osint-vault
-FROM python:3.13-slim
+FROM python:3.15-slim
 
 WORKDIR /app
 COPY dork.py .
