@@ -24,6 +24,18 @@ sys.path.insert(0, ROOT)
 
 import dork  # noqa: E402
 
+
+def page_js(*names):
+    """Top-level functions and one-line constants of the page's main script, by name, to run them in node."""
+    main = re.findall(r"<script[^>]*>(.*?)</script>", dork.WEB_PAGE, re.S)[-1]
+    parts = []
+    for n in names:
+        m = re.search(r"^(?:async )?function %s\(.*?^}$" % re.escape(n), main, re.M | re.S) or \
+            re.search(r"^const %s = .*?;$" % re.escape(n), main, re.M)
+        assert m, n
+        parts.append(m.group(0))
+    return "\n".join(parts)
+
 ENV = dict(os.environ, NO_COLOR="1", PYTHONIOENCODING="utf-8",
            # never launch a real browser from the subprocess tests
            BROWSER="true" if os.name != "nt" else "rem")
@@ -2297,7 +2309,13 @@ class TestTypoAndPhone(unittest.TestCase):
             "paypall.com": {"NS": ["ns1.sedoparking.com.", "ns2.sedoparking.com."], "A": ["91.195.240.94"]},  # parked
             "papyal.com": {"NS": ["ns1.evil-dns.net."], "A": ["203.0.113.9", "not-an-ip"], "MX": ["10 mail.papyal.com."]},
             "paypal.net": {"NS": [], "A": ["203.0.113.10"]},       # answers, but no name servers of its own: unclear
-            "paypa1.com": "error"}
+            "paypa1.com": "error",
+            # seen live (CI, python.org): Above.com parks on abovedomains.com name servers with park-mx.above.com mail,
+            # a null MX ("0 .") says the name takes no mail, and some zones answer junk such as "~"
+            "payal.com": {"NS": ["ns1.abovedomains.com."], "MX": ["10 park-mx.above.com."]},
+            "papal.com": {"NS": ["dns1.example-host.net."], "MX": ["10 park-mx.above.com."]},   # parked, seen on the mail server
+            "paypa.com": {"NS": ["dns1.registrar-servers.com."], "A": ["198.51.100.7"], "MX": ["0 ."]},
+            "pypal.com": {"NS": ["ns1.some-dns.net."], "MX": ["10 ~."]}}
 
     def zone_dns(self, calls):
         def dns(name, rtype, cache=True):
@@ -2314,9 +2332,15 @@ class TestTypoAndPhone(unittest.TestCase):
             r = dork.typo_check("https://www.paypal.com/x")
         self.assertEqual(r["domain"], "paypal.com")
         self.assertEqual(r["checked"], len(dork.typo_domains("paypal.com")))
-        self.assertEqual((r["registered"], r["unclear"], r["failed"], r["with_mail"], r["same_owner"], r["parked"]), (3, 1, 1, 1, 1, 1))
-        self.assertEqual([x["domain"] for x in r["variants"][:3]], ["papyal.com", "paypall.com", "paypl.com"])   # worth a look first
+        self.assertEqual((r["registered"], r["unclear"], r["failed"], r["with_mail"], r["same_owner"], r["parked"], r["no_mail"]),
+                         (7, 1, 1, 3, 1, 3, 1))
+        self.assertEqual([x["domain"] for x in r["variants"][:7]],                 # worth a look first: not parked, not the owner's
+                         ["papyal.com", "paypa.com", "pypal.com", "papal.com", "payal.com", "paypall.com", "paypl.com"])
         v = {x["domain"]: x for x in r["variants"]}
+        self.assertEqual((v["paypa.com"]["mx"], v["paypa.com"]["null_mx"]), ([], True))     # "0 ." is not a mail server
+        self.assertEqual((v["pypal.com"]["mx"], v["pypal.com"]["null_mx"]), ([], False))    # neither is "~"
+        self.assertTrue(v["payal.com"]["parked"] and v["papal.com"]["parked"])
+        self.assertFalse(v["papyal.com"]["null_mx"] or v["papyal.com"]["parked"])
         self.assertEqual((v["papyal.com"]["mx"], v["papyal.com"]["a"], v["papyal.com"]["ns"]),
                          (["mail.papyal.com"], ["203.0.113.9"], ["ns1.evil-dns.net"]))
         self.assertEqual(v["papyal.com"]["label"], "Swapped letters")
@@ -2339,21 +2363,22 @@ class TestTypoAndPhone(unittest.TestCase):
     def test_typo_check_route_and_cli(self):
         with mock.patch.object(dork, "dns_query", self.zone_dns([])):
             st, _ct, body, _h = dork.web_route("/api/typocheck?domain=paypal.com")
-            self.assertEqual((st, json.loads(body)["registered"]), (200, 3))
+            self.assertEqual((st, json.loads(body)["registered"]), (200, 7))
             buf = io.StringIO()
             with mock.patch.object(sys, "argv", ["dork.py", "--typo", "paypal.com", "--check"]), redirect_stdout(buf):
                 rc = dork.cli_main()
             dork.CLI_MODE = False
         out = buf.getvalue()
         self.assertEqual(rc, 0)
-        for part in ("Registered now (DNS): 3 of", "papyal.com", "mail server", "same servers as the original", "parked",
+        for part in ("Registered now (DNS): 7 of", "papyal.com", "mail server", "same servers as the original", "parked or for sale",
+                     "no mail (null MX)", "1 say they take no mail (null MX)", "3 on parking or for-sale servers",
                      "Registered is not the same as malicious", "1 unclear", "1 not checked (DNS error)"):
             self.assertIn(part, out)
         self.assertEqual(dork.web_route("/api/typocheck?domain=x")[0], 400)
         with mock.patch.object(dork, "dns_query", lambda *a, **k: {"error": "down"}):
             self.assertEqual(dork.web_route("/api/typocheck?domain=paypal.com")[0], 502)
         page = dork.WEB_PAGE
-        for part in ('id="typo-check"', "checkTypo", "renderTypoCheck", "Typosquatting: “Find registered”"):
+        for part in ('id="typo-check"', "checkTypo", "renderTypoCheck", "Typosquatting: “Find registered”", "urlscan.io/domain/"):
             self.assertIn(part, page)
         self.assertIn("/api/typocheck", dork._HEAVY_ROUTES)
 
@@ -2410,7 +2435,7 @@ class TestTypoAndPhone(unittest.TestCase):
         self.assertNotIn("Registered now (DNS)", out)                           # "n": no lookup
         with mock.patch.object(dork, "dns_query", self.zone_dns([])):
             out, _, _ = t.drive(dork.action_typo, ["paypal.com", "y", ""])
-        self.assertIn("Registered now (DNS): 3 of", out)
+        self.assertIn("Registered now (DNS): 7 of", out)
         out, _, _ = t.drive(dork.action_phone, ["123", "06301234567", "0"])
         self.assertIn("Invalid number", out)
         self.assertIn("Telekom", out)
@@ -2559,6 +2584,64 @@ class TestExifTimeNotes(unittest.TestCase):
                 self.assertIn("harmadik sor", out)
                 self.assertIn("Saved", out)
             self.assertEqual(len(dork.read_notes(p)), 4)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_journal_page_js(self):
+        """The browser journal (localStorage), run in node: add, Markdown export, import of its own file and of the file
+        --note writes, merge without duplicates, filter, and a browser that refuses to store."""
+        with tempfile.TemporaryDirectory() as d:
+            cli = os.path.join(d, "osint-log.md")
+            dork.add_note("from the command line https://example.com/x", cli)
+            js = page_js("notes", "saveNotes", "stamp", "addNote", "NOTE_LINE", "parseNotesMd", "mergeNotes", "filterNotes", "notesMarkdown")
+            prog = """
+const store = {}; let refuse = false;
+globalThis.localStorage = {getItem: (k) => (k in store ? store[k] : null),
+                           setItem: (k, v) => { if (refuse) throw new Error("QuotaExceededError"); store[k] = String(v); }};
+""" + js + """
+const o = {};
+o.empty = addNote("   \\n ");
+o.added = addNote("  first \\n  entry  ");
+addNote("second https://example.org/a?b=1");
+o.list = notes(); o.md = notesMarkdown(); o.round = parseNotesMd(o.md);
+o.cli = parseNotesMd(require("fs").readFileSync(process.argv[2], "utf8"));
+o.junk = parseNotesMd("# title\\n\\n- no time\\n- **2026-01-01** short\\n* **2026-01-01 10:00** star\\n- **2026-01-01 10:00**   \\n");
+o.merged = mergeNotes(o.list, o.cli.concat(o.list, [{t: "2000-01-01 00:00", text: "old"}]));
+o.again = mergeNotes(o.merged.list, o.round).added;
+o.hit = filterNotes(o.merged.list, "EXAMPLE.org second").map(([n, i]) => o.merged.list[i].text);
+o.none = filterNotes(o.merged.list, "nothing-like-this").length;
+refuse = true; o.refused = addNote("x");
+localStorage.getItem = () => "{not json"; o.broken = notes();
+console.log(JSON.stringify(o));
+"""
+            f = os.path.join(d, "journal.js")
+            with open(f, "w", encoding="utf-8") as fh: fh.write(prog)
+            r = subprocess.run(["node", f, cli], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+            o = json.loads(r.stdout.decode("utf-8"))
+            line = r"^- \*\*\d{4}-\d\d-\d\d \d\d:\d\d\*\* \S.*$"            # the line add_note (command line) writes
+            self.assertIs(o["empty"], False)
+            self.assertIs(o["added"], True)
+            self.assertEqual([n["text"] for n in o["list"]], ["first entry", "second https://example.org/a?b=1"])
+            self.assertTrue(o["md"].startswith("# OSINT investigation journal\n\n"))
+            for l in o["md"].splitlines()[2:]: self.assertRegex(l, line)
+            self.assertEqual(o["round"], o["list"])                                  # its own download imports back unchanged
+            cli_line = dork.read_notes(cli)[0]
+            self.assertEqual(o["cli"], [{"t": cli_line[4:20], "text": "from the command line https://example.com/x"}])
+            self.assertEqual(o["junk"], [])
+            self.assertEqual(o["merged"]["added"], 2)                                # the copies of its own entries are skipped
+            ts = [n["t"] for n in o["merged"]["list"]]
+            self.assertEqual((len(ts), ts, o["merged"]["list"][0]["text"]), (4, sorted(ts), "old"))
+            self.assertEqual(o["again"], 0)
+            self.assertEqual(o["hit"], ["second https://example.org/a?b=1"])        # every word, any case
+            self.assertEqual(o["none"], 0)
+            self.assertIs(o["refused"], False)                                       # storage off or full: not "saved"
+            self.assertEqual(o["broken"], [])
+            web = os.path.join(d, "web.md")                                          # and the command line reads the web download
+            with open(web, "w", encoding="utf-8") as fh: fh.write(o["md"])
+            self.assertEqual(len(dork.read_notes(web)), 2)
+        page = dork.WEB_PAGE
+        for part in ('id="notes-filter"', 'id="notes-import"', "importNotes", "addNoteFromBox", "Write something first."):
+            self.assertIn(part, page)
 
     def test_web_cli_menus(self):
         get = lambda p, st=200: (lambda r: (self.assertEqual(r[0], st, r[2][:200]), json.loads(r[2]))[1])(dork.web_route(p))

@@ -4834,7 +4834,10 @@ def typo_dorks(domain: str) -> List[Tuple[str, str]]:
 
 
 # Name servers of the big parking services: a lookalike on them is for sale or shows ads.
-_PARKING_NS = ("sedoparking.com", "parkingcrew.net", "bodis.com", "above.com", "dan.com")
+# Name servers (and mail servers, e.g. park-mx.above.com) of domain parking and for-sale services.
+_PARKING_NS = ("sedoparking.com", "parkingcrew.net", "bodis.com", "above.com", "abovedomains.com", "dan.com",
+               "cashparking.com", "parklogic.com", "afternic.com", "nameshift.com")
+_HOSTNAME = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)+")
 
 
 def typo_check(domain: str, workers: int = 8) -> dict:
@@ -4848,7 +4851,9 @@ def typo_check(domain: str, workers: int = 8) -> dict:
     if not rows: return {"error": "Invalid domain."}
     pre, _base, _sfx = _split_domain(d)
     reg = lambda name: name[len(pre):] if pre and name.startswith(pre) else name     # the registrable part
-    names = lambda r: sorted({x.split()[-1].rstrip(".").lower() for x in (r.get("answers") or []) if x.strip()})
+    # host names out of NS/MX answers; "0 ." (a null MX: "this domain takes no mail") and junk such as "~" are not servers
+    names = lambda r: sorted({h for h in (x.split()[-1].rstrip(".").lower() for x in (r.get("answers") or []) if x.strip())
+                              if _HOSTNAME.fullmatch(h)})
 
     def ask(name):
         try:
@@ -4859,8 +4864,10 @@ def typo_check(domain: str, workers: int = 8) -> dict:
         if "error" in ns: return {"ascii": q, "error": ns["error"]}
         if ns.get("nx"): return {"ascii": q, "registered": False}
         a, mx = dns_query(q, "A", cache=False), dns_query(q, "MX", cache=False)
+        hosts = names(mx)
         return {"ascii": q, "registered": True if ns.get("answers") else None, "ns": names(ns)[:4],
-                "a": [x for x in a.get("answers") or [] if _ip_ok(x)][:4], "mx": names(mx)[:4]}
+                "a": [x for x in a.get("answers") or [] if _ip_ok(x)][:4], "mx": hosts[:4],
+                "null_mx": not hosts and any(x.split()[-1:] == ["."] for x in mx.get("answers") or [])}
 
     own = reg(d)
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(workers, 16))) as ex:
@@ -4871,15 +4878,17 @@ def typo_check(domain: str, workers: int = 8) -> dict:
     for (kind, name), r in zip(rows, answers):
         x = {"domain": name, "kind": kind, "label": dict(TYPO_KINDS).get(kind, kind), "ascii": r.get("ascii", ""),
              "registered": r.get("registered"),
-             "ns": r.get("ns", []), "a": r.get("a", []), "mx": r.get("mx", []), "error": r.get("error")}
+             "ns": r.get("ns", []), "a": r.get("a", []), "mx": r.get("mx", []), "null_mx": bool(r.get("null_mx")),
+             "error": r.get("error")}
         x["same_owner"] = bool((set(x["ns"]) & set(own_ns)) or (set(x["mx"]) & set(own_mx)))
-        x["parked"] = any(n == p or n.endswith("." + p) for n in x["ns"] for p in _PARKING_NS)
+        x["parked"] = any(n == p or n.endswith("." + p) for n in x["ns"] + x["mx"] for p in _PARKING_NS)
         out.append(x)
     order = {True: 0, None: 1, False: 2}
     out.sort(key=lambda x: (order[x["registered"]] if not x["error"] else 1, x["same_owner"], x["parked"], not x["mx"], not x["a"]))
     live = [x for x in out if x["registered"]]
     return {"domain": d, "checked": len(out), "registered": len(live), "unclear": sum(x["registered"] is None and not x["error"] for x in out),
             "failed": sum(bool(x["error"]) for x in out), "with_mail": sum(bool(x["mx"]) for x in live),
+            "no_mail": sum(x["null_mx"] for x in live),
             "same_owner": sum(x["same_owner"] for x in live), "parked": sum(x["parked"] for x in live),
             "own": {"ns": own_ns, "mx": own_mx}, "variants": out}
 
@@ -5011,16 +5020,19 @@ def action_typo(domain: Optional[str] = None, check: Optional[bool] = None, r: O
             live = [x for x in r["variants"] if x["registered"] is not False and not x["error"]]
             print(f"  {C.BOLD}Registered now (DNS): {r['registered']} of {r['checked']}{C.RESET}"
                   f"{C.GRAY} · {r['with_mail']} with a mail server · {r['same_owner']} on the original's name or mail servers"
-                  f" · {r['parked']} on parking name servers{' · ' + str(r['unclear']) + ' unclear' if r['unclear'] else ''}"
+                  f" · {r['parked']} on parking or for-sale servers"
+                  f"{' · ' + str(r['no_mail']) + ' say they take no mail (null MX)' if r['no_mail'] else ''}"
+                  f"{' · ' + str(r['unclear']) + ' unclear' if r['unclear'] else ''}"
                   f"{' · ' + str(r['failed']) + ' not checked (DNS error)' if r['failed'] else ''}{C.RESET}")
             for x in live[:150]:
                 notes = ([f"{C.YELLOW}mail server{C.RESET}"] if x["mx"] else []) + (["same servers as the original"] if x["same_owner"] else []) + \
-                        (["parked"] if x["parked"] else []) + (["unclear: no name servers of its own"] if x["registered"] is None else [])
+                        (["parked or for sale"] if x["parked"] else []) + (["no mail (null MX)"] if x["null_mx"] else []) + \
+                        (["unclear: no name servers of its own"] if x["registered"] is None else [])
                 print(f"    {C.CYAN}{x['domain']:<34}{C.RESET} {x['label']:<24} {C.GRAY}{' '.join(x['a'][:2]) or '–':<32}"
                       f" MX {', '.join(x['mx'][:2]) or '–'} · NS {', '.join(x['ns'][:2]) or '–'}{C.RESET}"
                       + (f"  {', '.join(notes)}" if notes else ""))
             print(f"  {C.GRAY}Registered is not the same as malicious: brands register lookalikes to protect themselves, and parked"
-                  f" names are for sale.{C.RESET}\n")
+                  f" names are for sale or show ads.{C.RESET}\n")
     rows = typo_domains(domain)
     labels = dict(TYPO_KINDS)
     for kind, _ in TYPO_KINDS:
@@ -9494,7 +9506,7 @@ def action_wayback(domain: Optional[str] = None, r: Optional[dict] = None):
     print(f"\n  {C.BOLD}Other archived files ({len(rest)}){C.RESET}" + (f"{C.GRAY} – " + ", ".join(f"{n} {k}" for k, n in counts.items()) + C.RESET if counts else ""))
     for f in rest[:30]: print(f"    {f['date']}  {f['name']}  {C.GRAY}{f['url']}{C.RESET}")
     if len(rest) > 30: print(f"    {C.GRAY}… and {len(rest) - 30} more (the web page lists all of them){C.RESET}")
-    if r.get("files_partial"): info(f"The archive holds more files than were read (the first {_FILES_MAX} of each kind, in address order).")
+    if r.get("files_partial"): info(f"The archive holds more files than were read: the first {_FILES_MAX} backup-type files and the first {_FILES_MAX} documents, in address order.")
     if r["params"]:
         print(f"\n  {C.BOLD}Pages that took parameters ({len(r['params'])}){C.RESET}"
               f"{C.GRAY}{' – the first ' + str(_PARAM_MAX) + ' archived addresses read' if r['params_partial'] else ''}{C.RESET}")
@@ -12381,7 +12393,7 @@ html[data-theme=light] .globe-tm .tm-f input,html[data-theme=sepia] .globe-tm .t
 .foot-links a{color:var(--mute)}.foot-links a:hover{color:var(--accent)}
 .foot-links > *:not(:last-child)::after{content:"·";display:inline-block;margin-left:18px;color:var(--faint);text-decoration:none}
 .trust-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin:4px 0 18px}
-.card.trust p code,.np-list + p code,#tab-privacy .desc code{display:inline;padding:1px 6px;font-size:12.5px;border-radius:6px;white-space:nowrap}
+.card.trust p code,.np-list + p code,#tab-privacy .desc code,.sec-head p code{display:inline;padding:1px 6px;font-size:12.5px;border-radius:6px;white-space:nowrap}
 .trust-grid .card{margin:0;display:flex;flex-direction:column;gap:6px}
 .card.trust .cat{margin:0 0 2px;color:var(--accent)}
 .card.trust p{margin:0;color:var(--mute);font-size:13.5px;line-height:1.55}
@@ -13501,11 +13513,15 @@ nav.side button:hover{padding-left:16px}
 
 <section id="tab-notes" hidden>
   <div class="sec-head"><h2>Investigation journal</h2>
-    <p>Timestamped notes for your investigation. Stored in this browser only; downloadable as Markdown. The dorks' 'To journal' button writes here too.</p></div>
+    <p>Timestamped notes for your investigation. Stored in this browser only; downloadable as Markdown. The 'To journal' buttons across the tools write here too. Import merges a Markdown journal into this one — a file downloaded here, or the one the command line keeps (<code>--note</code>, <code>~/osint-log.md</code>) — and skips entries that are already here.</p></div>
   <div class="panel">
     <label for="note-text">New entry</label>
-    <textarea id="note-text" rows="3" placeholder="What you found, where, with which search …"></textarea>
+    <textarea id="note-text" rows="3" placeholder="What you found, where, with which search … (Ctrl+Enter adds it)"></textarea>
     <div class="acts"><button type="button" class="btn" id="note-add">Add</button></div>
+  </div>
+  <div class="panel row">
+    <div><label for="notes-filter">Filter</label><input id="notes-filter" type="search" placeholder="word, domain, name …" autocomplete="off" spellcheck="false"></div>
+    <div><label for="notes-import">Import a journal (.md)</label><input id="notes-import" type="file" accept=".md,.markdown,.txt,text/markdown,text/plain"></div>
   </div>
   <div class="acts" id="notes-acts"></div>
   <p class="msg" id="notes-msg"></p><div class="list" id="notes-list"></div>
@@ -13745,8 +13761,11 @@ async function loadRef() {
 async function loadEmails() {
   const name = $("em-name").value.trim(), dom = $("em-domain").value.trim();
   const out = $("em-out"), msg = $("em-msg"), t = ticket("email");
-  out.replaceChildren(); msg.textContent = "";
-  if (!name || !dom) return;
+  out.replaceChildren(); msg.textContent = ""; msg.className = "msg";
+  if (!name || !dom) {      // one field filled: say what is missing instead of showing nothing
+    if (name || dom) msg.textContent = !name ? "Enter the person's name too (First Last)." : "Enter the domain too (e.g. example.com).";
+    return;
+  }
   try {
     const d = await api(`/api/emails?name=${enc(name)}&domain=${enc(dom)}&engine=${enc(engine())}`);
     if (stale("email", t)) return;
@@ -14050,7 +14069,7 @@ function renderArchive(d, out) {
       box.appendChild(row(f.url, f.name, tags, f.date));
     }
     const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
-    if (d.files_partial) out.appendChild(el("p", "note", "The archive holds more files than were read (the first 300 of each kind, in address order)."));
+    if (d.files_partial) out.appendChild(el("p", "note", "The archive holds more files than were read: the first 300 backup-type files and the first 300 documents, in address order."));
   }
   if (d.params.length) {
     out.appendChild(el("div", "cat", `Pages that took parameters (${d.params.length})`));
@@ -16473,32 +16492,74 @@ function notes() {
   try { const v = JSON.parse(localStorage.getItem("osint-notes") || "[]"); return Array.isArray(v) ? v : []; }
   catch (_) { return []; }
 }
-function saveNotes(list) { try { localStorage.setItem("osint-notes", JSON.stringify(list)); } catch (_) {} }
+function saveNotes(list) { try { localStorage.setItem("osint-notes", JSON.stringify(list)); return true; } catch (_) { return false; } }
 function stamp(d) {
   const p = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
-function addNote(text) {
-  text = text.replace(/\s+/g, " ").trim();
+function addNote(text) {   // false: nothing to add, or the browser would not store it
+  text = String(text).replace(/\s+/g, " ").trim();
   if (!text) return false;
-  const list = notes(); list.push({t: stamp(new Date()), text}); saveNotes(list);
-  return true;
+  const list = notes(); list.push({t: stamp(new Date()), text});
+  return saveNotes(list);
 }
 function noteBtn(text) {
   const b = el("button", "btn small", "To journal");
   b.type = "button";
   b.addEventListener("click", () => {
-    addNote(text); b.textContent = "To journal ✓"; setTimeout(() => (b.textContent = "To journal"), 1500);
+    b.textContent = addNote(text) ? "To journal ✓" : "Not saved (browser storage is off or full)";
+    setTimeout(() => (b.textContent = "To journal"), 2500);
   });
   return b;
+}
+const NOTE_LINE = /^- \*\*(\d{4}-\d\d-\d\d \d\d:\d\d)\*\* (.*\S.*)$/;
+function parseNotesMd(md) {   // the entry lines that notesMarkdown and add_note (command line) write; anything else is skipped
+  const out = [];
+  for (const line of String(md).split(/\r?\n/)) {
+    const m = NOTE_LINE.exec(line.trim());
+    if (m) out.push({t: m[1], text: m[2].replace(/\s+/g, " ").trim()});
+  }
+  return out;
+}
+function mergeNotes(have, add) {   // the same time and text is the same entry; the result is in time order (ties keep their order)
+  const key = (n) => n.t + "\n" + n.text, seen = new Set(have.map(key)), fresh = [];
+  for (const n of add) if (!seen.has(key(n))) { seen.add(key(n)); fresh.push(n); }
+  const all = have.concat(fresh).map((n, i) => [n, i]);
+  all.sort((a, b) => (a[0].t < b[0].t ? -1 : a[0].t > b[0].t ? 1 : a[1] - b[1]));
+  return {list: all.map((x) => x[0]), added: fresh.length};
+}
+function filterNotes(list, q) {   // every word must appear (in the time or the text), any case; returns [entry, index] pairs
+  const words = String(q).toLowerCase().split(/\s+/).filter(Boolean);
+  return list.map((n, i) => [n, i]).filter(([n]) => { const s = (n.t + " " + n.text).toLowerCase(); return words.every((w) => s.includes(w)); });
 }
 function notesMarkdown() {
   return "# OSINT investigation journal\n\n" + notes().map((n) => `- **${n.t}** ${n.text}`).join("\n") + "\n";
 }
-function renderNotes() {
+function addNoteFromBox() {
+  const box = $("note-text");
+  if (!box.value.trim()) { renderNotes("Write something first.", true); box.focus(); return; }
+  if (!addNote(box.value)) { renderNotes("Not saved: this browser will not store it (storage is off, e.g. a private window, or full).", true); return; }
+  box.value = ""; renderNotes();
+}
+async function importNotes() {
+  const inp = $("notes-import"), f = inp.files && inp.files[0];
+  if (!f) return;
+  inp.value = "";
+  if (f.size > 8 * 1024 * 1024) { renderNotes(`${f.name} is over 8 MB; that is not a journal.`, true); return; }
+  let got;
+  try { got = parseNotesMd(await f.text()); } catch (_) { renderNotes(`Could not read ${f.name}.`, true); return; }
+  if (!got.length) { renderNotes(`No journal entries in ${f.name}. Entries are lines like “- **2026-01-31 14:05** text”, as Download and the --note command write them.`, true); return; }
+  const r = mergeNotes(notes(), got), dup = got.length - r.added;
+  if (r.added && !saveNotes(r.list)) { renderNotes("Not imported: this browser will not store the journal (storage is off or full).", true); return; }
+  renderNotes(`Imported ${r.added} entr${r.added === 1 ? "y" : "ies"} from ${f.name}` + (dup ? ` (${dup} already here)` : "") + `; ${r.list.length} in the journal now.`);
+}
+function renderNotes(note, warn) {
   const list = $("notes-list"), acts = $("notes-acts"), msg = $("notes-msg"), all = notes();
+  const q = $("notes-filter").value.trim(), shown = q ? filterNotes(all, q) : all.map((n, i) => [n, i]);
   list.replaceChildren(); acts.replaceChildren();
-  msg.className = "msg okmsg"; msg.textContent = all.length ? `${all.length} entr${all.length === 1 ? "y" : "ies"}` : "No entries yet.";
+  msg.className = warn ? "msg" : "msg okmsg";
+  msg.textContent = note || (!all.length ? "No entries yet." : q ? `${shown.length} of ${all.length} entries match “${q}”.`
+    : `${all.length} entr${all.length === 1 ? "y" : "ies"}`);
   if (all.length) {
     const md = notesMarkdown();
     const dl = el("a", "btn small", "Download (.md)");
@@ -16512,12 +16573,16 @@ function renderNotes() {
     });
     acts.append(dl, cp, clr);
   }
-  all.slice().reverse().forEach((n, ri) => {
-    const i = all.length - 1 - ri, c = el("div", "card");
+  shown.slice().reverse().forEach(([n]) => {
+    const c = el("div", "card");
     const body = el("div"); body.appendChild(linkify(n.text));
     c.append(el("div", "desc", n.t), body);
     const a = el("div", "acts"), del = el("button", "btn small", "Delete"); del.type = "button";
-    del.addEventListener("click", () => { const l = notes(); l.splice(i, 1); saveNotes(l); renderNotes(); });
+    del.addEventListener("click", () => {   // by time and text, so a change made in another tab cannot shift it
+      const l = notes(), j = l.findIndex((x) => x.t === n.t && x.text === n.text);
+      if (j >= 0) { l.splice(j, 1); saveNotes(l); }
+      renderNotes();
+    });
     a.append(copyBtn(n.text), del); c.appendChild(a);
     list.appendChild(c);
   });
@@ -16858,14 +16923,14 @@ async function checkTypo(ev) {
 function renderTypoCheck(d, out) {
   const st = el("div", "stats");
   st.append(stat(`${d.registered}/${d.checked}`, "registered now"), stat(d.with_mail, "with a mail server (MX)"),
-            stat(d.same_owner, "on the original's servers"), stat(d.parked, "on parking servers"));
-  out.append(st, el("p", "note", "Registered is not the same as malicious: brands register lookalikes to protect themselves (same name or mail servers as the original), and parked names are for sale or show ads. The rest – above all the ones with a mail server – are worth a closer look."));
+            stat(d.same_owner, "on the original's servers"), stat(d.parked, "parked or for sale"));
+  out.append(st, el("p", "note", "Registered is not the same as malicious: brands register lookalikes to protect themselves (same name or mail servers as the original), and parked names are for sale or show ads. The rest – above all the ones with a mail server – are worth a closer look. Each name links to its urlscan.io page (earlier scans and screenshots), so you do not have to open a possible phishing site yourself."));
   const live = d.variants.filter((x) => x.registered !== false && !x.error);
   const a = el("div", "acts"), cp = copyBtn(live.map((x) => x.domain).join("\n")); cp.textContent = "Copy registered";
   const csv = el("a", "btn small", "Download CSV");
-  csv.href = URL.createObjectURL(new Blob([csvText([["domain", "ascii", "kind", "registered", "a", "mx", "ns", "same_owner", "parked", "error"]].concat(
+  csv.href = URL.createObjectURL(new Blob([csvText([["domain", "ascii", "kind", "registered", "a", "mx", "null_mx", "ns", "same_owner", "parked", "error"]].concat(
     d.variants.map((x) => [x.domain, x.ascii, x.label, x.registered === null ? "unclear" : x.registered, x.a.join(" "), x.mx.join(" "),
-                           x.ns.join(" "), x.same_owner, x.parked, x.error || ""])))], {type: "text/csv"}));
+                           x.null_mx, x.ns.join(" "), x.same_owner, x.parked, x.error || ""])))], {type: "text/csv"}));
   csv.download = `typosquatting-${d.domain}.csv`;
   a.append(cp, csv, noteBtn(`Typosquatting (${d.domain}): ${d.registered} of ${d.checked} registered, ${d.with_mail} with a mail server: ` +
     live.filter((x) => !x.same_owner && !x.parked).map((x) => x.domain).slice(0, 30).join(", ")));
@@ -16878,10 +16943,11 @@ function renderTypoCheck(d, out) {
       if (x.mx.length) tags.push(["warn", "mail server"]);
       if (x.a.length) tags.push(["dim", "website address"]);
       if (x.same_owner) tags.push(["ok", "original's servers"]);
-      if (x.parked) tags.push(["dim", "parked"]);
+      if (x.parked) tags.push(["dim", "parked or for sale"]);
+      if (x.null_mx) tags.push(["dim", "no mail (null MX)"]);
       if (x.registered === null) tags.push(["dim", "unclear: no name servers of its own"]);
       const meta = [x.a.slice(0, 2).join(" "), x.mx.length ? "MX " + x.mx.slice(0, 2).join(", ") : "", x.ns.length ? "NS " + x.ns.slice(0, 2).join(", ") : ""].filter(Boolean).join(" · ");
-      box.appendChild(row("https://" + x.ascii, x.domain + (x.ascii && x.ascii !== x.domain ? ` (${x.ascii})` : ""), tags, meta));
+      box.appendChild(row("https://urlscan.io/domain/" + x.ascii, x.domain + (x.ascii && x.ascii !== x.domain ? ` (${x.ascii})` : ""), tags, meta));
     }
     const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
   } else out.appendChild(el("p", "note", "None of the variants is registered now."));
@@ -18312,7 +18378,10 @@ async function init() {
     out.replaceChildren(); msg.textContent = "";
     if (q) api(`/api/archivelinks?q=${enc(q)}`).then((d) => links(out, "Archive it", d.links)).catch((e) => { msg.className = "msg"; msg.textContent = e.message; });
   }));
-  $("note-add").addEventListener("click", () => { if (addNote($("note-text").value)) { $("note-text").value = ""; renderNotes(); } });
+  $("note-add").addEventListener("click", addNoteFromBox);
+  $("note-text").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); addNoteFromBox(); } });
+  $("notes-filter").addEventListener("input", () => debounce("notesf", () => renderNotes()));
+  $("notes-import").addEventListener("change", importNotes);
   $("phone-q").addEventListener("input", () => debounce("phone", loadPhone));
   $("lint-q").addEventListener("input", () => debounce("lint", loadLint));
   $("url-q").addEventListener("input", () => debounce("url", loadUrl));
