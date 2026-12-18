@@ -6841,6 +6841,238 @@ def _transient(code: Optional[int]) -> bool:
     return code is None or code in (408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524)
 
 
+# ── network transparency: every outbound connection this process makes ─────────────
+# Captured with a Python audit hook (PEP 578) on "socket.connect", i.e. at the runtime level,
+# underneath urllib / http.client / ssl / raw sockets - so no code path can skip the log.
+# Nothing is stored on disk and nothing is sent anywhere: the log lives in memory and is
+# shown on the "Privacy & network" page.
+_NET_LOCK = _threading.Lock()
+_NET_CTX = _threading.local()
+_NET_RECENT = None              # collections.deque of the latest connections
+_NET_HOSTS: dict = {}           # host -> aggregate
+_NET_STATE = {"started": None, "total": 0, "last_tool": None, "installed": False, "proxies": frozenset()}
+_NET_MAX_HOSTS = 400
+
+
+def _net_tool(name: Optional[str]):
+    """Remember which tool (API route) this thread is serving, to label its connections."""
+    _NET_CTX.tool = name
+    if name: _NET_STATE["last_tool"] = name
+
+
+def _net_audit(event, args):
+    # Called by the interpreter for every audited event: keep it cheap and never raise.
+    if event == "socket.getaddrinfo":
+        try:
+            import time
+            _NET_CTX.host = (str(args[0]) if args and args[0] is not None else None, time.time())
+        except Exception:
+            pass
+    elif event == "urllib.Request":
+        try:
+            import time
+            _NET_CTX.url = ((urllib.parse.urlsplit(str(args[0])).hostname or ""), time.time())
+        except Exception:
+            pass
+    elif event == "socket.connect":
+        try:
+            import time
+            addr = args[1] if len(args) > 1 else None
+            if not isinstance(addr, tuple) or len(addr) < 2: return     # AF_UNIX etc.
+            ip, port = str(addr[0]), int(addr[1])
+            now = time.time()
+            pending = getattr(_NET_CTX, "host", None)
+            looked = pending[0] if pending and pending[0] and now - pending[1] < 60 else None
+            u = getattr(_NET_CTX, "url", None)
+            target = u[0] if u and u[0] and now - u[1] < 60 else None
+            via = None
+            if target and (looked is None or looked == target or looked in _NET_STATE["proxies"]):
+                host = target                       # the service the request is for ...
+                if looked and looked != target: via = looked   # ... reached through a proxy
+            else:
+                host = looked or ip
+            tool = getattr(_NET_CTX, "tool", None) or _NET_STATE["last_tool"] or "-"
+            with _NET_LOCK:
+                _NET_STATE["total"] += 1
+                _NET_RECENT.append({"time": now, "host": host, "ip": ip, "port": port, "tool": tool, "via": via})
+                h = _NET_HOSTS.get(host)
+                if h is None:
+                    if len(_NET_HOSTS) >= _NET_MAX_HOSTS: return
+                    h = _NET_HOSTS[host] = {"host": host, "ips": set(), "ports": set(), "tools": set(),
+                                            "via": set(), "count": 0, "first": now, "last": now}
+                h["count"] += 1
+                h["last"] = now
+                if len(h["ips"]) < 8: h["ips"].add(ip)
+                h["ports"].add(port)
+                if len(h["tools"]) < 12: h["tools"].add(tool)
+                if via: h["via"].add(via)
+        except Exception:
+            pass
+
+
+def _net_install() -> bool:
+    """Start logging outbound connections (idempotent; audit hooks cannot be removed)."""
+    import collections, time
+    global _NET_RECENT
+    with _NET_LOCK:
+        if _NET_STATE["installed"]: return False
+        _NET_RECENT = collections.deque(maxlen=500)
+        proxies = set()
+        for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+            v = os.environ.get(k)
+            if v:
+                try: proxies.add(urllib.parse.urlsplit(v if "://" in v else "http://" + v).hostname or "")
+                except ValueError: pass
+        _NET_STATE.update(installed=True, started=time.time(), proxies=frozenset(p for p in proxies if p))
+    sys.addaudithook(_net_audit)
+    return True
+
+
+def _net_clear():
+    import time
+    with _NET_LOCK:
+        if _NET_RECENT is not None: _NET_RECENT.clear()
+        _NET_HOSTS.clear()
+        _NET_STATE.update(total=0, started=time.time())
+
+
+def net_log(limit: int = 150) -> dict:
+    """Snapshot of the outbound-connection log for the Privacy & network page."""
+    import datetime
+    iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    with _NET_LOCK:
+        recent = list(_NET_RECENT or [])[-limit:][::-1]
+        hosts = sorted(_NET_HOSTS.values(), key=lambda h: -h["last"])
+        out = {
+            "logging": _NET_STATE["installed"],
+            "since": iso(_NET_STATE["started"]) if _NET_STATE["started"] else None,
+            "total": _NET_STATE["total"],
+            "hosts": [{"host": h["host"], "ips": sorted(h["ips"]), "ports": sorted(h["ports"]),
+                       "tools": sorted(h["tools"]), "via": sorted(h["via"]),
+                       "count": h["count"], "first": iso(h["first"]),
+                       "last": iso(h["last"])} for h in hosts],
+            "recent": [dict(r, time=iso(r["time"])) for r in recent],
+        }
+    out["csp"] = _CSP.replace("'nonce-{nonce}'", "'nonce-…'")
+    return out
+
+
+# ── globe: the world map (built in) and its live layers (fetched only when you switch a layer on) ──
+_GLOBE_META = None
+
+
+def _globe_isos() -> frozenset:
+    """ISO 3166-1 alpha-2 codes of the countries in the built-in map."""
+    global _GLOBE_META
+    if _GLOBE_META is None:
+        _GLOBE_META = frozenset(c[1] for c in json.loads(GLOBE_DATA)["c"] if c[1])
+    return _GLOBE_META
+
+
+def _iso_utc(t) -> Optional[str]:
+    import datetime
+    try: return datetime.datetime.fromtimestamp(float(t), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError, OverflowError, OSError): return None
+
+
+USGS_FEEDS = {"2.5_day": "M2.5+ in the last 24 hours", "4.5_week": "M4.5+ in the last 7 days",
+              "significant_month": "significant, last 30 days"}
+
+
+def usgs_quakes(feed: str = "2.5_day", _get=None) -> dict:
+    """Earthquakes from the USGS real-time GeoJSON feeds (public domain, no key)."""
+    if feed not in USGS_FEEDS: return {"error": f"Unknown feed: {str(feed)[:40]}"}
+    body, e = (_get or _http_get)(f"https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/{feed}.geojson",
+                                  timeout=20, limit=8000000)
+    if e: return {"error": e}
+    try: d = json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError): return {"error": "USGS sent an unreadable answer."}
+    out = []
+    for f in (d.get("features") or [])[:3000]:
+        try:
+            pr, g = f.get("properties") or {}, (f.get("geometry") or {}).get("coordinates") or []
+            lon, lat = float(g[0]), float(g[1])
+            if not (-180 <= lon <= 180 and -90 <= lat <= 90): continue
+            mag = pr.get("mag")
+            url = str(pr.get("url") or "")
+            out.append({"lat": round(lat, 4), "lon": round(lon, 4),
+                        "depth_km": round(float(g[2]), 1) if len(g) > 2 and g[2] is not None else None,
+                        "mag": round(float(mag), 1) if mag is not None else None,
+                        "place": str(pr.get("place") or "")[:160], "time": _iso_utc((pr.get("time") or 0) / 1000),
+                        "status": str(pr.get("status") or "")[:20], "tsunami": bool(pr.get("tsunami")),
+                        "alert": str(pr.get("alert") or "")[:10] or None,
+                        "url": url if url.startswith("https://earthquake.usgs.gov/") else None})
+        except (TypeError, ValueError, IndexError, AttributeError):
+            continue
+    out.sort(key=lambda q: -(q["mag"] or 0))
+    gen = (d.get("metadata") or {}).get("generated")
+    return {"source": "USGS Earthquake Hazards Program", "feed": feed, "title": USGS_FEEDS[feed],
+            "generated": _iso_utc(gen / 1000) if isinstance(gen, (int, float)) else None,
+            "count": len(out), "quakes": out[:800]}
+
+
+def ioda_outages(hours: int = 24, _get=None, _now=None) -> dict:
+    """Country-level Internet connectivity drops detected by IODA (Georgia Tech), no key."""
+    import time
+    hours = max(1, min(168, int(hours)))
+    until = int(_now if _now is not None else time.time()) // 600 * 600
+    frm = until - hours * 3600
+    body, e = (_get or _http_get)("https://api.ioda.inetintel.cc.gatech.edu/v2/outages/events?"
+                                  f"from={frm}&until={until}&entityType=country&limit=150", timeout=20, limit=6000000)
+    if e: return {"error": e}
+    try: events = json.loads(body.decode("utf-8")).get("data") or []
+    except (ValueError, UnicodeDecodeError, AttributeError): return {"error": "IODA sent an unreadable answer."}
+    isos, best = _globe_isos(), {}
+    for ev in events:
+        try:
+            iso = str(ev.get("location") or "").split("/")[1].upper()
+            start, dur, score = int(ev["start"]), int(ev.get("duration") or 0), float(ev.get("score") or 0)
+        except (IndexError, KeyError, TypeError, ValueError, AttributeError):
+            continue
+        # long-running events are mostly measurement artefacts or chronic conditions; weak ones are noise
+        if iso not in isos or score < 5000 or start < frm - 2 * 86400: continue
+        if iso not in best or score > best[iso][2]: best[iso] = (ev, start, score, dur)
+    out = []
+    for iso, (ev, start, score, dur) in best.items():
+        end = start + dur
+        out.append({"country": iso, "name": str(ev.get("location_name") or iso)[:80], "start": _iso_utc(start),
+                    "end": _iso_utc(end) if end < until - 600 else None, "minutes": max(0, dur // 60),
+                    "score": int(score), "url": f"https://ioda.inetintel.cc.gatech.edu/country/{iso}"})
+    out.sort(key=lambda o: -o["score"])
+    return {"source": "IODA, Georgia Tech Internet Intelligence Lab", "hours": hours, "count": len(out), "outages": out}
+
+
+# ccTLDs that are mostly used for their letters rather than their country
+_GENERIC_CCTLDS = frozenset("io co ai me tv cc ws fm gg ly to sh ac la gl vc tk ml ga cf gq nu so am im st su".split())
+
+
+def ransomlook_recent(limit: int = 300, _get=None) -> dict:
+    """The latest posts on ransomware leak sites, as collected by RansomLook (no key). These are CLAIMS."""
+    body, e = (_get or _http_get)("https://www.ransomlook.io/api/recent", timeout=20, limit=8000000)
+    if e: return {"error": e}
+    try: posts = json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError): return {"error": "RansomLook sent an unreadable answer."}
+    if not isinstance(posts, list): return {"error": "RansomLook sent an unexpected answer."}
+    isos, out = _globe_isos(), []
+    for p in posts:
+        if not isinstance(p, dict): continue
+        title = re.sub(r"\s+", " ", str(p.get("post_title") or "")).strip()
+        group = str(p.get("group_name") or "").strip()
+        if len(title) <= 2 or not group: continue
+        domain = title.lower() if re.fullmatch(r"(?i)[a-z0-9-]+(\.[a-z0-9-]+)+", title) else None
+        country = None
+        if domain:
+            tld = domain.rsplit(".", 1)[1]
+            cc = "GB" if tld == "uk" else tld.upper()
+            if len(tld) == 2 and tld not in _GENERIC_CCTLDS and cc in isos: country = cc
+        out.append({"victim": title[:160], "group": group[:80], "discovered": str(p.get("discovered") or "")[:19],
+                    "domain": domain, "country": country,
+                    "url": "https://www.ransomlook.io/group/" + urllib.parse.quote(group, safe="")})
+        if len(out) >= limit: break
+    return {"source": "RansomLook (ransomware leak-site monitoring)", "count": len(out),
+            "placed": sum(1 for c in out if c["country"]), "claims": out}
+
+
 def _http_get(url: str, timeout: float = 25.0, limit: int = 8000000, cache: bool = True, headers: Optional[dict] = None,
               retries: int = 2):
     """GET a fixed public HTTPS service -> (body, None) or (None, reason). Never raises.
@@ -9986,6 +10218,104 @@ details .item a{color:var(--accent);font-size:13px;overflow-wrap:anywhere;text-d
 details .item a:hover{text-decoration:underline}
 
 footer{color:var(--faint);font-size:12px;margin-top:36px;padding-top:16px;border-top:1px solid var(--line)}
+.foot-links{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:10px}
+/* ── globe ── */
+.globe-stage{position:relative;height:min(76vh,740px);min-height:440px;border:1px solid var(--line);border-radius:18px;overflow:hidden;isolation:isolate;
+  margin:4px 0 14px;touch-action:none;user-select:none;-webkit-user-select:none;
+  background:radial-gradient(70% 75% at 50% 48%,color-mix(in srgb,var(--accent) 10%,var(--bg)) 0%,var(--bg) 70%)}
+.globe-stage::before{content:"";position:absolute;inset:0;z-index:-1;opacity:.5;pointer-events:none;
+  background-image:radial-gradient(1px 1px at 8% 12%,var(--text),transparent 60%),radial-gradient(1px 1px at 22% 78%,var(--mute),transparent 60%),
+  radial-gradient(1.2px 1.2px at 37% 30%,var(--text),transparent 60%),radial-gradient(1px 1px at 63% 9%,var(--mute),transparent 60%),
+  radial-gradient(1px 1px at 81% 64%,var(--text),transparent 60%),radial-gradient(1.3px 1.3px at 93% 22%,var(--mute),transparent 60%),
+  radial-gradient(1px 1px at 55% 90%,var(--mute),transparent 60%),radial-gradient(1px 1px at 12% 52%,var(--text),transparent 60%);
+  background-size:340px 300px}
+html[data-theme=light] .globe-stage::before,html[data-theme=sepia] .globe-stage::before{opacity:0}
+.globe-stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#globe-ov{cursor:grab;outline:none}#globe-ov.dragging{cursor:grabbing}#globe-ov.pointing{cursor:pointer}
+#globe-ov:focus-visible{box-shadow:inset 0 0 0 2px var(--accent);border-radius:18px}
+.globe-glass{background:color-mix(in srgb,var(--surface) 74%,transparent);-webkit-backdrop-filter:blur(12px) saturate(1.3);backdrop-filter:blur(12px) saturate(1.3);
+  border:1px solid color-mix(in srgb,var(--line-strong) 75%,transparent);border-radius:12px;box-shadow:0 12px 32px -20px rgba(0,0,0,.75)}
+.globe-loading{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute);font-size:13px;z-index:1;pointer-events:none}
+.globe-loading span{padding:8px 14px;border:1px solid var(--line);border-radius:99px;background:var(--surface);animation:pulse 1.4s ease-in-out infinite}
+.globe-hud{position:absolute;z-index:2;pointer-events:none}.globe-hud > *{pointer-events:auto}
+.globe-hud-tl{top:14px;left:14px;display:flex;flex-direction:column;gap:8px;width:min(272px,calc(100% - 80px))}
+.globe-clock{padding:8px 12px;font:600 12.5px/1.45 var(--mono);color:var(--text);letter-spacing:.02em}
+.globe-clock small{display:block;color:var(--mute);font-weight:500;font-size:11.5px}
+.globe-layers{padding:4px 6px 6px}
+.globe-layers summary{list-style:none;cursor:pointer;padding:6px 8px;font:600 11px/1.4 var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--mute)}
+.globe-layers summary::-webkit-details-marker{display:none}
+.glayer{display:flex;align-items:center;gap:8px;margin:0;padding:6px 8px;border-radius:8px;color:var(--text);font-size:13px;font-weight:500;cursor:pointer;animation:none;position:relative}
+.glayer:hover{background:var(--accent-soft)}
+.glayer input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
+.glayer .sw{width:28px;height:16px;border-radius:99px;background:var(--line-strong);position:relative;flex:none;transition:background .2s}
+.glayer .sw::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--mute);transition:transform .2s,background .2s}
+.glayer input:checked + .sw{background:color-mix(in srgb,var(--c) 75%,transparent)}
+.glayer input:checked + .sw::after{transform:translateX(12px);background:#fff}
+.glayer input:focus-visible + .sw{outline:2px solid var(--accent);outline-offset:2px}
+.glayer .dot{width:8px;height:8px;border-radius:50%;background:var(--c);box-shadow:0 0 10px var(--c);flex:none}
+.glayer .dot.hollow{background:none;border:2px solid var(--c);width:9px;height:9px}
+.glayer small{color:var(--faint);font-size:10.5px;font-weight:500;margin-left:auto;white-space:nowrap}
+.glayer b{font:600 11px/1 var(--mono);color:var(--mute);min-width:20px;text-align:right}
+.glayer.loading b::after{content:"…"}
+.globe-hud-tr{top:14px;right:14px;display:flex;flex-direction:column;gap:6px}
+.gbtn{width:38px;height:38px;display:grid;place-items:center;color:var(--text);cursor:pointer;font:600 18px/1 var(--sans,system-ui);padding:0;transition:color .15s,border-color .15s}
+.gbtn:hover{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,transparent)}
+.gbtn[aria-pressed=true]{color:var(--accent)}.gbtn .i{width:17px;height:17px}
+.globe-hud-bl{left:14px;bottom:12px;font-size:12px;color:var(--mute);padding:6px 11px;border-radius:99px}
+.globe-tip{position:absolute;z-index:4;pointer-events:none;padding:7px 11px;font-size:12.5px;line-height:1.4;max-width:280px;color:var(--text)}
+.globe-tip b{display:block;font-weight:600}.globe-tip span{color:var(--mute);font-size:11.5px}
+.globe-panel{position:absolute;z-index:3;top:14px;right:64px;width:min(350px,calc(100% - 92px));max-height:calc(100% - 28px);overflow:auto;padding:16px 18px 14px;
+  animation:gpIn .28s cubic-bezier(.2,.7,.2,1);border-left:3px solid var(--c,var(--accent))}
+@keyframes gpIn{from{opacity:0;transform:translateX(10px)}}
+.globe-panel h3{margin:2px 28px 4px 0;font-size:17px;line-height:1.3;color:var(--text)}
+.gp-kicker{font:600 10.5px/1.4 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--c,var(--accent))}
+.gp-close{position:absolute;top:10px;right:10px;width:28px;height:28px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--mute);cursor:pointer;font-size:16px;line-height:1}
+.gp-close:hover{color:var(--text);border-color:var(--line-strong)}
+.gp-status{display:inline-flex;align-items:center;gap:6px;margin:6px 0 2px;padding:2px 10px;border-radius:99px;font-size:11.5px;font-weight:600;
+  color:var(--c,var(--accent));background:color-mix(in srgb,var(--c,var(--accent)) 14%,transparent);border:1px solid color-mix(in srgb,var(--c,var(--accent)) 40%,transparent)}
+.globe-panel .kv{margin:10px 0 8px;padding:10px 12px;background:transparent}
+.globe-panel p{margin:6px 0;color:var(--mute);font-size:13px;line-height:1.5}
+.globe-panel .acts{margin-top:10px}
+.gp-list{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
+.gp-list li{padding:7px 9px;border:1px solid var(--line);border-radius:9px;font-size:12.5px;color:var(--text)}
+.gp-list li span{display:block;color:var(--mute);font-size:11.5px}
+.globe-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:12px}
+.globe-grid .card{margin:0}
+.globe-add input{width:100%}
+.globe-legend ul{list-style:none;padding:0;margin:6px 0 10px}
+.globe-legend li{display:flex;gap:10px;align-items:flex-start;margin:9px 0;font-size:13px;line-height:1.5;color:var(--mute)}
+.globe-legend li b{color:var(--text)}.globe-legend li > i{width:10px;height:10px;border-radius:50%;margin-top:5px;flex:none;background:var(--c);box-shadow:0 0 8px var(--c)}
+.globe-legend li > i.hollow{background:none;border:2px solid var(--c);box-shadow:none}
+.globe-legend .tag{font-style:normal;margin:0 2px}
+.glist tbody tr{cursor:pointer}.glist tbody tr:hover td{background:var(--accent-soft)}
+.glist td.num{text-align:right}
+.gl-mag{display:inline-block;min-width:34px;padding:0 6px;border-radius:6px;font-weight:700;text-align:center;color:#111;background:var(--c)}
+@media (max-width:700px){
+  .globe-stage{height:min(68vh,560px);min-height:380px;border-radius:14px}
+  .globe-hud-tl{top:10px;left:10px}.globe-hud-tr{top:10px;right:10px}
+  .glayer small{display:none}.globe-hud-bl{display:none}
+  .globe-panel{top:auto;left:10px;right:10px;bottom:10px;width:auto;max-height:58%}
+}
+
+.foot-links a{color:var(--mute)}.foot-links a:hover{color:var(--accent)}
+.foot-links > *:not(:last-child)::after{content:"·";display:inline-block;margin-left:18px;color:var(--faint);text-decoration:none}
+.trust-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin:4px 0 18px}
+.card.trust p code,.np-list + p code,#tab-privacy .desc code{display:inline;padding:1px 6px;font-size:12.5px;border-radius:6px;white-space:nowrap}
+.trust-grid .card{margin:0;display:flex;flex-direction:column;gap:6px}
+.card.trust .cat{margin:0 0 2px;color:var(--accent)}
+.card.trust p{margin:0;color:var(--mute);font-size:13.5px;line-height:1.55}
+.card.trust pre{margin:4px 0 0;font-size:11.5px;max-height:140px;overflow:auto}
+.np-head{margin:22px 0 8px}
+.np-auto{display:inline-flex;align-items:center;gap:6px;color:var(--mute);font-size:13px;margin:0 0 0 auto;white-space:nowrap}
+#tab-privacy .acts{align-items:center}
+.np-more{margin-top:8px}.np-more summary{cursor:pointer;color:var(--mute);font-size:13px}
+.np-off{margin-top:10px}.np-off b{font-size:12px;color:var(--mute);text-transform:uppercase;letter-spacing:.06em}
+.np-list{list-style:none;padding:0;margin:6px 0 0;display:flex;flex-wrap:wrap;gap:6px}
+.np-list a{display:inline-block;padding:3px 10px;border:1px solid var(--line);border-radius:99px;font-size:12.5px;color:var(--text);text-decoration:none}
+.np-list a:hover{border-color:var(--accent);color:var(--accent)}
+.np-online td{white-space:normal;max-width:none;font-family:var(--sans,system-ui)}
+.np-empty{display:flex;gap:12px;align-items:center}.np-empty .i{width:22px;height:22px;color:var(--ok,#3fb950)}
+
 
 /* ── phones ── */
 @media (max-width: 820px){
@@ -10171,6 +10501,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="codec" data-desc="Decode Base64, URL, hex, JWT"><svg class="i"><use href="#i-code"/></svg>Encoding</button>
   <button data-tab="time" data-desc="Unix, FILETIME, dates, time zones"><svg class="i"><use href="#i-clock"/></svg>Timestamp</button>
   <div class="nav-group" data-desc="Verification and evidence">Investigation</div>
+  <button data-tab="globe" data-desc="Live world view: day &amp; night, your findings, earthquakes, outages, ransomware claims"><svg class="i"><use href="#i-globe"/></svg>Globe</button>
   <button data-tab="report" data-desc="Every check on one domain, downloadable report"><svg class="i"><use href="#i-book"/></svg>Full domain report</button>
   <button data-tab="pw" data-desc="Is it strong, and has it leaked anywhere"><svg class="i"><use href="#i-key"/></svg>Password checker</button>
   <button data-tab="mh" data-desc="Where did the email really come from? Phishing signs"><svg class="i"><use href="#i-mailsec"/></svg>Email header</button>
@@ -10195,6 +10526,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="ref" data-desc="Methodology, tools, legal background"><svg class="i"><use href="#i-book"/></svg>Knowledge base</button>
   <button data-tab="export" data-desc="Download dorks as txt / md / csv / json"><svg class="i"><use href="#i-down"/></svg>Export</button>
   <button data-tab="health" data-desc="Are all sources working? Automatic repair"><svg class="i"><use href="#i-pulse"/></svg>System status</button>
+  <button data-tab="privacy" data-desc="Open source, no telemetry, and a live log of every connection"><svg class="i"><use href="#i-lock"/></svg>Privacy &amp; network</button>
   <button data-tab="kb" data-desc="Keyboard shortcuts and quick guide"><svg class="i"><use href="#i-key"/></svg>Keyboard shortcuts</button>
   <button data-tab="ui" data-desc="Dark / light theme, font size, contrast"><svg class="i"><use href="#i-gear"/></svg>Appearance</button>
   <a class="logout" id="logout" href="/logout" hidden><svg class="i"><use href="#i-arrow"/></svg>Log out</a>
@@ -10581,6 +10913,59 @@ nav.side button:hover{padding-left:16px}
   <div id="exif-out"></div>
 </section>
 
+<section id="tab-globe" hidden>
+  <div class="sec-head"><h2>Globe</h2>
+    <p>The world, drawn right here in your browser: country borders from Natural Earth (built in, so no map tiles are downloaded), the real day/night line for this minute, the places your investigation turned up, and live layers you can switch on. Live layers stay off until you turn them on; each one is a single request made by this server, and it shows up in the <a href="#privacy">connection log</a>.</p></div>
+  <div class="globe-stage" id="globe-stage">
+    <canvas id="globe-gl"></canvas>
+    <canvas id="globe-ov" tabindex="0" role="img" aria-label="Interactive globe. Drag or use the arrow keys to rotate, plus and minus to zoom."></canvas>
+    <div class="globe-loading" id="globe-loading"><span>Preparing the map…</span></div>
+    <div class="globe-tip globe-glass" id="globe-tip" hidden></div>
+    <div class="globe-hud globe-hud-tl">
+      <div class="globe-clock globe-glass" id="globe-clock">UTC</div>
+      <details class="globe-layers globe-glass" id="globe-layers" open>
+        <summary>Layers</summary>
+        <label class="glayer" style="--c:#fde68a"><input type="checkbox" id="gl-night" checked><span class="sw"></span><span class="dot"></span>Day &amp; night<small>computed</small></label>
+        <label class="glayer" style="--c:var(--accent)"><input type="checkbox" id="gl-pins" checked><span class="sw"></span><span class="dot"></span>Your pins<small>this browser</small><b id="gl-pins-n">0</b></label>
+        <label class="glayer" style="--c:#fbbf24"><input type="checkbox" id="gl-quakes"><span class="sw"></span><span class="dot"></span>Earthquakes<small>USGS · live</small><b id="gl-quakes-n"></b></label>
+        <label class="glayer" style="--c:#f87171"><input type="checkbox" id="gl-outages"><span class="sw"></span><span class="dot"></span>Internet outages<small>IODA · live</small><b id="gl-outages-n"></b></label>
+        <label class="glayer" style="--c:#fb923c"><input type="checkbox" id="gl-claims"><span class="sw"></span><span class="dot hollow"></span>Ransomware claims<small>RansomLook · live</small><b id="gl-claims-n"></b></label>
+      </details>
+    </div>
+    <div class="globe-hud globe-hud-tr">
+      <button type="button" class="gbtn globe-glass" id="globe-zin" aria-label="Zoom in" title="Zoom in (+)">+</button>
+      <button type="button" class="gbtn globe-glass" id="globe-zout" aria-label="Zoom out" title="Zoom out (−)">−</button>
+      <button type="button" class="gbtn globe-glass" id="globe-spin" aria-pressed="true" aria-label="Auto-rotate" title="Auto-rotate"><svg class="i"><use href="#i-arrow"/></svg></button>
+      <button type="button" class="gbtn globe-glass" id="globe-home" aria-label="Reset view" title="Reset view"><svg class="i"><use href="#i-home"/></svg></button>
+    </div>
+    <div class="globe-hud globe-hud-bl globe-glass" id="globe-status">Drag to rotate · scroll or pinch to zoom · click a pin or a country</div>
+    <aside class="globe-panel globe-glass" id="globe-panel" hidden></aside>
+  </div>
+  <p class="msg" id="globe-msg"></p>
+  <div class="globe-grid">
+    <div class="card"><div class="cat"><svg class="i"><use href="#i-pin"/></svg>Add a pin</div>
+      <form id="globe-add" class="globe-add">
+        <label for="globe-add-q">Coordinates or a country</label>
+        <input id="globe-add-q" autocomplete="off" spellcheck="false" placeholder="47.4979, 19.0402 · Hungary · HU">
+        <label for="globe-add-l">Label (optional)</label>
+        <input id="globe-add-l" autocomplete="off" placeholder="What is here?">
+        <div class="acts"><button class="btn primary" type="submit">Add pin</button><button class="btn" type="button" id="globe-export">Export GeoJSON</button><button class="btn" type="button" id="globe-clear">Remove all pins</button></div>
+      </form>
+      <p class="desc">Tools add pins too: look for <b>Show on globe</b> in Coordinates, EXIF, Sun &amp; shadow, Phone number and IBAN. Pins are kept in this browser only.</p></div>
+    <div class="card globe-legend"><div class="cat"><svg class="i"><use href="#i-info"/></svg>What the marks mean</div>
+      <ul>
+        <li style="--c:var(--accent)"><i></i><span><b>Your pin.</b> Exactly where the tool said (coordinates, photo GPS); a dashed ring means country level (phone, IBAN, country name).</span></li>
+        <li style="--c:#fbbf24"><i></i><span><b>Earthquake</b>, sized by magnitude. Measured by seismic networks; USGS marks each one <i class="tag">reviewed</i> or <i class="tag">automatic</i>.</span></li>
+        <li style="--c:#f87171"><i></i><span><b>Internet outage</b> in a country: a drop in measured connectivity. It can be a shutdown, a power or cable cut, or a measurement artefact.</span></li>
+        <li style="--c:#fb923c"><i class="hollow"></i><span><b>Claimed</b> ransomware victim: posted by the attackers, <b>unverified</b>. Placed only when the victim's domain ends in a country code (.de → Germany); the rest are listed, not placed.</span></li>
+      </ul>
+      <label for="gl-quake-feed">Earthquake feed</label>
+      <select id="gl-quake-feed"><option value="2.5_day">M2.5+ · last 24 hours</option><option value="4.5_week">M4.5+ · last 7 days</option><option value="significant_month">Significant · last 30 days</option></select>
+      <p class="desc">No mark is not proof that nothing happened.</p></div>
+  </div>
+  <div id="globe-lists"></div>
+</section>
+
 <section id="tab-report" hidden>
   <div class="sec-head"><h2>Full domain report</h2>
     <p>For a single domain it runs WHOIS, DNS, email security, the website scan, subdomain search and the archive all at once. The result starts with the key findings and can be downloaded as a Markdown report. Public, passive sources only.</p></div>
@@ -10788,6 +11173,38 @@ nav.side button:hover{padding-left:16px}
   <div class="panel"><div class="acts"><button type="button" class="btn primary" id="health-go">Check</button><button type="button" class="btn" id="health-fix">Repair + check</button></div></div>
   <p class="msg" id="health-msg"></p>
   <div id="health-out"></div>
+</section>
+
+<section id="tab-privacy" hidden>
+  <div class="sec-head"><h2>Privacy &amp; network</h2>
+    <p>What this program is, what it sends, and where. You don't have to take our word for it: the log below records every outbound connection this server makes, captured inside the Python runtime, and the source is one readable file.</p></div>
+  <div class="trust-grid">
+    <div class="card trust"><div class="cat"><svg class="i"><use href="#i-code"/></svg>Open source</div>
+      <p>MIT licence. The whole tool is one readable Python file (<code>dork.py</code>). The web interface and every tool in it use only the Python standard library: nothing to install, no binaries, no minified code. (Two optional command-line extras, OCR and clipboard copy, use Tesseract/Pillow or pyperclip if you have them.) Read it, diff it, run it in a sandbox.</p>
+      <p><a href="https://github.com/kicsiafaszom6-tech/osint-dork-generator" target="_blank" rel="noopener noreferrer">github.com/kicsiafaszom6-tech/osint-dork-generator</a></p></div>
+    <div class="card trust"><div class="cat"><svg class="i"><use href="#i-eye"/></svg>No telemetry</div>
+      <p>No analytics, no accounts, no tracking, no "phone home". The server listens on 127.0.0.1 only unless you choose otherwise. Settings, notes and favourites stay in your browser's local storage. It checks for updates only when you run <code>--check-update</code>.</p></div>
+    <div class="card trust"><div class="cat"><svg class="i"><use href="#i-shield"/></svg>Locked down by the browser</div>
+      <p>This page loads nothing from other sites: no CDN scripts, fonts, images or trackers. The browser enforces that with this Content-Security-Policy, so the page can only talk to this local server:</p>
+      <pre class="wrap" id="np-csp">…</pre></div>
+    <div class="card trust"><div class="cat"><svg class="i"><use href="#i-pulse"/></svg>Every connection logged</div>
+      <p>A Python audit hook (PEP 578) on <code>socket.connect</code> sits underneath urllib, http.client, TLS and raw sockets, so no code path can skip it. The log is kept in memory only, and it resets when the server restarts.</p></div>
+  </div>
+
+  <div class="cat np-head"><svg class="i"><use href="#i-net"/></svg>Connection log</div>
+  <div class="panel"><div class="acts"><button type="button" class="btn primary" id="np-refresh">Refresh</button><button type="button" class="btn" id="np-clear">Clear log</button>
+    <label class="np-auto"><input type="checkbox" id="np-auto"> Auto-refresh (5 s)</label></div></div>
+  <p class="msg" id="np-msg"></p>
+  <div id="np-out"></div>
+
+  <div class="cat np-head"><svg class="i"><use href="#i-globe"/></svg>Tools that go online, and what they send</div>
+  <div class="card"><div class="dtable-wrap"><table class="dtable np-online"><thead><tr><th>Tool</th><th>Contacts</th><th>Sends</th></tr></thead><tbody><tr><td>DNS records, Email security, Email address check</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>the domain name</td></tr><tr><td>WHOIS / RDAP</td><td>rdap.org</td><td>the domain or IP address</td></tr><tr><td>Subdomains</td><td>crt.sh (fallback: api.certspotter.com)</td><td>the domain name</td></tr><tr><td>Archive</td><td>web.archive.org</td><td>the domain or URL</td></tr><tr><td>Password checker</td><td>api.pwnedpasswords.com</td><td>only the first 5 characters of the password's SHA-1 hash (k-anonymity), never the password</td></tr><tr><td>Username</td><td>raw.githubusercontent.com (WhatsMyName site list), then each listed site</td><td>the username, to each site</td></tr><tr><td>Website scanner, robots.txt, Favicon fingerprint, TLS certificate</td><td>the site you enter, directly</td><td>ordinary requests, like a browser would</td></tr><tr><td>Website scanner screenshot</td><td>s.wordpress.com (mShots), fallback image.thum.io</td><td>the page URL</td></tr><tr><td>Subdomain takeover</td><td>certificate logs and DNS (as above), then each subdomain directly</td><td>the domain; ordinary requests to its subdomains</td></tr><tr><td>Full domain report</td><td>all of the services above for one domain, plus the site itself</td><td>the domain name</td></tr><tr><td>Globe: Earthquakes layer (only when switched on)</td><td>earthquake.usgs.gov</td><td>nothing; it downloads the public feed</td></tr><tr><td>Globe: Internet outages layer (only when switched on)</td><td>api.ioda.inetintel.cc.gatech.edu</td><td>only the time window (last 24 hours)</td></tr><tr><td>Globe: Ransomware claims layer (only when switched on)</td><td>www.ransomlook.io</td><td>nothing; it downloads the public list of recent posts</td></tr><tr><td>System status (only when you press Check)</td><td>the services above, archive.org, raw.githubusercontent.com</td><td>fixed test queries about example.com</td></tr><tr><td>Self-update (command line only: --check-update / --update)</td><td>raw.githubusercontent.com (this repository)</td><td>nothing; it downloads dork.py</td></tr></tbody></table></div>
+    <p class="desc">Nothing is sent anywhere else. The connection log above shows each of these as it happens.</p></div>
+
+  <div class="cat np-head"><svg class="i"><use href="#i-lock"/></svg>Tools that never touch the network</div>
+  <div class="card"><p class="desc">The test suite runs each of these with real input and checks that it opens zero connections. Uploaded files are analysed in memory on this machine and are not stored.</p>
+    <div class="np-off"><b>File forensics</b><ul class="np-list"><li data-offline="pe"><a href="#pe">PE analyzer</a></li><li data-offline="lnk"><a href="#lnk">LNK analyzer</a></li><li data-offline="pcap"><a href="#pcap">PCAP analyzer</a></li><li data-offline="document"><a href="#document">Document analyzer</a></li><li data-offline="sqlite"><a href="#sqlite">SQLite inspector</a></li><li data-offline="regf"><a href="#regf">Registry hive</a></li><li data-offline="yara"><a href="#yara">YARA scanner</a></li><li data-offline="evtx"><a href="#evtx">Event log (EVTX)</a></li></ul></div>
+    <div class="np-off"><b>Text, data &amp; dorks</b><ul class="np-list"><li data-offline="iocs"><a href="#ioc">IOC extractor</a></li><li data-offline="psdeobf"><a href="#psdeobf">PowerShell deobfuscator</a></li><li data-offline="hunt"><a href="#hunt">Hunting queries</a></li><li data-offline="weblog"><a href="#weblog">Web log analyzer</a></li><li data-offline="url"><a href="#url">URL analyzer</a></li><li data-offline="mailheaders"><a href="#mh">Email header</a></li><li data-offline="hash"><a href="#hash">Hash</a></li><li data-offline="encode"><a href="#codec">Encoding</a></li><li data-offline="time"><a href="#time">Timestamp</a></li><li data-offline="idtime"><a href="#idt">ID → timestamp</a></li><li data-offline="textinspect"><a href="#txt">Hidden text</a></li><li data-offline="useragent"><a href="#ua">User-Agent</a></li><li data-offline="ip"><a href="#ip">IP / CIDR</a></li><li data-offline="phone"><a href="#phone">Phone number</a></li><li data-offline="iban"><a href="#iban">IBAN</a></li><li data-offline="crypto"><a href="#crypto">Crypto address</a></li><li data-offline="geo"><a href="#geo">Coordinates</a></li><li data-offline="sun"><a href="#sun">Sun &amp; shadow</a></li><li data-offline="typo"><a href="#typo">Typosquatting</a></li><li data-offline="puzzle"><a href="#pz">Cipher cracker</a></li><li data-offline="runes"><a href="#rune">Runes</a></li><li data-offline="recon"><a href="#recon">Domain recon (links)</a></li><li data-offline="globe-data"><a href="#globe">Globe (map, day &amp; night, your pins)</a></li><li data-offline="dorks"><a href="#dorks">Dork library</a></li><li data-offline="build"><a href="#build">Builder</a></li><li data-offline="lint"><a href="#build">Dork linter</a></li></ul></div></div>
 </section>
 
 <section id="tab-ui" hidden>
@@ -11010,6 +11427,7 @@ nav.side button:hover{padding-left:16px}
 <footer>
   <div class="note"><svg class="i"><use href="#i-info"/></svg>
     <span>For educational use only, or on systems you are authorized to test.</span></div>
+  <div class="foot-links"><span>Open source (MIT)</span><a href="https://github.com/kicsiafaszom6-tech/osint-dork-generator" target="_blank" rel="noopener noreferrer">Source code</a><span>No telemetry</span><a href="#privacy">Privacy &amp; network</a></div>
 </footer>
 </main>
 </div>
@@ -11691,7 +12109,8 @@ function renderGeo(d, out) {
   }
   for (const p of d.points) {
     out.appendChild(kv([["Decimal", p.decimal], ["Deg-min-sec", p.dms], ["Plus Code", p.plus]]));
-    const a = el("div", "acts"); a.append(copyBtn(p.decimal), noteBtn(`Coordinate: ${p.decimal} (${p.dms}, ${p.plus})`)); out.appendChild(a);
+    const a = el("div", "acts"); a.append(copyBtn(p.decimal), noteBtn(`Coordinate: ${p.decimal} (${p.dms}, ${p.plus})`),
+      globeBtn({lat: p.lat, lon: p.lon, label: "Coordinate " + p.decimal, src: "Coordinates"})); out.appendChild(a);
     links(out, "Maps – " + p.decimal, p.links);
   }
 }
@@ -11705,7 +12124,9 @@ function renderIban(d, out) {
   out.appendChild(el("p", d.valid ? "msg okmsg" : "msg", d.valid ? "Valid IBAN." : "INVALID IBAN."));
   out.appendChild(kv([["IBAN", d.pretty], ["Country", d.country], ["Bank", d.bank], ["Account number", d.account]]));
   if (d.notes.length) listCard(out, "Notes", d.notes, d.valid ? "warn" : "error");
-  const a = el("div", "acts"); a.append(copyBtn(d.iban), noteBtn(`IBAN: ${d.pretty} (${d.valid ? "valid" : "INVALID"}${d.bank ? ", " + d.bank : ""})`)); out.appendChild(a);
+  const a = el("div", "acts"); a.append(copyBtn(d.iban), noteBtn(`IBAN: ${d.pretty} (${d.valid ? "valid" : "INVALID"}${d.bank ? ", " + d.bank : ""})`));
+  if (d.valid && /^[A-Z]{2}/.test(d.iban)) a.appendChild(globeBtn({iso: d.iban.slice(0, 2), label: "IBAN " + d.pretty, src: "IBAN"}));
+  out.appendChild(a);
 }
 function renderUa(d, out) {
   if (d.bot) out.appendChild(el("p", "msg", "Not a human: " + d.bot));
@@ -12039,6 +12460,772 @@ async function healthCheck(fix) {
     listCard(out, "Tanácsok", d.advice, "warn");
   } catch (e) { if (!stale("health", t)) { msg.className = "msg"; msg.textContent = e.message; } }
   finally { if (!stale("health", t)) $("health-go").disabled = $("health-fix").disabled = false; }
+}
+
+// ── privacy & network: the live log of outbound connections (from the server's audit hook) ──
+let npTimer = null;
+function npCell(tr, text, cls) { const td = el("td", cls || "", text); td.title = text; tr.appendChild(td); return td; }
+function npTable(cols, rows) {
+  const w = el("div", "dtable-wrap"), tb = el("table", "dtable"), th = el("thead"), hr = el("tr"), body = el("tbody");
+  cols.forEach((c) => hr.appendChild(el("th", "", c))); th.appendChild(hr);
+  rows.forEach((r) => { const tr = el("tr"); r.forEach((v) => npCell(tr, String(v))); body.appendChild(tr); });
+  tb.append(th, body); w.appendChild(tb); return w;
+}
+function npRender(d) {
+  const out = $("np-out"), msg = $("np-msg");
+  $("np-csp").textContent = d.csp || "";
+  out.replaceChildren();
+  if (!d.logging) { msg.className = "msg"; msg.textContent = "Connection logging is not active in this process."; return; }
+  msg.className = "msg okmsg"; msg.textContent = "";
+  const st = el("div", "stats");
+  st.append(stat(d.total, d.total === 1 ? "connection" : "connections"), stat(d.hosts.length, d.hosts.length === 1 ? "host" : "hosts"),
+            stat(d.since ? d.since.slice(11, 16) + " UTC" : "–", "logging since"));
+  out.appendChild(st);
+  if (!d.total) {
+    const c = el("div", "card np-empty"), ic = icon("#i-lock"), tx = el("div");
+    tx.append(el("b", "", "No outbound connections since " + (d.since || "start") + "."),
+              el("p", "desc", "Offline tools (hashes, file forensics, decoders …) never appear here. Online lookups show up the moment they run."));
+    c.append(ic, tx); out.appendChild(c); return;
+  }
+  out.appendChild(el("div", "cat", "Hosts contacted"));
+  const hc = el("div", "card");
+  hc.appendChild(npTable(["Host", "IP addresses", "Port", "Via proxy", "Count", "Last", "Tool"],
+    d.hosts.map((h) => [h.host, h.ips.join(", "), h.ports.join(", "), h.via.join(", ") || "–", h.count, h.last.slice(11, 19), h.tools.join(", ")])));
+  out.appendChild(hc);
+  out.appendChild(el("div", "cat", "Recent connections (newest first)"));
+  const rc = el("div", "card"), cols = ["Time (UTC)", "Host", "Address", "Via proxy", "Tool"];
+  const rows = d.recent.map((r) => [r.time.slice(11, 19), r.host, (r.ip.includes(":") ? `[${r.ip}]` : r.ip) + ":" + r.port, r.via || "–", r.tool]);
+  rc.appendChild(npTable(cols, rows.slice(0, 12)));
+  if (rows.length > 12) {
+    const more = el("details", "np-more");
+    more.append(el("summary", "", `Show ${rows.length - 12} more`), npTable(cols, rows.slice(12)));
+    rc.appendChild(more);
+  }
+  out.appendChild(rc);
+}
+async function loadNetlog(quiet) {
+  const t = ticket("np");
+  if (!quiet) { $("np-msg").className = "msg okmsg"; $("np-msg").textContent = "Loading…"; }
+  try { const d = await api("/api/netlog"); if (!stale("np", t)) npRender(d); }
+  catch (e) { if (!stale("np", t)) { $("np-msg").className = "msg"; $("np-msg").textContent = e.message; } }
+}
+async function clearNetlog() {
+  const t = ticket("np");
+  try {
+    const r = await fetch("/api/netlog-clear", {method: "POST", headers: {"Accept": "application/json"}, body: ""});
+    const d = await r.json().catch(() => ({error: "Bad response from the server."}));
+    if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+    if (!stale("np", t)) npRender(d);
+  } catch (e) { if (!stale("np", t)) { $("np-msg").className = "msg"; $("np-msg").textContent = e.message; } }
+}
+function npAuto(on) {
+  if (npTimer) { clearInterval(npTimer); npTimer = null; }
+  if (on) npTimer = setInterval(() => { if ($("tab-privacy").hidden) npAuto(false), $("np-auto").checked = false; else loadNetlog(true); }, 5000);
+}
+
+// ── globe: a self-contained WebGL globe (2D-canvas fallback). Natural Earth borders (built in), the real ──
+// ── day/night line, your pins, and opt-in live layers: USGS earthquakes, IODA outages, RansomLook claims ──
+const GLOBE_KEY = "osint-globe-pins", D2R = Math.PI / 180;
+const GL = {countries: [], byIso: {}, ids: null, W: 0, H: 0, loading: null, ready: false, failed: false,
+  lon: Math.max(-150, Math.min(150, -new Date().getTimezoneOffset() / 4)), lat: 22, zoom: 1, vlon: 0, vlat: 0,
+  spin: true, drag: null, ptrs: new Map(), pinch: null, fly: null, raf: 0, last: 0, tick: 0,
+  pins: [], quakes: null, outages: null, claims: null, claimsBy: {}, show: {night: true, pins: true, quakes: false, outages: false, claims: false},
+  sel: null, hoverId: 0, hits: [], focus: null, r: null, ctx2d: null, cv: null, ov: null, pal: null, R: 1, cx: 0, cy: 0, dpr: 1, cpuAt: 0, cpuKey: ""};
+const gbReduced = () => document.documentElement.dataset.motion === "reduce" || matchMedia("(prefers-reduced-motion: reduce)").matches;
+const gbMix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+const gbCss = (c, a) => `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a === undefined ? 1 : a})`;
+function gbColor(c) {
+  const x = gbColor.x || (gbColor.x = document.createElement("canvas").getContext("2d", {willReadFrequently: true}));
+  x.clearRect(0, 0, 1, 1); x.fillStyle = "#000"; x.fillStyle = c; x.fillRect(0, 0, 1, 1);
+  const d = x.getImageData(0, 0, 1, 1).data; return [d[0] / 255, d[1] / 255, d[2] / 255];
+}
+function gbPalette() {
+  const cs = getComputedStyle(document.documentElement), v = (n, f) => gbColor(cs.getPropertyValue(n).trim() || f);
+  const bg = v("--bg", "#0b1017"), sf = v("--surface-2", "#16202c"), ac = v("--accent", "#38bdf8"), tx = v("--text", "#e6edf5");
+  const light = bg[0] * .3 + bg[1] * .59 + bg[2] * .11 > .5;
+  const P = light
+    ? {ocean: gbMix(bg, ac, .22), ocean2: gbMix(bg, ac, .38), land: gbMix([1, 1, 1], bg, .35), border: gbMix(tx, bg, .5), grid: gbMix(ac, tx, .2), dark: .62}
+    : {ocean: gbMix(bg, ac, .08), ocean2: gbMix(bg, [0, 0, 0], .45), land: gbMix(gbMix(sf, ac, .26), [1, 1, 1], .06), border: gbMix(ac, tx, .45), grid: ac, dark: .36};
+  return Object.assign(P, {light, glow: ac, ac, tx, bg, quake: [.984, .749, .141], quake2: [.973, .443, .443], out: [.973, .443, .443], claim: [.984, .573, .235]});
+}
+// rotation: world = M · view, M = Ry(lon) · Rx(−lat) (row-major)
+function gbRot(lon, lat) {
+  const a = lon * D2R, b = -lat * D2R, ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
+  return [ca, sa * sb, sa * cb, 0, cb, -sb, -sa, ca * sb, ca * cb];
+}
+function gbProj(lat, lon, M, h) {
+  const a = lat * D2R, b = lon * D2R, ca = Math.cos(a), wx = ca * Math.sin(b), wy = Math.sin(a), wz = ca * Math.cos(b), k = 1 + (h || 0);
+  const nx = M[0] * wx + M[3] * wy + M[6] * wz, ny = M[1] * wx + M[4] * wy + M[7] * wz, nz = M[2] * wx + M[5] * wy + M[8] * wz;
+  return [GL.cx + nx * k * GL.R, GL.cy - ny * k * GL.R, nz, (nx * nx + ny * ny) * k * k];
+}
+function gbUnproj(x, y) {
+  const px = (x - GL.cx) / GL.R, py = -(y - GL.cy) / GL.R, r2 = px * px + py * py;
+  if (r2 > 1) return null;
+  const nz = Math.sqrt(1 - r2), M = gbRot(GL.lon, GL.lat);
+  const wx = M[0] * px + M[1] * py + M[2] * nz, wy = M[3] * px + M[4] * py + M[5] * nz, wz = M[6] * px + M[7] * py + M[8] * nz;
+  return [Math.asin(Math.max(-1, Math.min(1, wy))) / D2R, Math.atan2(wx, wz) / D2R];
+}
+function gbIdAt(lat, lon) {
+  if (!GL.ids) return 0;
+  const x = ((Math.floor((lon + 180) / 360 * GL.W) % GL.W) + GL.W) % GL.W, y = Math.max(0, Math.min(GL.H - 1, Math.floor((90 - lat) / 180 * GL.H)));
+  return GL.ids[y * GL.W + x];
+}
+// where the sun is overhead right now (accurate to a fraction of a degree, plenty for a day/night line)
+function gbSun(ms) {
+  const n = ms / 864e5 - 10957.5, L = (280.460 + 0.9856474 * n) % 360, g = ((357.528 + 0.9856003 * n) % 360) * D2R;
+  const lam = (L + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * D2R, eps = (23.439 - 4e-7 * n) * D2R;
+  const dec = Math.asin(Math.sin(eps) * Math.sin(lam)), ra = Math.atan2(Math.cos(eps) * Math.sin(lam), Math.cos(lam));
+  let lon = (ra / D2R - (280.46061837 + 360.98564736629 * n)) % 360;
+  if (lon < -180) lon += 360; if (lon > 180) lon -= 360;
+  return [dec / D2R, lon];
+}
+function gbSunVec() { const [la, lo] = gbSun(Date.now()), c = Math.cos(la * D2R); return [c * Math.sin(lo * D2R), Math.sin(la * D2R), c * Math.cos(lo * D2R)]; }
+const gbFmtLL = (la, lo) => `${Math.abs(la).toFixed(1)}°${la >= 0 ? "N" : "S"} ${Math.abs(lo).toFixed(1)}°${lo >= 0 ? "E" : "W"}`;
+
+// ── data: the built-in map ──
+function gbDecode(d) {
+  const bin = atob(d.p); let i = 0;
+  const rd = () => { let r = 0, s = 1, b; do { b = bin.charCodeAt(i++); r += (b & 127) * s; s *= 128; } while (b & 128); return r % 2 ? -(r + 1) / 2 : r / 2; };
+  GL.countries = d.c.map(([name, iso, lx, ly, lens], idx) => {
+    let x0 = 180, y0 = 90, x1 = -180, y1 = -90;
+    const rings = lens.map((len) => {
+      const r = new Float32Array(len * 2); let x = 0, y = 0;
+      for (let k = 0; k < len; k++) {
+        x += rd(); y += rd(); const lo = x / d.q, la = y / d.q; r[2 * k] = lo; r[2 * k + 1] = la;
+        if (lo < x0) x0 = lo; if (lo > x1) x1 = lo; if (la < y0) y0 = la; if (la > y1) y1 = la;
+      }
+      return r;
+    });
+    return {name, iso, lx, ly, rings, idx, bb: [x0, y0, x1, y1]};
+  });
+  GL.byIso = {};
+  GL.countries.forEach((c) => { if (c.iso) GL.byIso[c.iso] = c; });
+}
+function gbFindCountry(q) {
+  q = String(q || "").trim(); if (!q) return null;
+  if (/^[A-Za-z]{2}$/.test(q) && GL.byIso[q.toUpperCase()]) return GL.byIso[q.toUpperCase()];
+  const l = q.toLowerCase().replace(/^the /, ""), alias = {"united states": "US", usa: "US", "united kingdom": "GB", uk: "GB", russia: "RU", "czech republic": "CZ", "south korea": "KR", "north korea": "KP"};
+  if (alias[l] && GL.byIso[alias[l]]) return GL.byIso[alias[l]];
+  return GL.countries.find((c) => c.name.toLowerCase() === l) || GL.countries.find((c) => c.name.toLowerCase().startsWith(l)) ||
+         GL.countries.find((c) => l.length > 3 && (c.name.toLowerCase().includes(l) || l.includes(c.name.toLowerCase()))) || null;
+}
+// rasterise every country (even-odd scanline fill) into an id map, then derive land + border/coast masks
+function gbRaster(W, H) {
+  const ids = new Uint8Array(W * H), xs = [];
+  GL.countries.forEach((c, ci) => {
+    const id = ci + 1, E = []; let ymin = H, ymax = 0;
+    for (const r of c.rings) {
+      const n = r.length / 2;
+      for (let k = 0; k < n; k++) {
+        const j = (k + 1) % n, ax = (r[2 * k] + 180) / 360 * W, ay = (90 - r[2 * k + 1]) / 180 * H, bx = (r[2 * j] + 180) / 360 * W, by = (90 - r[2 * j + 1]) / 180 * H;
+        if (ay === by) continue;
+        E.push(ax, ay, bx, by); ymin = Math.min(ymin, ay, by); ymax = Math.max(ymax, ay, by);
+      }
+    }
+    for (let y = Math.max(0, Math.floor(ymin)); y <= Math.min(H - 1, Math.ceil(ymax)); y++) {
+      const sy = y + 0.5; xs.length = 0;
+      for (let e = 0; e < E.length; e += 4) {
+        const ay = E[e + 1], by = E[e + 3];
+        if ((ay <= sy) !== (by <= sy)) xs.push(E[e] + (sy - ay) / (by - ay) * (E[e + 2] - E[e]));
+      }
+      xs.sort((a, b) => a - b);
+      for (let k = 0; k + 1 < xs.length; k += 2) {
+        const a = Math.max(0, Math.ceil(xs[k] - 0.5)), b = Math.min(W - 1, Math.floor(xs[k + 1] - 0.5)), row = y * W;
+        for (let x = a; x <= b; x++) ids[row + x] = id;
+      }
+    }
+  });
+  const mask = new Uint8Array(W * H * 2);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x, v = ids[i]; if (!v) continue;
+      mask[2 * i] = 255;
+      const rt = ids[y * W + (x + 1) % W], lt = ids[y * W + (x + W - 1) % W], dn = y + 1 < H ? ids[i + W] : v, up = y > 0 ? ids[i - W] : v;
+      if ((rt && rt !== v) || (dn && dn !== v)) mask[2 * i + 1] = 255;          // border between two countries
+      else if (!rt || !lt || !dn || !up) mask[2 * i + 1] = 150;                  // coastline
+    }
+  }
+  GL.ids = ids; GL.W = W; GL.H = H;
+  return mask;
+}
+
+// ── rendering ──
+const G_VS = "attribute vec2 a;varying vec2 v;void main(){v=a;gl_Position=vec4(a,0.,1.);}";
+const G_FS = `precision highp float;varying vec2 v;
+uniform mat3 uRot;uniform vec3 uSun,uView;uniform vec2 uScale;uniform float uPx,uNight,uDark,uHover,uSel;
+uniform sampler2D uMask,uIds,uLut;uniform vec3 uOcean,uOcean2,uLand,uBorder,uGrid,uGlow;
+const float PI=3.14159265;
+float gl1(float d,float s,float w){float m=abs(d-s*floor(d/s+.5));return 1.-smoothstep(0.,w,m);}
+void main(){
+ vec2 p=v*uScale;float r=length(p);
+ float halo=exp(-max(r-1.,0.)*6.5)*smoothstep(1.5,1.,r)*.55;
+ vec4 outer=vec4(uGlow*halo,halo);
+ if(r>1.){gl_FragColor=outer;return;}
+ float edge=smoothstep(1.,1.-uPx*1.6,r);
+ vec3 n=vec3(p,sqrt(max(0.,1.-r*r)));vec3 w=uRot*n;
+ float lat=asin(clamp(w.y,-1.,1.)),lon=atan(w.x,w.z);
+ vec2 uv=vec2(lon/(2.*PI)+.5,.5-lat/PI);
+ vec4 m=texture2D(uMask,uv);float id=floor(texture2D(uIds,uv).r*255.+.5);
+ vec4 tint=texture2D(uLut,vec2((id+.5)/256.,.5));
+ float land=m.r;
+ vec3 col=mix(mix(uOcean,uOcean2,pow(1.-n.z,1.3)),uLand,land);
+ col=mix(col,tint.rgb,tint.a*step(.5,land));
+ float hl=(id>.5&&abs(id-uHover)<.5)?1.:0.;float sl=(id>.5&&abs(id-uSel)<.5)?1.:0.;
+ col=mix(col,uGlow,hl*.14+sl*.24);
+ float ld=degrees(lat),od=degrees(lon),gw=57.3*uPx*.9;
+ float g=max(gl1(ld,15.,gw),gl1(od,15.,gw/max(cos(lat),.08))*smoothstep(89.,76.,abs(ld)));
+ col=mix(col,uGrid,g*(.15-.07*land));
+ col=mix(col,uBorder,m.a*.8);
+ float l=dot(w,uSun),day=smoothstep(-.07,.09,l);
+ vec3 lit=col*(.82+.28*max(l,0.));
+ col=mix(col,mix(col*uDark,lit,day),uNight);
+ col+=vec3(1.,.56,.24)*exp(-l*l*900.)*.06*uNight;
+ col+=vec3(1.)*pow(max(dot(normalize(uSun+uView),w),0.),160.)*(1.-land)*day*uNight*.1;
+ col+=uGlow*pow(1.-n.z,2.6)*.42;
+ gl_FragColor=vec4(col*edge+outer.rgb*(1.-edge),edge+outer.a*(1.-edge));
+}`;
+function gbInitGL(cv, mask) {
+  let gl = null;
+  try { gl = cv.getContext("webgl", {antialias: false, alpha: true, premultipliedAlpha: true}); } catch (_) {}
+  if (!gl) return null;
+  const sh = (t, src) => { const x = gl.createShader(t); gl.shaderSource(x, src); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
+  const pr = gl.createProgram();
+  gl.attachShader(pr, sh(gl.VERTEX_SHADER, G_VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, G_FS)); gl.linkProgram(pr);
+  if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr));
+  gl.useProgram(pr);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const a = gl.getAttribLocation(pr, "a"); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+  const u = {};
+  ["uRot", "uSun", "uView", "uScale", "uPx", "uNight", "uDark", "uHover", "uSel", "uMask", "uIds", "uLut", "uOcean", "uOcean2", "uLand", "uBorder", "uGrid", "uGlow"]
+    .forEach((n) => { u[n] = gl.getUniformLocation(pr, n); });
+  const tex = (unit, fmt, w, h, data, filt, wrap) => {
+    const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, fmt, w, h, 0, fmt, gl.UNSIGNED_BYTE, data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filt); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filt);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return t;
+  };
+  tex(0, gl.LUMINANCE_ALPHA, GL.W, GL.H, mask, gl.LINEAR, gl.REPEAT);
+  tex(1, gl.LUMINANCE, GL.W, GL.H, GL.ids, gl.NEAREST, gl.REPEAT);
+  tex(2, gl.RGBA, 256, 1, new Uint8Array(1024), gl.NEAREST, gl.CLAMP_TO_EDGE);
+  gl.uniform1i(u.uMask, 0); gl.uniform1i(u.uIds, 1); gl.uniform1i(u.uLut, 2);
+  return {gl, u};
+}
+function gbLut() {
+  const d = new Uint8Array(1024), P = GL.pal || gbPalette();
+  const put = (id, c, a) => { if (!id) return; const i = id * 4; if (a * 255 <= d[i + 3]) return; d[i] = c[0] * 255; d[i + 1] = c[1] * 255; d[i + 2] = c[2] * 255; d[i + 3] = a * 255; };
+  if (GL.show.pins) GL.pins.forEach((p) => put(gbIdAt(p.lat, p.lon), P.ac, .2));
+  if (GL.show.claims) Object.keys(GL.claimsBy).forEach((iso) => { const c = GL.byIso[iso]; if (c) put(c.idx + 1, P.claim, Math.min(.42, .16 + GL.claimsBy[iso].length * .04)); });
+  if (GL.show.outages && GL.outages) GL.outages.outages.forEach((o) => { const c = GL.byIso[o.country]; if (c) put(c.idx + 1, P.out, .5); });
+  GL.lut = d;
+  if (GL.r) { const gl = GL.r.gl; gl.activeTexture(gl.TEXTURE2); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, d); }
+  GL.cpuKey = "";
+}
+function gbSelId() { const s = GL.sel; if (!s) return 0; if (s.kind === "country") return s.id; if ((s.kind === "outage" || s.kind === "claims") && GL.byIso[s.iso]) return GL.byIso[s.iso].idx + 1; return 0; }
+function gbDrawGL() {
+  const {gl, u} = GL.r, P = GL.pal, M = gbRot(GL.lon, GL.lat);
+  gl.viewport(0, 0, GL.cv.width, GL.cv.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.uniformMatrix3fv(u.uRot, false, [M[0], M[3], M[6], M[1], M[4], M[7], M[2], M[5], M[8]]);
+  gl.uniform3fv(u.uSun, gbSunVec()); gl.uniform3fv(u.uView, [M[2], M[5], M[8]]);
+  gl.uniform2f(u.uScale, GL.cv.width / 2 / GL.R, GL.cv.height / 2 / GL.R); gl.uniform1f(u.uPx, 1 / GL.R);
+  gl.uniform1f(u.uNight, GL.show.night ? 1 : 0); gl.uniform1f(u.uDark, P.dark);
+  gl.uniform1f(u.uHover, GL.hoverId); gl.uniform1f(u.uSel, gbSelId());
+  gl.uniform3fv(u.uOcean, P.ocean); gl.uniform3fv(u.uOcean2, P.ocean2); gl.uniform3fv(u.uLand, P.land);
+  gl.uniform3fv(u.uBorder, P.border); gl.uniform3fv(u.uGrid, P.grid); gl.uniform3fv(u.uGlow, P.glow);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+// no WebGL: the same picture at lower resolution on a 2D canvas, redrawn only when the view changes
+function gbDrawCPU(now) {
+  const key = [GL.lon.toFixed(2), GL.lat.toFixed(2), GL.zoom.toFixed(3), GL.hoverId, gbSelId(), GL.show.night, GL.cv.width, GL.cv.height].join();
+  if (key === GL.cpuKey && now - GL.cpuAt < 30000) return;
+  GL.cpuKey = key; GL.cpuAt = now;
+  const c = GL.ctx2d, cw = GL.cv.width, ch = GL.cv.height, k = Math.max(1, Math.ceil(Math.max(cw, ch) / 480)), w = Math.ceil(cw / k), h = Math.ceil(ch / k);
+  const img = c.createImageData(w, h), D = img.data, P = GL.pal, M = gbRot(GL.lon, GL.lat), S = gbSunVec(), R = GL.R / k, cx = GL.cx / k, cy = GL.cy / k, lut = GL.lut || new Uint8Array(1024);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const px = (x + .5 - cx) / R, py = -(y + .5 - cy) / R, r2 = px * px + py * py, o = 4 * (y * w + x);
+    if (r2 > 1) { const hl = Math.exp(-(Math.sqrt(r2) - 1) * 6.5) * .5 * (r2 < 2.2 ? 1 : 0); D[o] = P.glow[0] * 255; D[o + 1] = P.glow[1] * 255; D[o + 2] = P.glow[2] * 255; D[o + 3] = hl * 255; continue; }
+    const nz = Math.sqrt(1 - r2), wx = M[0] * px + M[1] * py + M[2] * nz, wy = M[3] * px + M[4] * py + M[5] * nz, wz = M[6] * px + M[7] * py + M[8] * nz;
+    const la = Math.asin(wy), lo = Math.atan2(wx, wz), tx = Math.min(GL.W - 1, Math.floor((lo / (2 * Math.PI) + .5) * GL.W)), ty = Math.min(GL.H - 1, Math.floor((.5 - la / Math.PI) * GL.H));
+    const id = GL.ids[ty * GL.W + tx];
+    let col = id ? P.land.slice() : gbMix(P.ocean, P.ocean2, Math.pow(1 - nz, 1.3));
+    if (id && lut[id * 4 + 3]) col = gbMix(col, [lut[id * 4] / 255, lut[id * 4 + 1] / 255, lut[id * 4 + 2] / 255], lut[id * 4 + 3] / 255);
+    if (id && (id === GL.hoverId || id === gbSelId())) col = gbMix(col, P.glow, id === GL.hoverId ? .14 : .24);
+    if (GL.show.night) { const l = wx * S[0] + wy * S[1] + wz * S[2], day = Math.max(0, Math.min(1, (l + .07) / .16)); col = gbMix(col.map((v) => v * P.dark), col.map((v) => v * (.82 + .28 * Math.max(l, 0))), day); }
+    const rim = Math.pow(1 - nz, 2.6) * .42;
+    D[o] = Math.min(255, (col[0] + P.glow[0] * rim) * 255); D[o + 1] = Math.min(255, (col[1] + P.glow[1] * rim) * 255); D[o + 2] = Math.min(255, (col[2] + P.glow[2] * rim) * 255); D[o + 3] = 255;
+  }
+  const off = gbDrawCPU.off || (gbDrawCPU.off = document.createElement("canvas")); off.width = w; off.height = h;
+  off.getContext("2d").putImageData(img, 0, 0);
+  c.clearRect(0, 0, cw, ch); c.imageSmoothingEnabled = true; c.drawImage(off, 0, 0, w * k, h * k);
+}
+
+// ── overlay: pins, live layers, arcs, labels ──
+function gbQuakeColor(m, P) { return m >= 6 ? P.quake2 : m >= 4.5 ? gbMix(P.quake, P.quake2, .5) : P.quake; }
+function gbMarker(c, x, y, r, col, a, o) {
+  o = o || {};
+  if (o.pulse !== undefined) { c.beginPath(); c.arc(x, y, r * (1.4 + o.pulse * 1.8), 0, 7); c.strokeStyle = gbCss(col, a * .55 * (1 - o.pulse)); c.lineWidth = 1.5 * GL.dpr; c.stroke(); }
+  c.beginPath(); c.arc(x, y, r, 0, 7);
+  if (o.hollow) { c.strokeStyle = gbCss(col, a); c.lineWidth = 2.2 * GL.dpr; c.setLineDash(o.dash ? [3 * GL.dpr, 2.5 * GL.dpr] : []); c.stroke(); c.setLineDash([]); }
+  else { c.fillStyle = gbCss(col, a * (o.fill === undefined ? .9 : o.fill)); c.fill(); if (o.ring) { c.strokeStyle = gbCss(o.ring, a); c.lineWidth = 1.4 * GL.dpr; c.stroke(); } }
+}
+function gbLabel(c, x, y, text, col) {
+  const d = GL.dpr; c.font = `600 ${12 * d}px system-ui,-apple-system,Segoe UI,sans-serif`;
+  const w = c.measureText(text).width + 14 * d, h = 22 * d, lx = Math.min(GL.cv.width - w - 4 * d, x + 10 * d), ly = y - h - 8 * d;
+  c.fillStyle = gbCss(GL.pal.bg, .82); c.strokeStyle = gbCss(col, .7); c.lineWidth = d;
+  c.beginPath(); c.roundRect ? c.roundRect(lx, ly, w, h, 6 * d) : c.rect(lx, ly, w, h); c.fill(); c.stroke();
+  c.fillStyle = gbCss(GL.pal.tx); c.fillText(text, lx + 7 * d, ly + 15 * d);
+}
+function gbArc(c, a, b, M, col, alpha) {
+  const v = (la, lo) => [Math.cos(la * D2R) * Math.sin(lo * D2R), Math.sin(la * D2R), Math.cos(la * D2R) * Math.cos(lo * D2R)];
+  const A = v(a[0], a[1]), B = v(b[0], b[1]), om = Math.acos(Math.max(-1, Math.min(1, A[0] * B[0] + A[1] * B[1] + A[2] * B[2])));
+  if (om < 1e-3 || Math.PI - om < 1e-3) return;
+  c.strokeStyle = gbCss(col, alpha); c.lineWidth = 1.6 * GL.dpr; c.setLineDash([5 * GL.dpr, 4 * GL.dpr]); c.beginPath();
+  let pen = false;
+  for (let k = 0; k <= 48; k++) {
+    const t = k / 48, s0 = Math.sin((1 - t) * om) / Math.sin(om), s1 = Math.sin(t * om) / Math.sin(om);
+    const w = [A[0] * s0 + B[0] * s1, A[1] * s0 + B[1] * s1, A[2] * s0 + B[2] * s1];
+    const p = gbProj(Math.asin(w[1]) / D2R, Math.atan2(w[0], w[2]) / D2R, M, .16 * Math.sin(Math.PI * t) * om / Math.PI + .002);
+    if (p[2] > 0 || p[3] > 1) { pen ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1]); pen = true; } else pen = false;
+  }
+  c.stroke(); c.setLineDash([]);
+}
+function gbDrawOv(now) {
+  const c = GL.ov.getContext("2d"), P = GL.pal, M = gbRot(GL.lon, GL.lat), d = GL.dpr, still = gbReduced(), hits = [];
+  c.clearRect(0, 0, GL.ov.width, GL.ov.height);
+  const ph = (period, off) => still ? undefined : ((now / period + (off || 0)) % 1);
+  const at = (lat, lon) => { const p = gbProj(lat, lon, M); return p[2] > .03 ? [p[0], p[1], Math.min(1, p[2] * 5)] : null; };
+  const sel = GL.sel;
+  if (GL.show.claims && sel && sel.kind === "claims" && GL.claimsBy[sel.iso]) {
+    const groups = new Set(GL.claimsBy[sel.iso].map((x) => x.group.toLowerCase())), from = GL.byIso[sel.iso];
+    Object.keys(GL.claimsBy).forEach((iso) => {
+      if (iso === sel.iso || !GL.claimsBy[iso].some((x) => groups.has(x.group.toLowerCase()))) return;
+      const to = GL.byIso[iso]; if (to) gbArc(c, [from.ly, from.lx], [to.ly, to.lx], M, P.claim, .7);
+    });
+  }
+  if (GL.show.outages && GL.outages) GL.outages.outages.forEach((o, i) => {
+    const k = GL.byIso[o.country], p = k && at(k.ly, k.lx); if (!p) return;
+    gbMarker(c, p[0], p[1], 5.5 * d, P.out, p[2], {pulse: ph(2200, i * .17), ring: [1, 1, 1]});
+    hits.push({x: p[0], y: p[1], r: 9 * d, kind: "outage", iso: o.country, ref: o, label: `Outage · ${o.name}`});
+  });
+  if (GL.show.claims) Object.keys(GL.claimsBy).forEach((iso) => {
+    const k = GL.byIso[iso], p = k && at(k.ly, k.lx); if (!p) return;
+    const n = GL.claimsBy[iso].length, r = (5 + Math.sqrt(n) * 2.6) * d;
+    gbMarker(c, p[0], p[1], r, P.claim, p[2], {hollow: true});
+    if (n > 1) { c.font = `700 ${10.5 * d}px system-ui,sans-serif`; c.textAlign = "center"; c.fillStyle = gbCss(P.claim, p[2]); c.fillText(String(n), p[0], p[1] + 3.6 * d); c.textAlign = "start"; }
+    hits.push({x: p[0], y: p[1], r: r + 4 * d, kind: "claims", iso, label: `${n} ransomware claim${n === 1 ? "" : "s"} · ${k.name}`});
+  });
+  if (GL.show.quakes && GL.quakes) GL.quakes.quakes.slice().reverse().forEach((q) => {
+    const p = at(q.lat, q.lon); if (!p) return;
+    const m = q.mag || 0, r = (2.4 + Math.max(0, m - 2) * 2.3) * d, col = gbQuakeColor(m, P), fresh = q.time && Date.now() - Date.parse(q.time) < 3 * 3600e3;
+    gbMarker(c, p[0], p[1], r, col, p[2], {fill: .42, ring: col, pulse: fresh ? ph(1800, (q.lat + 90) / 180) : undefined});
+    hits.push({x: p[0], y: p[1], r: r + 4 * d, kind: "quake", ref: q, label: `M${m.toFixed(1)} · ${q.place || "earthquake"}`});
+  });
+  if (GL.show.pins) GL.pins.forEach((pin, i) => {
+    const p = at(pin.lat, pin.lon); if (!p) return;
+    if (pin.exact === false) gbMarker(c, p[0], p[1], 8 * d, P.ac, p[2], {hollow: true, dash: true});
+    gbMarker(c, p[0], p[1], 4.6 * d, P.ac, p[2], {fill: 1, ring: [1, 1, 1], pulse: ph(2600, i * .13)});
+    hits.push({x: p[0], y: p[1], r: 10 * d, kind: "pin", ref: pin, label: pin.label || gbFmtLL(pin.lat, pin.lon)});
+    if (GL.pins.length <= 15 && p[2] > .35 && pin.label && !(GL.sel && GL.sel.ref === pin)) {
+      const t = pin.label.length > 26 ? pin.label.slice(0, 25) + "…" : pin.label;
+      c.font = `600 ${11 * d}px system-ui,-apple-system,Segoe UI,sans-serif`; c.lineWidth = 3 * d; c.lineJoin = "round";
+      c.strokeStyle = gbCss(P.bg, .85 * p[2]); c.strokeText(t, p[0] + 9 * d, p[1] + 4 * d);
+      c.fillStyle = gbCss(P.tx, .92 * p[2]); c.fillText(t, p[0] + 9 * d, p[1] + 4 * d);
+    }
+  });
+  if (sel) {
+    const h = hits.find((x) => x.kind === sel.kind && (sel.ref ? x.ref === sel.ref : x.iso === sel.iso));
+    if (h) {
+      const col = {pin: P.ac, quake: P.quake, outage: P.out, claims: P.claim}[h.kind];
+      c.beginPath(); c.arc(h.x, h.y, h.r + 5 * d, 0, 7); c.strokeStyle = gbCss(col, .95); c.lineWidth = 2 * d; c.stroke();
+      gbLabel(c, h.x, h.y, h.label.length > 46 ? h.label.slice(0, 45) + "…" : h.label, col);
+    }
+  }
+  GL.hits = hits;
+}
+
+// ── loop ──
+function gbResize() {
+  const st = $("globe-stage"), dpr = Math.min(2, window.devicePixelRatio || 1), w = st.clientWidth, h = st.clientHeight;
+  if (!w || !h) return;
+  for (const cv of [GL.cv, GL.ov]) { const W = Math.round(w * dpr), H = Math.round(h * dpr); if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; } }
+  GL.dpr = dpr; GL.cx = GL.cv.width / 2; GL.cy = GL.cv.height / 2; GL.cpuKey = "";
+}
+function gbFrame(now) {
+  GL.raf = 0;
+  if ($("tab-globe").hidden || !GL.ready) return;
+  const dt = Math.min(.05, (now - (GL.last || now)) / 1000); GL.last = now;
+  if (GL.fly) {
+    const f = GL.fly, k = Math.min(1, (now - f.t0) / f.d), e = k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+    GL.lon = f.lon0 + f.dl * e; GL.lat = f.lat0 + (f.lat1 - f.lat0) * e;
+    GL.zoom = (f.z0 + (f.z1 - f.z0) * e) * (1 - .18 * Math.sin(Math.PI * k) * Math.min(1, Math.abs(f.dl) / 60));
+    if (k >= 1) GL.fly = null;
+  } else if (!GL.drag && !GL.pinch) {
+    if (Math.abs(GL.vlon) > .5 || Math.abs(GL.vlat) > .5) {
+      GL.lon += GL.vlon * dt; GL.lat += GL.vlat * dt; const dec = Math.exp(-dt * 3.2); GL.vlon *= dec; GL.vlat *= dec;
+    } else if (GL.spin && !GL.sel && !gbReduced()) GL.lon += 5 * dt / Math.sqrt(GL.zoom);
+  }
+  GL.lat = Math.max(-80, Math.min(80, GL.lat)); GL.lon = ((GL.lon + 540) % 360) - 180;
+  GL.R = Math.min(GL.cv.width, GL.cv.height) / 2 * .84 * GL.zoom;
+  if (!GL.pal) { GL.pal = gbPalette(); gbLut(); }
+  if (GL.r) gbDrawGL(); else gbDrawCPU(now);
+  gbDrawOv(now);
+  if (now - GL.tick > 1000) { GL.tick = now; gbClock(); }
+  GL.raf = requestAnimationFrame(gbFrame);
+}
+function gbKick() { if (!GL.raf && GL.ready) GL.raf = requestAnimationFrame(gbFrame); }
+function gbClock() {
+  const t = new Date(), [la, lo] = gbSun(t.getTime());
+  $("globe-clock").replaceChildren(document.createTextNode(`${t.toISOString().slice(11, 16)} UTC · ${t.toISOString().slice(0, 10)}`), el("small", "", `Sun overhead: ${gbFmtLL(la, lo)}`));
+}
+function gbFly(lat, lon, zoom) {
+  const z1 = zoom || Math.max(GL.zoom, 1.9);
+  if (gbReduced()) { GL.lat = lat; GL.lon = lon; GL.zoom = z1; return gbKick(); }
+  GL.fly = {t0: performance.now(), d: 1300, lon0: GL.lon, lat0: GL.lat, z0: GL.zoom, z1, dl: ((lon - GL.lon + 540) % 360) - 180, lat1: Math.max(-70, Math.min(70, lat))};
+  GL.vlon = GL.vlat = 0; gbKick();
+}
+function gbZoom(f) { GL.zoom = Math.max(.75, Math.min(9, GL.zoom * f)); GL.fly = null; gbKick(); }
+
+// ── interaction ──
+function gbHit(x, y) {
+  let best = null, bd = 1e9;
+  for (const h of GL.hits) { const dd = Math.hypot(h.x - x, h.y - y); if (dd <= Math.max(h.r, 12 * GL.dpr) && dd < bd) { best = h; bd = dd; } }
+  return best;
+}
+function gbPointer(ev) { const r = GL.ov.getBoundingClientRect(); return [(ev.clientX - r.left) * GL.dpr, (ev.clientY - r.top) * GL.dpr]; }
+function gbHover(ev) {
+  const [x, y] = gbPointer(ev), tip = $("globe-tip"), h = gbHit(x, y), ll = h ? null : gbUnproj(x, y);
+  const id = ll ? gbIdAt(ll[0], ll[1]) : 0;
+  if (id !== GL.hoverId) { GL.hoverId = id; GL.cpuKey = ""; }
+  GL.ov.classList.toggle("pointing", !!h || !!id);
+  if (!h && !id) { tip.hidden = true; return; }
+  const cty = id ? GL.countries[id - 1] : null;
+  tip.replaceChildren(el("b", "", h ? h.label : cty.name), el("span", "", h ? {pin: "Your pin", quake: "Earthquake · USGS", outage: "Internet outage · IODA", claims: "Claimed, unverified · RansomLook"}[h.kind] : (cty.iso || "") + (ll ? " · " + gbFmtLL(ll[0], ll[1]) : "")));
+  tip.hidden = false;
+  const r = GL.ov.getBoundingClientRect(), tx = ev.clientX - r.left, ty = ev.clientY - r.top;
+  tip.style.left = Math.min(tx, r.width - 240) + "px"; tip.style.top = Math.min(ty, r.height - 70) + "px";
+}
+function gbClick(ev) {
+  const [x, y] = gbPointer(ev), h = gbHit(x, y);
+  if (h) { GL.sel = {kind: h.kind, ref: h.ref, iso: h.iso}; gbPanel(); return; }
+  const ll = gbUnproj(x, y), id = ll ? gbIdAt(ll[0], ll[1]) : 0;
+  if (id) { GL.sel = {kind: "country", id, iso: GL.countries[id - 1].iso, at: ll}; gbPanel(); }
+  else { GL.sel = null; gbPanel(); }
+}
+function gbBind() {
+  const ov = GL.ov;
+  ov.addEventListener("pointerdown", (ev) => {
+    ov.setPointerCapture(ev.pointerId); GL.ptrs.set(ev.pointerId, [ev.clientX, ev.clientY]); GL.fly = null; GL.vlon = GL.vlat = 0;
+    if (GL.ptrs.size === 1) GL.drag = {x: ev.clientX, y: ev.clientY, lon: GL.lon, lat: GL.lat, moved: false, lx: ev.clientX, ly: ev.clientY, lt: performance.now(), vx: 0, vy: 0};
+    else if (GL.ptrs.size === 2) { const [a, b] = [...GL.ptrs.values()]; GL.pinch = {d: Math.hypot(a[0] - b[0], a[1] - b[1]), z: GL.zoom}; GL.drag = null; }
+    gbKick();
+  });
+  ov.addEventListener("pointermove", (ev) => {
+    if (GL.ptrs.has(ev.pointerId)) GL.ptrs.set(ev.pointerId, [ev.clientX, ev.clientY]);
+    if (GL.pinch && GL.ptrs.size === 2) { const [a, b] = [...GL.ptrs.values()]; GL.zoom = Math.max(.75, Math.min(9, GL.pinch.z * Math.hypot(a[0] - b[0], a[1] - b[1]) / GL.pinch.d)); return; }
+    const g = GL.drag;
+    if (g) {
+      const k = 1 / (GL.R / GL.dpr) / D2R, dx = ev.clientX - g.x, dy = ev.clientY - g.y;
+      if (Math.abs(dx) + Math.abs(dy) > 4) { g.moved = true; ov.classList.add("dragging"); $("globe-tip").hidden = true; }
+      if (g.moved) {
+        GL.lon = g.lon - dx * k; GL.lat = Math.max(-80, Math.min(80, g.lat + dy * k));
+        const t = performance.now(), dtt = Math.max(1, t - g.lt);
+        g.vx = -(ev.clientX - g.lx) * k / dtt * 1000; g.vy = (ev.clientY - g.ly) * k / dtt * 1000; g.lx = ev.clientX; g.ly = ev.clientY; g.lt = t;
+      }
+      return;
+    }
+    gbHover(ev);
+  });
+  const up = (ev) => {
+    GL.ptrs.delete(ev.pointerId); ov.classList.remove("dragging");
+    if (GL.pinch) { if (GL.ptrs.size < 2) GL.pinch = null; return; }
+    const g = GL.drag; GL.drag = null;
+    if (!g) return;
+    if (!g.moved && ev.type === "pointerup") gbClick(ev);
+    else if (performance.now() - g.lt < 90) { GL.vlon = Math.max(-240, Math.min(240, g.vx)); GL.vlat = Math.max(-240, Math.min(240, g.vy)); }
+  };
+  ov.addEventListener("pointerup", up); ov.addEventListener("pointercancel", up);
+  ov.addEventListener("pointerleave", () => { if (!GL.drag) { $("globe-tip").hidden = true; if (GL.hoverId) { GL.hoverId = 0; GL.cpuKey = ""; } } });
+  ov.addEventListener("wheel", (ev) => { ev.preventDefault(); gbZoom(Math.exp(-ev.deltaY * .0015)); }, {passive: false});
+  ov.addEventListener("dblclick", (ev) => { const ll = gbUnproj(...gbPointer(ev)); if (ll) gbFly(ll[0], ll[1], Math.min(9, GL.zoom * 1.8)); });
+  ov.addEventListener("keydown", (ev) => {
+    const m = {ArrowLeft: [-8, 0], ArrowRight: [8, 0], ArrowUp: [0, 6], ArrowDown: [0, -6]}[ev.key];
+    if (m) { ev.preventDefault(); ev.stopPropagation(); GL.lon += m[0] / GL.zoom; GL.lat = Math.max(-80, Math.min(80, GL.lat + m[1] / GL.zoom)); GL.fly = null; gbKick(); }
+    else if (ev.key === "+" || ev.key === "=") { ev.preventDefault(); ev.stopPropagation(); gbZoom(1.25); }
+    else if (ev.key === "-" || ev.key === "_") { ev.preventDefault(); ev.stopPropagation(); gbZoom(.8); }
+    else if (ev.key === "Escape" && GL.sel) { ev.stopPropagation(); GL.sel = null; gbPanel(); }
+  });
+  $("globe-zin").addEventListener("click", () => gbZoom(1.35));
+  $("globe-zout").addEventListener("click", () => gbZoom(1 / 1.35));
+  $("globe-spin").addEventListener("click", (ev) => { GL.spin = !GL.spin; ev.currentTarget.setAttribute("aria-pressed", String(GL.spin)); gbKick(); });
+  $("globe-home").addEventListener("click", () => { GL.sel = null; gbPanel(); gbFly(22, Math.max(-150, Math.min(150, -new Date().getTimezoneOffset() / 4)), 1); });
+  new ResizeObserver(() => { gbResize(); gbKick(); }).observe($("globe-stage"));
+  new MutationObserver(() => { GL.pal = null; }).observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme", "data-accent", "data-contrast"]});
+  [["night", "gl-night"], ["pins", "gl-pins"], ["quakes", "gl-quakes"], ["outages", "gl-outages"], ["claims", "gl-claims"]].forEach(([k, id]) =>
+    $(id).addEventListener("change", (ev) => gbLayer(k, ev.target.checked)));
+  $("gl-quake-feed").addEventListener("change", () => { GL.quakes = null; if (GL.show.quakes) gbLayer("quakes", true); });
+  $("globe-add").addEventListener("submit", gbAddForm);
+  $("globe-export").addEventListener("click", gbExport);
+  $("globe-clear").addEventListener("click", () => {
+    if (!GL.pins.length || !confirm(`Remove all ${GL.pins.length} pins from this browser?`)) return;
+    GL.pins = []; gbPinsSave(); if (GL.sel && GL.sel.kind === "pin") GL.sel = null; gbAfter();
+  });
+}
+
+// ── pins (kept in this browser) ──
+function gbPinsLoad() {
+  try { const v = JSON.parse(localStorage.getItem(GLOBE_KEY) || "[]"); return Array.isArray(v) ? v.filter((p) => p && isFinite(p.lat) && isFinite(p.lon)).slice(0, 500) : []; }
+  catch (_) { return []; }
+}
+function gbPinsSave() { try { localStorage.setItem(GLOBE_KEY, JSON.stringify(GL.pins.slice(0, 500))); } catch (_) {} }
+function gbPinAdd(p) {
+  GL.pins = gbPinsLoad();
+  const pin = {id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), lat: Math.round(+p.lat * 1e6) / 1e6, lon: Math.round(+p.lon * 1e6) / 1e6,
+               label: String(p.label || "").slice(0, 120), src: String(p.src || "").slice(0, 40), exact: p.exact !== false, t: new Date().toISOString()};
+  const dup = GL.pins.find((q) => Math.abs(q.lat - pin.lat) < 1e-5 && Math.abs(q.lon - pin.lon) < 1e-5 && q.label === pin.label);
+  if (!dup) GL.pins.unshift(pin);
+  gbPinsSave();
+  return dup || pin;
+}
+// "Show on globe" from another tool: {lat, lon} or {iso} / {country}, plus label and source
+async function globeShow(p) {
+  try {
+    if (!isFinite(p.lat) || !isFinite(p.lon)) {
+      await gbLoad();
+      const c = p.iso ? GL.byIso[String(p.iso).toUpperCase()] : gbFindCountry(p.country);
+      if (!c) throw new Error("That country is not on the built-in map.");
+      p = Object.assign({}, p, {lat: c.ly, lon: c.lx, exact: false});
+    }
+    const pin = gbPinAdd(p);
+    GL.focus = pin.id; go("globe");
+  } catch (e) { alert(e.message); }
+}
+function globeBtn(p) {
+  const b = el("button", "btn small"); b.type = "button";
+  b.append(icon("#i-globe"), document.createTextNode(" Show on globe"));
+  b.addEventListener("click", () => globeShow(p)); return b;
+}
+function gbAddForm(ev) {
+  ev.preventDefault();
+  const q = $("globe-add-q").value.trim(), label = $("globe-add-l").value.trim(), msg = $("globe-msg");
+  if (!q) { msg.className = "msg"; msg.textContent = "Enter coordinates (lat, lon) or a country."; return; }
+  const m = q.replace(/[°]/g, "").match(/^\s*(-?\d+(?:[.,]\d+)?)\s*[,; ]\s*(-?\d+(?:[.,]\d+)?)\s*$/);
+  let pin;
+  if (m) {
+    const la = parseFloat(m[1].replace(",", ".")), lo = parseFloat(m[2].replace(",", "."));
+    if (Math.abs(la) > 90 || Math.abs(lo) > 180) { msg.className = "msg"; msg.textContent = "Latitude must be within ±90 and longitude within ±180."; return; }
+    pin = gbPinAdd({lat: la, lon: lo, label: label || gbFmtLL(la, lo), src: "Added by hand"});
+  } else {
+    const c = gbFindCountry(q);
+    if (!c) { msg.className = "msg"; msg.textContent = `No country matches "${q}". Try a name (Hungary) or a two-letter code (HU).`; return; }
+    pin = gbPinAdd({lat: c.ly, lon: c.lx, label: label || c.name, src: "Added by hand", exact: false});
+  }
+  msg.className = "msg okmsg"; msg.textContent = `Pinned: ${pin.label}`;
+  $("globe-add-q").value = ""; $("globe-add-l").value = "";
+  GL.sel = {kind: "pin", ref: pin}; gbAfter(); gbPanel(); gbFly(pin.lat, pin.lon);
+}
+function gbExport() {
+  if (!GL.pins.length) { $("globe-msg").className = "msg"; $("globe-msg").textContent = "No pins to export yet."; return; }
+  const fc = {type: "FeatureCollection", features: GL.pins.map((p) => ({type: "Feature", geometry: {type: "Point", coordinates: [p.lon, p.lat]},
+    properties: {label: p.label, source: p.src, precision: p.exact === false ? "country" : "exact", added: p.t}}))};
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(fc, null, 2)], {type: "application/geo+json"}));
+  a.download = "osint-vault-pins.geojson"; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+// ── live layers (opt-in; each is one request made by this server) ──
+async function gbLayer(k, on) {
+  GL.show[k] = on;
+  if (on && ["quakes", "outages", "claims"].includes(k) && !GL[k]) {
+    const lab = $("gl-" + k).closest(".glayer"), msg = $("globe-msg"), t = ticket("globe-" + k);
+    lab.classList.add("loading");
+    try {
+      const route = k === "quakes" ? "/api/quakes?feed=" + enc($("gl-quake-feed").value) : k === "outages" ? "/api/outages?hours=24" : "/api/claims";
+      const d = await api(route);
+      if (stale("globe-" + k, t)) return;
+      GL[k] = d;
+      msg.className = "msg okmsg";
+      msg.textContent = k === "quakes" ? `${d.count} earthquakes (${d.title}) from ${d.source}.`
+        : k === "outages" ? `${d.count} countries with a significant connectivity drop in the last ${d.hours} hours (${d.source}).`
+        : `${d.count} recent leak-site claims from ${d.source}; ${d.placed} could be placed by country-code domain.`;
+    } catch (e) {
+      if (stale("globe-" + k, t)) return;
+      GL.show[k] = false; $("gl-" + k).checked = false;
+      msg.className = "msg"; msg.textContent = e.message;
+    } finally { lab.classList.remove("loading"); }
+  }
+  if (!GL.show[k] && GL.sel && ({quakes: "quake", outages: "outage", claims: "claims", pins: "pin"})[k] === GL.sel.kind) { GL.sel = null; gbPanel(); }
+  gbAfter();
+}
+function gbAfter() {
+  GL.claimsBy = {};
+  if (GL.claims) GL.claims.claims.forEach((c) => { if (c.country) (GL.claimsBy[c.country] = GL.claimsBy[c.country] || []).push(c); });
+  $("gl-pins-n").textContent = GL.pins.length || "";
+  $("gl-quakes-n").textContent = GL.quakes && GL.show.quakes ? GL.quakes.count : "";
+  $("gl-outages-n").textContent = GL.outages && GL.show.outages ? GL.outages.count : "";
+  $("gl-claims-n").textContent = GL.claims && GL.show.claims ? GL.claims.count : "";
+  if (GL.ready) gbLut();
+  gbLists(); gbKick();
+}
+
+// ── details panel ──
+function gbKv(rows) { const c = el("div", "card kv"); rows.filter((r) => r[1] !== undefined && r[1] !== null && r[1] !== "").forEach(([k, v]) => c.append(el("div", "k", k), el("div", "v", String(v)))); return c; }
+function gbLinkBtn(text, url) { const a = el("a", "btn small", text); a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer"; return a; }
+function gbAgo(iso) {
+  const s = (Date.now() - Date.parse(iso)) / 1000; if (!isFinite(s)) return "";
+  return s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " days ago";
+}
+function gbPanel() {
+  const pn = $("globe-panel"), s = GL.sel;
+  if (!s) { pn.hidden = true; pn.replaceChildren(); gbKick(); return; }
+  const P = GL.pal || gbPalette(), x = el("button", "gp-close", "×"); x.type = "button"; x.setAttribute("aria-label", "Close");
+  x.addEventListener("click", () => { GL.sel = null; gbPanel(); GL.ov.focus(); });
+  const parts = [x], acts = el("div", "acts");
+  const set = (kicker, title, color) => { pn.style.setProperty("--c", color); parts.push(el("div", "gp-kicker", kicker), el("h3", "", title)); };
+  if (s.kind === "pin") {
+    const p = s.ref;
+    set("Your pin", p.label || gbFmtLL(p.lat, p.lon), "var(--accent)");
+    parts.push(el("span", "gp-status", p.exact === false ? "Country level" : "Exact position"));
+    parts.push(gbKv([["Position", `${p.lat}, ${p.lon}`], ["", gbFmtLL(p.lat, p.lon)], ["From", p.src], ["Added", p.t ? p.t.slice(0, 16).replace("T", " ") + " UTC" : ""]]));
+    acts.append(copyBtn(`${p.lat}, ${p.lon}`), gbLinkBtn("OpenStreetMap", `https://www.openstreetmap.org/?mlat=${p.lat}&mlon=${p.lon}#map=${p.exact === false ? 5 : 15}/${p.lat}/${p.lon}`));
+    const rm = el("button", "btn small", "Remove pin"); rm.type = "button";
+    rm.addEventListener("click", () => { GL.pins = gbPinsLoad().filter((q) => q.id !== p.id); gbPinsSave(); GL.sel = null; gbPanel(); gbAfter(); });
+    acts.appendChild(rm);
+  } else if (s.kind === "quake") {
+    const q = s.ref;
+    set("Earthquake · USGS", `M${(q.mag || 0).toFixed(1)} · ${q.place || "unnamed location"}`, gbCss(gbQuakeColor(q.mag || 0, P)));
+    parts.push(el("span", "gp-status", q.status === "reviewed" ? "Reviewed by a seismologist" : "Automatic solution"));
+    parts.push(gbKv([["Time", q.time ? q.time.replace("T", " ").replace("Z", " UTC") + ` (${gbAgo(q.time)})` : ""], ["Depth", q.depth_km !== null ? q.depth_km + " km" : ""],
+                    ["Epicentre", gbFmtLL(q.lat, q.lon)], ["Tsunami flag", q.tsunami ? "yes (check official warnings)" : ""], ["PAGER alert", q.alert || ""]]));
+    if (q.url) acts.appendChild(gbLinkBtn("USGS event page", q.url));
+  } else if (s.kind === "outage") {
+    const o = s.ref;
+    set("Internet outage · IODA", o.name, gbCss(P.out));
+    parts.push(el("span", "gp-status", o.end ? "Ended" : "Ongoing or recent"));
+    parts.push(gbKv([["Started", o.start ? o.start.replace("T", " ").replace("Z", " UTC") + ` (${gbAgo(o.start)})` : ""], ["Ended", o.end ? o.end.replace("T", " ").replace("Z", " UTC") : "–"],
+                    ["Duration", o.minutes ? (o.minutes >= 120 ? Math.round(o.minutes / 60) + " h" : o.minutes + " min") : ""], ["Severity score", o.score.toLocaleString("en")]]));
+    parts.push(el("p", "", "A drop in measured connectivity (routing, active probing, darknet traffic). It can be a shutdown, a power or cable cut, or a measurement artefact."));
+    acts.appendChild(gbLinkBtn("Open in IODA", o.url));
+  } else if (s.kind === "claims") {
+    const list = GL.claimsBy[s.iso] || [], c = GL.byIso[s.iso];
+    set("Ransomware claims · RansomLook", c ? c.name : s.iso, gbCss(P.claim));
+    parts.push(el("span", "gp-status", "Claimed · unverified"));
+    parts.push(el("p", "", `${list.length} victim${list.length === 1 ? "" : "s"} posted on leak sites with a .${s.iso === "GB" ? "uk" : s.iso.toLowerCase()} domain. The organisations have not confirmed these; treat them as claims. Dashed arcs lead to other countries hit by the same groups.`));
+    const ul = el("ul", "gp-list");
+    list.slice(0, 25).forEach((v) => { const li = el("li", "", v.victim); li.appendChild(el("span", "", `${v.group} · ${v.discovered.slice(0, 10)}`)); ul.appendChild(li); });
+    parts.push(ul);
+    const groups = [...new Set(list.map((v) => v.group))].slice(0, 4);
+    groups.forEach((g) => acts.appendChild(gbLinkBtn(g + " on RansomLook", list.find((v) => v.group === g).url)));
+  } else if (s.kind === "country") {
+    const c = GL.countries[s.id - 1];
+    set("Country", c.name, "var(--accent)");
+    const inC = (la, lo) => gbIdAt(la, lo) === s.id;
+    const pins = GL.pins.filter((p) => inC(p.lat, p.lon)), qs = GL.quakes && GL.show.quakes ? GL.quakes.quakes.filter((q) => inC(q.lat, q.lon)) : [];
+    const out = GL.outages && GL.show.outages ? GL.outages.outages.find((o) => o.country === c.iso) : null, cl = GL.show.claims ? (GL.claimsBy[c.iso] || []) : [];
+    parts.push(gbKv([["ISO code", c.iso || "–"], ["Clicked at", s.at ? gbFmtLL(s.at[0], s.at[1]) : ""], ["Your pins here", pins.length || "0"],
+                    ["Earthquakes (layer)", GL.quakes && GL.show.quakes ? qs.length : "layer off"], ["Internet outage", GL.outages && GL.show.outages ? (out ? "yes, score " + out.score.toLocaleString("en") : "none detected") : "layer off"],
+                    ["Ransomware claims", GL.claims && GL.show.claims ? cl.length : "layer off"]]));
+    const add = el("button", "btn small", "Pin this country"); add.type = "button";
+    add.addEventListener("click", () => { const pin = gbPinAdd({lat: c.ly, lon: c.lx, label: c.name, src: "Globe", exact: false}); GL.sel = {kind: "pin", ref: pin}; gbAfter(); gbPanel(); });
+    acts.appendChild(add);
+    if (s.at) { const here = el("button", "btn small", "Pin this spot"); here.type = "button";
+      here.addEventListener("click", () => { const pin = gbPinAdd({lat: s.at[0], lon: s.at[1], label: `${c.name} · ${gbFmtLL(s.at[0], s.at[1])}`, src: "Globe"}); GL.sel = {kind: "pin", ref: pin}; gbAfter(); gbPanel(); });
+      acts.appendChild(here); }
+  }
+  parts.push(acts);
+  pn.replaceChildren(...parts); pn.hidden = false; gbKick();
+}
+
+// ── lists under the globe ──
+function gbTable(cols, rows, onRow, cls) {
+  const w = el("div", "dtable-wrap"), tb = el("table", "dtable glist"), th = el("thead"), hr = el("tr"), body = el("tbody");
+  cols.forEach((c) => hr.appendChild(el("th", "", c))); th.appendChild(hr);
+  rows.forEach((r, i) => {
+    const tr = el("tr"); tr.tabIndex = 0;
+    r.forEach((v) => { if (v instanceof Node) { const td = el("td"); td.appendChild(v); tr.appendChild(td); } else { const td = el("td", "", String(v)); td.title = String(v); tr.appendChild(td); } });
+    tr.addEventListener("click", () => onRow(i)); tr.addEventListener("keydown", (ev) => { if (ev.key === "Enter") onRow(i); });
+    body.appendChild(tr);
+  });
+  tb.append(th, body); w.appendChild(tb); return w;
+}
+function gbLists() {
+  const out = $("globe-lists"), P = GL.pal || gbPalette(); out.replaceChildren();
+  const focus = (sel, lat, lon) => { GL.sel = sel; gbPanel(); gbFly(lat, lon); $("globe-stage").scrollIntoView({behavior: gbReduced() ? "auto" : "smooth", block: "center"}); };
+  if (GL.pins.length) {
+    out.appendChild(el("div", "cat", `Your pins (${GL.pins.length})`));
+    const c = el("div", "card");
+    c.appendChild(gbTable(["Label", "Position", "Precision", "From", "Added"], GL.pins.map((p) => [p.label || "–", gbFmtLL(p.lat, p.lon), p.exact === false ? "country" : "exact", p.src || "–", (p.t || "").slice(0, 10)]),
+      (i) => focus({kind: "pin", ref: GL.pins[i]}, GL.pins[i].lat, GL.pins[i].lon)));
+    out.appendChild(c);
+  }
+  if (GL.quakes && GL.show.quakes && GL.quakes.quakes.length) {
+    const top = GL.quakes.quakes.slice(0, 12);
+    out.appendChild(el("div", "cat", `Strongest earthquakes · ${GL.quakes.title}`));
+    const c = el("div", "card");
+    c.appendChild(gbTable(["Mag", "Where", "When (UTC)", "Depth", "Status"], top.map((q) => {
+      const m = el("span", "gl-mag", (q.mag || 0).toFixed(1)); m.style.setProperty("--c", gbCss(gbQuakeColor(q.mag || 0, P)));
+      return [m, q.place || gbFmtLL(q.lat, q.lon), (q.time || "").slice(0, 16).replace("T", " "), q.depth_km !== null ? q.depth_km + " km" : "–", q.status || "–"];
+    }), (i) => focus({kind: "quake", ref: top[i]}, top[i].lat, top[i].lon)));
+    c.appendChild(el("p", "desc", `Source: ${GL.quakes.source} (public domain). Feed generated ${(GL.quakes.generated || "").replace("T", " ").replace("Z", " UTC")}.`));
+    out.appendChild(c);
+  }
+  if (GL.outages && GL.show.outages) {
+    out.appendChild(el("div", "cat", `Internet outages · last ${GL.outages.hours} hours`));
+    const c = el("div", "card"), o = GL.outages.outages;
+    if (!o.length) c.appendChild(el("p", "desc", "No significant country-level drop in this window."));
+    else c.appendChild(gbTable(["Country", "Started (UTC)", "Status", "Duration", "Score"], o.map((x) => [x.name, (x.start || "").slice(0, 16).replace("T", " "), x.end ? "ended" : "ongoing / recent",
+      x.minutes >= 120 ? Math.round(x.minutes / 60) + " h" : x.minutes + " min", x.score.toLocaleString("en")]),
+      (i) => { const k = GL.byIso[o[i].country]; if (k) focus({kind: "outage", ref: o[i], iso: o[i].country}, k.ly, k.lx); }));
+    c.appendChild(el("p", "desc", `Source: ${GL.outages.source}. Weak and very long-running signals are left out.`));
+    out.appendChild(c);
+  }
+  if (GL.claims && GL.show.claims) {
+    const cl = GL.claims.claims.slice(0, 40);
+    out.appendChild(el("div", "cat", `Latest ransomware claims · ${GL.claims.placed} of ${GL.claims.count} placed`));
+    const c = el("div", "card");
+    c.appendChild(gbTable(["Discovered", "Victim (as posted)", "Group", "Placed in"], cl.map((x) => [x.discovered.slice(0, 16), x.victim, x.group, x.country ? (GL.byIso[x.country] || {}).name || x.country : "not placed"]),
+      (i) => { const x = cl[i], k = x.country && GL.byIso[x.country]; if (k) focus({kind: "claims", iso: x.country}, k.ly, k.lx); else window.open(x.url, "_blank", "noopener"); }));
+    c.appendChild(el("p", "desc", "Claimed by the attackers on their leak sites and collected by RansomLook. Unverified: an organisation listed here has not necessarily been breached."));
+    out.appendChild(c);
+  }
+}
+
+// ── open ──
+async function gbLoad() {
+  if (GL.countries.length) return;
+  if (!GL.loading) GL.loading = api("/api/globe-data").then(gbDecode).catch((e) => { GL.loading = null; throw e; });
+  return GL.loading;
+}
+async function globeOpen() {
+  GL.pins = gbPinsLoad();
+  if (!GL.cv) {
+    GL.cv = $("globe-gl"); GL.ov = $("globe-ov"); gbBind();
+    if (matchMedia("(max-width: 700px)").matches) $("globe-layers").open = false;
+    if (gbReduced()) { GL.spin = false; $("globe-spin").setAttribute("aria-pressed", "false"); }
+  }
+  gbResize(); gbAfter();
+  if (!GL.ready && !GL.failed) {
+    try {
+      await gbLoad();
+      await new Promise((r) => setTimeout(r, 30));          // let "Preparing the map…" paint first
+      if (!GL.ready) {
+        let size = 4096;
+        const probe = document.createElement("canvas").getContext("webgl");
+        if (!probe || probe.getParameter(probe.MAX_TEXTURE_SIZE) < 4096 || matchMedia("(max-width: 700px)").matches) size = 2048;
+        const mask = gbRaster(size, size / 2);
+        try { GL.r = gbInitGL(GL.cv, mask); } catch (e) { console.warn("WebGL globe unavailable, using 2D:", e.message); GL.r = null; }
+        if (!GL.r) GL.ctx2d = GL.cv.getContext("2d");
+        GL.ready = true; $("globe-loading").hidden = true; gbAfter();
+      }
+    } catch (e) { GL.failed = true; $("globe-loading").hidden = true; $("globe-msg").className = "msg"; $("globe-msg").textContent = "The map could not be loaded: " + e.message; return; }
+  }
+  if (GL.focus) {
+    const pin = GL.pins.find((p) => p.id === GL.focus); GL.focus = null;
+    if (pin) { GL.sel = {kind: "pin", ref: pin}; gbPanel(); gbFly(pin.lat, pin.lon, pin.exact === false ? 1.6 : 2.6); }
+  }
+  gbKick();
 }
 
 // ── evidence: hashes + metadata, computed in the browser ──
@@ -12376,6 +13563,7 @@ async function readExifFile() {
      ["OpenStreetMap", `https://www.openstreetmap.org/?mlat=${la}&mlon=${lo}#map=17/${la}/${lo}`],
      ["Google Street View", `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${la},${lo}`]]
       .forEach(([name, url]) => out.appendChild(linkCard({name, url})));
+    const ga = el("div", "acts"); ga.appendChild(globeBtn({lat: la, lon: lo, label: "Photo GPS · " + f.name, src: "EXIF"})); out.appendChild(ga);
   } else {
     out.appendChild(el("p", "msg", "No GPS coordinates in the image."));
   }
@@ -12419,7 +13607,9 @@ async function loadPhone() {
     out.appendChild(card);
     const v = el("div", "card");
     v.append(el("div", "desc", "Írásmódok"), el("pre", "", d.variants.join("\n")));
-    const a = el("div", "acts"); a.appendChild(copyBtn(d.variants.join("\n"))); v.appendChild(a);
+    const a = el("div", "acts"); a.appendChild(copyBtn(d.variants.join("\n")));
+    if (d.country) a.appendChild(globeBtn({country: d.country, label: "Phone " + d.e164, src: "Phone number"}));
+    v.appendChild(a);
     out.appendChild(v);
     out.appendChild(el("div", "cat", "Search dorks"));
     d.dorks.forEach((x) => out.appendChild(dorkCard(x)));
@@ -13158,6 +14348,8 @@ function show(tab) {
   if (tab === "fav") renderFavs();
   if (tab === "notes") renderNotes();
   if (tab === "graph") gRender();
+  if (tab === "privacy") loadNetlog(false);
+  if (tab === "globe") globeOpen();
   if (tab === "ref" && !$("ref-list").childElementCount) loadRef();
 }
 function tile(tab) {
@@ -13319,6 +14511,9 @@ async function sunCalc(ev) {
     const st = el("div", "stats");
     st.append(stat(d.sunrise || "–", "sunrise"), stat(`${d.noon} · ${d.max_altitude}°`, "noon (highest)"), stat(d.sunset || "–", "sunset"), stat(d.day_length || "–", "daylight"));
     out.appendChild(st);
+    if (isFinite(parseFloat(d.lat)) && isFinite(parseFloat(d.lon))) {
+      const ga = el("div", "acts"); ga.appendChild(globeBtn({lat: parseFloat(d.lat), lon: parseFloat(d.lon), label: `Sun & shadow · ${d.date}`, src: "Sun & shadow"})); out.appendChild(ga);
+    }
     if (d.polar) out.appendChild(el("p", "note", d.polar));
     const grid = el("div", "sun-grid"), c1 = el("div", "card"), c2 = el("div", "card");
     c1.append(el("div", "cat", "Sun's altitude through the day"), sunCurve(d));
@@ -13811,6 +15006,9 @@ async function init() {
   uiInit();
   gInit();
   $("health-go").addEventListener("click", () => healthCheck(false));
+  $("np-refresh").addEventListener("click", () => loadNetlog(false));
+  $("np-clear").addEventListener("click", clearNetlog);
+  $("np-auto").addEventListener("change", (e) => npAuto(e.target.checked));
   $("health-fix").addEventListener("click", () => healthCheck(true));
   $("evid-file").addEventListener("change", evidenceFile);
   $("evid-vfile").addEventListener("change", evidenceVerify);
@@ -14011,7 +15209,7 @@ HEAVY_MAX, HEAVY_WINDOW = 40, 600                # lookups that reach other serv
 CONN_PER_IP, CONN_TOTAL = 32, 256                # open connections per IP / in total (connection floods, slowloris)
 _HEAVY_ROUTES = {"/api/webcheck", "/api/report", "/api/subdomains", "/api/wayback", "/api/robots", "/api/dns",
                  "/api/mailsec", "/api/whois", "/api/pwned", "/api/takeover", "/api/tls", "/api/favicon", "/api/emailcheck",
-                 "/api/health", "/api/screenshot", "/api/userscan"}
+                 "/api/health", "/api/screenshot", "/api/userscan", "/api/quakes", "/api/outages", "/api/claims"}
 
 
 def _host_ok(host_header: str, allowed: Optional[set]) -> bool:
@@ -14062,6 +15260,22 @@ def web_route(path: str):
 
     eng = _engine_param(qs)
     route = u.path.rstrip("/") or "/"
+    _net_tool(route)
+    if route == "/api/netlog":
+        return js(net_log())
+    if route == "/api/globe-data":
+        return 200, "application/json; charset=utf-8", GLOBE_DATA.encode("utf-8"), {"Cache-Control": "private, max-age=86400"}
+    if route in ("/api/quakes", "/api/outages", "/api/claims"):
+        if not _EXT_SLOTS.acquire(blocking=False):
+            return bad("Too many lookups are running at once; wait a few seconds.", 429)
+        try:
+            r = (usgs_quakes(arg("feed") or "2.5_day") if route == "/api/quakes" else
+                 ioda_outages(int(arg("hours") or 24) if (arg("hours") or "24").isdigit() else 24) if route == "/api/outages" else
+                 ransomlook_recent())
+        finally:
+            _EXT_SLOTS.release()
+        if "error" in r: return bad(r["error"], 400 if r["error"].startswith("Unknown feed") else 502)
+        return js(r)
     if route == "/":
         return 200, "text/html; charset=utf-8", WEB_PAGE.encode("utf-8"), {}
     if route == "/healthz":
@@ -14388,6 +15602,7 @@ def web_route_post(path: str, body: bytes):
     Returns the same (status, content_type, body_bytes, extra_headers) tuple and never
     touches a socket, so it is unit-testable on its own. `body` is the raw request body."""
     route = urllib.parse.urlsplit(path).path.rstrip("/") or "/"
+    _net_tool(route)
 
     def js(obj, status=200):
         return status, "application/json; charset=utf-8", \
@@ -14438,6 +15653,9 @@ def web_route_post(path: str, body: bytes):
         if not body:
             return bad("No file uploaded.")
         return js(analyze_evtx(body))
+    if route == "/api/netlog-clear":
+        _net_clear()
+        return js(net_log())
     return bad("Not found.", 404)
 
 
@@ -14549,6 +15767,7 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
     trust_proxy: take the client IP / scheme from X-Forwarded-For / -Proto (only behind your own reverse proxy;
     default: OSINT_VAULT_TRUST_PROXY=1).
     totp_secret: base32 key for two-factor login (default: OSINT_VAULT_TOTP_SECRET); needs a password too."""
+    _net_install()
     import base64, hmac, secrets, time
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -15650,6 +16869,673 @@ def main():
         fn = handlers.get(ch)
         if fn: fn()
         else: invalid()
+
+
+
+# World map for the globe: Natural Earth 1:50m Admin 0 countries (public domain, naturalearthdata.com),
+# simplified and packed by tools/build_globe_data.py (see that file for the format). Rebuild it with:
+#   python3 tools/build_globe_data.py ne_50m_admin_0_countries.geojson
+GLOBE_DATA = (
+    "{\"q\":20,\"c\":[[\"Afghanistan\",\"AF\",66.5,34.16,[83]],[\"Albania\",\"AL\",20.11,40.65,[25]],[\"Algeria\",\"DZ\",2.81,27.4,"
+    "[76]],[\"American Samoa\",\"AS\",-170.75,-14.33,[5]],[\"Andorra\",\"AD\",1.54,42.55,[7]],[\"Angola\",\"AO\",17.98,-12.18,["
+    "8,54]],[\"Anguilla\",\"AI\",-63.03,18.24,[5]],[\"Antarctica\",\"AQ\",35.89,-79.84,[6,876,31,20,61,22,11,16,10,10,8,3,9"
+    ",15,8,8,7,8,10,11,5,11,10,7,5,6,4,6,5,6,5,5,5,5,8,7,5,5,5,6,6,5,4,4,7,8,6,8,6,7,8,7,5,6,5,7,7,5,10,5,5,4,6,5,9"
+    ",5,6,5,4,4,3,5,4,4,4,4,5,3,3,3,3]],[\"Antigua and Barb.\",\"AG\",-61.79,17.35,[6]],[\"Argentina\",\"AR\",-64.17,-33.5,"
+    "[222,13,4]],[\"Armenia\",\"AM\",44.8,40.46,[27]],[\"Aruba\",\"AW\",-69.97,12.52,[6]],[\"Ashmore and Cartier Is.\",\"AU\",1"
+    "23.59,-12.43,[3]],[\"Australia\",\"AU\",134.05,-24.13,[348,7,7,12,7,7,5,11,7,42,6,9,7]],[\"Austria\",\"AT\",14.13,47.5"
+    "2,[51]],[\"Azerbaijan\",\"AZ\",47.21,40.4,[8,46]],[\"Bahamas\",\"BS\",-77.15,26.4,[11,10,7,9,6,9,9,5]],[\"Bahrain\",\"BH\""
+    ",50.55,26.06,[5]],[\"Bangladesh\",\"BD\",89.68,24.21,[74,6]],[\"Barbados\",\"BB\",-59.57,13.16,[7]],[\"Belarus\",\"BY\",28"
+    ".42,53.82,[67]],[\"Belgium\",\"BE\",4.8,50.79,[29]],[\"Belize\",\"BZ\",-88.71,17.2,[13]],[\"Benin\",\"BJ\",2.35,10.32,[28]"
+    "],[\"Bermuda\",\"BM\",-64.76,32.3,[6]],[\"Bhutan\",\"BT\",90.04,27.54,[18]],[\"Bolivia\",\"BO\",-64.59,-16.67,[83]],[\"Bosn"
+    "ia and Herz.\",\"BA\",18.07,44.09,[27]],[\"Botswana\",\"BW\",24.18,-22.1,[43]],[\"Br. Indian Ocean Ter.\",\"IO\",71.35,-6"
+    ".19,[9]],[\"Brazil\",\"BR\",-49.56,-12.1,[341,18,5,7,6,6,7,6,8]],[\"British Virgin Is.\",\"VG\",-64.64,18.43,[4]],[\"Br"
+    "unei\",\"BN\",114.55,4.45,[6,7]],[\"Bulgaria\",\"BG\",25.16,42.51,[34]],[\"Burkina Faso\",\"BF\",-1.36,12.67,[53]],[\"Buru"
+    "ndi\",\"BI\",29.92,-3.33,[18]],[\"Cabo Verde\",\"CV\",-23.64,15.07,[6,5,7]],[\"Cambodia\",\"KH\",104.5,12.65,[50]],[\"Came"
+    "roon\",\"CM\",12.47,4.59,[78]],[\"Canada\",\"CA\",-101.91,60.32,[15,13,35,756,6,13,34,72,97,31,207,7,9,50,36,44,38,79"
+    ",83,15,19,19,21,95,95,362,7,18,7,7,11,12,5,6,15,5,9,7,8,7,10,7,6,5,6,5,8,8,7,8,6,6,7,3,7,7,5,5,8,6,4,5,6,4,5,7"
+    ",6,6,7,5,7,5,6,4,5,7,7,7,4,4,5,6,5,4,4,6,8,5,10,5,4,8]],[\"Cayman Is.\",\"KY\",-81.24,19.32,[5]],[\"Central African"
+    " Rep.\",\"CF\",20.91,6.99,[60]],[\"Chad\",\"TD\",18.65,15.14,[56]],[\"Chile\",\"CL\",-72.32,-38.15,[310,37,6,12,18,8,7,6,"
+    "15,8,18,8,12,7,7,9,7,6,9,8]],[\"China\",\"CN\",106.34,32.5,[4,5,536,14]],[\"Colombia\",\"CO\",-73.17,3.37,[118]],[\"Com"
+    "oros\",\"KM\",43.32,-11.73,[5]],[\"Congo\",\"CG\",15.9,0.14,[66]],[\"Cook Is.\",\"CK\",-159.79,-21.22,[5]],[\"Costa Rica\","
+    "\"CR\",-84.08,10.07,[39]],[\"Croatia\",\"HR\",16.37,45.81,[52,6,4,8,5]],[\"Cuba\",\"CU\",-77.98,21.33,[56,7]],[\"Curaçao\""
+    ",\"CW\",-68.92,12.15,[8]],[\"Cyprus\",\"CY\",33.08,34.91,[11]],[\"Czechia\",\"CZ\",15.38,49.88,[39]],[\"Côte d'Ivoire\",\"C"
+    "I\",-5.57,7.49,[63]],[\"Dem. Rep. Congo\",\"CD\",23.46,-1.86,[115]],[\"Denmark\",\"DK\",9.02,55.97,[19,35,7,6,4,5]],[\"D"
+    "jibouti\",\"DJ\",42.5,11.98,[13]],[\"Dominica\",\"DM\",-61.34,15.46,[5]],[\"Dominican Rep.\",\"DO\",-70.65,19.1,[25]],[\"E"
+    "cuador\",\"EC\",-78.19,-1.26,[47,7,7,6,7,11,7]],[\"Egypt\",\"EG\",29.45,26.19,[58]],[\"El Salvador\",\"SV\",-88.89,13.69,"
+    "[15]],[\"Eq. Guinea\",\"GQ\",8.99,2.33,[8,7]],[\"Eritrea\",\"ER\",38.29,15.79,[36,12]],[\"Estonia\",\"EE\",25.87,58.72,[27"
+    ",9,7]],[\"Ethiopia\",\"ET\",39.09,8.03,[57]],[\"Faeroe Is.\",\"FO\",-7.06,62.19,[7]],[\"Falkland Is.\",\"FK\",-58.74,-51.6"
+    "1,[21,11]],[\"Fiji\",\"FJ\",177.98,-17.83,[13,8]],[\"Finland\",\"FI\",27.28,63.25,[93]],[\"Fr. Polynesia\",\"PF\",-149.46,"
+    "-17.63,[9]],[\"Fr. S. Antarctic Lands\",\"TF\",69.12,-49.3,[25]],[\"France\",\"FR\",2.55,46.7,[15,113,7,10,7,6,24]],[\""
+    "Gabon\",\"GA\",11.84,-0.44,[62]],[\"Gambia\",\"GM\",-15.0,13.64,[20]],[\"Georgia\",\"GE\",43.74,41.87,[28]],[\"Germany\",\"D"
+    "E\",9.68,50.96,[109,10,6]],[\"Ghana\",\"GH\",-1.04,7.72,[36]],[\"Greece\",\"GR\",21.73,39.49,[10,7,8,12,7,6,9,10,10,10,"
+    "15,94]],[\"Greenland\",\"GL\",-39.34,74.32,[516,15,6,4,3,4,6,10,5,7,8,5,6,8,6,4,5]],[\"Grenada\",\"GD\",-61.68,12.11,["
+    "6]],[\"Guam\",\"GU\",144.7,13.35,[8]],[\"Guatemala\",\"GT\",-90.5,14.98,[23]],[\"Guernsey\",\"GG\",-2.56,49.46,[4]],[\"Guin"
+    "ea\",\"GN\",-10.02,10.62,[72]],[\"Guinea-Bissau\",\"GW\",-14.52,12.16,[28]],[\"Guyana\",\"GY\",-58.94,5.12,[51]],[\"Haiti\""
+    ",\"HT\",-72.22,19.26,[23,6]],[\"Heard I. and McDonald Is.\",\"HM\",73.51,-53.1,[4]],[\"Honduras\",\"HN\",-86.89,14.79,[4"
+    "3]],[\"Hong Kong\",\"HK\",114.1,22.45,[7]],[\"Hungary\",\"HU\",19.45,47.09,[29]],[\"Iceland\",\"IS\",-18.67,64.78,[105]],["
+    "\"India\",\"IN\",79.36,22.69,[318,7,6,11]],[\"Indian Ocean Ter.\",\"AU\",105.67,-10.49,[6]],[\"Indonesia\",\"ID\",101.89,-"
+    "0.95,[8,7,9,8,13,12,8,9,9,7,3,13,7,4,6,5,6,7,7,7,7,60,19,11,20,80,38,98,27,17,7,16,9,8,7,88,5,8,6,5,6,6,9,8,9,"
+    "7,6,13,5,8,8,6,5,7,7,5,7,6,6,12,5,5,6,9,8,8]],[\"Iran\",\"IR\",54.93,32.17,[7,135]],[\"Iraq\",\"IQ\",43.26,33.09,[49]]"
+    ",[\"Ireland\",\"IE\",-7.8,53.08,[67]],[\"Isle of Man\",\"IM\",-4.53,54.22,[6]],[\"Israel\",\"IL\",34.85,30.91,[18]],[\"Ital"
+    "y\",\"IT\",11.08,44.73,[96,14,19]],[\"Jamaica\",\"JM\",-77.32,18.14,[14]],[\"Japan\",\"JP\",138.44,36.14,[9,7,7,8,7,37,45"
+    ",23,99,12,6]],[\"Jersey\",\"JE\",-2.09,49.22,[4]],[\"Jordan\",\"JO\",36.38,30.81,[19]],[\"Kazakhstan\",\"KZ\",68.69,49.05,"
+    "[206]],[\"Kenya\",\"KE\",37.91,0.55,[36]],[\"Kiribati\",\"KI\",-157.38,1.82,[11]],[\"Kosovo\",\"XK\",20.86,42.59,[16]],[\"K"
+    "uwait\",\"KW\",47.31,29.41,[6,11]],[\"Kyrgyzstan\",\"KG\",74.53,41.67,[63,8]],[\"Laos\",\"LA\",102.53,19.43,[78]],[\"Latvi"
+    "a\",\"LV\",25.46,57.07,[31]],[\"Lebanon\",\"LB\",35.99,34.13,[14]],[\"Lesotho\",\"LS\",28.25,-29.48,[12]],[\"Liberia\",\"LR\""
+    ",-9.46,6.45,[27]],[\"Libya\",\"LY\",18.01,26.64,[58]],[\"Liechtenstein\",\"LI\",9.56,47.11,[5]],[\"Lithuania\",\"LT\",24.0"
+    "9,55.1,[28]],[\"Luxembourg\",\"LU\",6.08,49.73,[10]],[\"Macao\",\"MO\",113.56,22.13,[4]],[\"Madagascar\",\"MG\",46.7,-18.6"
+    "3,[61]],[\"Malawi\",\"MW\",33.61,-13.39,[44]],[\"Malaysia\",\"MY\",113.84,2.53,[31,73]],[\"Maldives\",\"MV\",73.51,4.17,[4"
+    "]],[\"Mali\",\"ML\",-2.04,18.69,[94]],[\"Malta\",\"MT\",14.43,35.89,[6]],[\"Marshall Is.\",\"MH\",171.19,7.08,[6]],[\"Mauri"
+    "tania\",\"MR\",-9.74,19.59,[47]],[\"Mauritius\",\"MU\",57.57,-20.3,[8]],[\"Mexico\",\"MX\",-102.29,23.92,[214,7,6]],[\"Mic"
+    "ronesia\",\"FM\",158.23,6.89,[9]],[\"Moldova\",\"MD\",28.49,47.43,[31]],[\"Monaco\",\"MC\",7.4,43.74,[2]],[\"Mongolia\",\"MN"
+    "\",104.15,46.0,[123]],[\"Montenegro\",\"ME\",19.14,42.8,[18]],[\"Montserrat\",\"MS\",-62.19,16.74,[5]],[\"Morocco\",\"MA\","
+    "-7.19,31.65,[69]],[\"Mozambique\",\"MZ\",37.84,-13.94,[98]],[\"Myanmar\",\"MM\",95.8,21.57,[149,7]],[\"N. Cyprus\",\"\",33"
+    ".69,35.22,[10]],[\"N. Mariana Is.\",\"MP\",145.73,15.19,[5]],[\"Namibia\",\"NA\",17.11,-20.58,[45]],[\"Nauru\",\"NR\",166."
+    "93,-0.52,[4]],[\"Nepal\",\"NP\",83.64,28.3,[49]],[\"Netherlands\",\"NL\",5.61,52.42,[31,4]],[\"New Caledonia\",\"NC\",165."
+    "08,-21.06,[11,7,10]],[\"New Zealand\",\"NZ\",172.79,-39.76,[93,8,65,9,10]],[\"Nicaragua\",\"NI\",-85.07,12.67,[43]],[\""
+    "Niger\",\"NE\",9.5,17.45,[55]],[\"Nigeria\",\"NG\",7.5,9.44,[83]],[\"Niue\",\"NU\",-169.86,-19.05,[6]],[\"Norfolk Island\","
+    "\"NF\",167.95,-29.03,[7]],[\"North Korea\",\"KP\",126.44,39.89,[46]],[\"North Macedonia\",\"MK\",21.56,41.56,[15]],[\"Nor"
+    "way\",\"NO\",9.68,61.36,[280,4,4,6,7,5,9,4,6,9,5,12,17,4,5,5,3,22,35,89,7,5]],[\"Oman\",\"OM\",57.34,22.12,[6,38,6]],"
+    "[\"Pakistan\",\"PK\",68.55,29.33,[123]],[\"Palau\",\"PW\",134.58,7.52,[4]],[\"Palestine\",\"PS\",35.29,32.05,[9]],[\"Panama"
+    "\",\"PA\",-80.35,8.72,[55]],[\"Papua New Guinea\",\"PG\",143.91,-5.7,[11,27,59,8,6,7,5,5,10,8,8,9,5]],[\"Paraguay\",\"PY"
+    "\",-60.15,-21.67,[41]],[\"Peru\",\"PE\",-72.9,-12.98,[111]],[\"Philippines\",\"PH\",122.47,11.2,[56,13,11,15,13,12,10,4"
+    "7,5,9,8,5,8,8,7,4,8,5,6,8,10]],[\"Pitcairn Is.\",\"PN\",-128.32,-24.36,[4]],[\"Poland\",\"PL\",19.49,51.99,[64]],[\"Por"
+    "tugal\",\"PT\",-8.27,39.61,[5,45,6,6,6]],[\"Puerto Rico\",\"PR\",-66.48,18.23,[7]],[\"Qatar\",\"QA\",51.14,25.24,[10]],[\""
+    "Romania\",\"RO\",24.97,45.73,[44]],[\"Russia\",\"RU\",44.69,58.25,[4,4,5,6,3,93,1201,9,15,46,37,13,21,23,36,10,5,43,7"
+    ",8,7,11,3,4,3,4,5,4,5,5,5,3,5,4,3,5,6,4,6,9,8,5,7,4,4,6,10,7,4,4,5,3,6,9,6,4,6,5,7,5,7,7,8,5,11,8,5,5,5,6,4,4,"
+    "10,7,14,20]],[\"Rwanda\",\"RW\",30.1,-1.9,[21]],[\"S. Geo. and the Is.\",\"GS\",-31.06,-55.68,[13]],[\"S. Sudan\",\"SS\",3"
+    "0.39,7.23,[62]],[\"Saint Helena\",\"SH\",-5.71,-15.95,[6]],[\"Saint Lucia\",\"LC\",-60.98,13.89,[5]],[\"Samoa\",\"WS\",-17"
+    "2.44,-13.64,[5,5]],[\"San Marino\",\"SM\",12.44,43.93,[6]],[\"Saudi Arabia\",\"SA\",44.7,23.81,[13,73]],[\"Senegal\",\"SN"
+    "\",-14.78,15.14,[52]],[\"Serbia\",\"RS\",20.79,44.19,[44]],[\"Seychelles\",\"SC\",55.48,-4.68,[4]],[\"Siachen Glacier\",\""
+    "\",77.13,35.34,[4]],[\"Sierra Leone\",\"SL\",-11.76,8.62,[26,4]],[\"Singapore\",\"SG\",103.82,1.37,[6]],[\"Sint Maarten\""
+    ",\"SX\",-63.07,18.04,[3]],[\"Slovakia\",\"SK\",19.05,48.73,[26]],[\"Slovenia\",\"SI\",14.92,46.06,[24]],[\"Solomon Is.\",\""
+    "SB\",159.17,-8.03,[6,10,9,5,8,8,5,6,7,8]],[\"Somalia\",\"SO\",45.19,3.57,[31]],[\"Somaliland\",\"\",46.73,9.44,[16]],[\""
+    "South Africa\",\"ZA\",23.67,-29.71,[83,12]],[\"South Korea\",\"KR\",128.13,36.38,[43,5,5]],[\"Spain\",\"ES\",-3.46,40.09,"
+    "[9,5,7,89,5,8,8,8,6]],[\"Sri Lanka\",\"LK\",80.7,7.58,[20]],[\"St-Barthélemy\",\"BL\",-62.83,17.9,[2]],[\"St-Martin\",\"M"
+    "F\",-63.05,18.08,[5]],[\"St. Kitts and Nevis\",\"KN\",-62.76,17.34,[7]],[\"St. Pierre and Miquelon\",\"PM\",-56.33,47.0"
+    "4,[8]],[\"St. Vin. and Gren.\",\"VC\",-61.34,13.09,[7]],[\"Sudan\",\"SD\",29.26,16.33,[79]],[\"Suriname\",\"SR\",-55.91,4."
+    "14,[31]],[\"Sweden\",\"SE\",19.02,65.86,[10,5,137]],[\"Switzerland\",\"CH\",7.46,46.72,[40]],[\"Syria\",\"SY\",38.28,35.01"
+    ",[38]],[\"São Tomé and Principe\",\"ST\",7.02,0.97,[8]],[\"Taiwan\",\"CN-TW\",120.87,23.65,[11]],[\"Tajikistan\",\"TJ\",72"
+    ".59,38.2,[70]],[\"Tanzania\",\"TZ\",34.96,-6.05,[6,6,57]],[\"Thailand\",\"TH\",101.07,15.46,[7,115]],[\"Timor-Leste\",\"T"
+    "L\",125.85,-8.8,[13,5]],[\"Togo\",\"TG\",1.06,8.81,[25]],[\"Tonga\",\"TO\",-175.16,-21.21,[9]],[\"Trinidad and Tobago\",\""
+    "TT\",-60.92,11.0,[8]],[\"Tunisia\",\"TN\",9.01,33.69,[42,7]],[\"Turkey\",\"TR\",34.51,39.35,[118,22]],[\"Turkmenistan\",\""
+    "TM\",58.68,39.86,[86]],[\"Turks and Caicos Is.\",\"TC\",-71.75,21.82,[6]],[\"Tuvalu\",\"TV\",179.21,-8.51,[3]],[\"U.S. V"
+    "irgin Is.\",\"VI\",-64.78,17.75,[6]],[\"Uganda\",\"UG\",32.95,1.97,[33]],[\"Ukraine\",\"UA\",32.14,49.72,[126]],[\"United "
+    "Arab Emirates\",\"AE\",54.55,23.47,[23]],[\"United Kingdom\",\"GB\",-2.12,54.4,[138,7,11,8,7,7,8,7,13,8,5,5,20,4]],[\""
+    "United States of America\",\"US\",-97.48,39.54,[6,6,13,8,28,416,10,5,9,8,11,10,6,5,5,11,6,8,7,5,4,5,5,11,11,19,24"
+    ",10,11,6,14,4,9,10,6,7,4,7,4,8,10,7,454,9,3,11]],[\"Uruguay\",\"UY\",-55.97,-32.96,[32]],[\"Uzbekistan\",\"UZ\",64.01,"
+    "41.69,[93,8]],[\"Vanuatu\",\"VU\",166.91,-15.37,[9,6,5,8,7,8]],[\"Vatican\",\"VA\",12.45,41.9,[1]],[\"Venezuela\",\"VE\",-"
+    "64.6,7.18,[7,117]],[\"Vietnam\",\"VN\",105.39,21.72,[6,126]],[\"W. Sahara\",\"EH\",-12.63,23.97,[26]],[\"Wallis and Fut"
+    "una Is.\",\"WF\",-178.14,-14.29,[5]],[\"Yemen\",\"YE\",45.87,15.33,[40,7]],[\"Zambia\",\"ZM\",26.4,-14.66,[67]],[\"Zimbabw"
+    "e\",\"ZW\",29.93,-18.91,[36]],[\"eSwatini\",\"SZ\",31.47,-26.53,[11]],[\"Åland\",\"AX\",19.87,60.16,[11]]],\"p\":\"5BTWCzADD"
+    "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"
+    "BQDDQcXABIDdgMiB6wCFRgFAOEBv3AAAOIBzAIHqAELtgEBhAILJwwiAtUCEjgEJQYcBgMCOQhZATUOwwEWBwQwAzICiAEPcAIcAxIFNgQkBW4"
+    "BUAgQBBkEWgZiFkMUHgolCFUIFAbSAgoEAi0GAQQlBBEGEAhMBAUEDAIBBHEOKQgBBl0CPwwNBAoEPAYQBnUCKQoHBgoMAg4IAiIFJgY4ASQDE"
+    "gVGAVANPg4XBAMCAggyCRgEJAkSAgcIDAIRBgwEAwgpCkcAKQY2CnILJQwEBAwENAIuDDACPAkNCDwOVAQmARAMJAY+BUYEWgVwCNoBAUoENgp"
+    "+AxgYLAcJCRADFQcHDWAIBAIHCAQCAwoYAiQFAgcBBQkFIwsEAVQAagVECkgAOAEaCVwECAQHAkMMEggDBi0AERQpBAMEAgYQAkQFSAY9CmECE"
+    "xQMBB4BBAMJAwQBqAEASAsuBCgDOAZOBRICCAYBBBQGEgEICA4AGAMNCwYFKAIYBSgGIAtwDSQEBgQDDgICIgUJDAYGJgUWBwYHTgIEAw8JBAF"
+    "GCDQBKgqSAQxCDA4KEhQXFgEUBw4bHAEOCQgWBCABEAoBBA8ICgQEDAoIDQoKDAgGIQACEhIGBgsMAgQDABgIBBYAAggBBAYGEgIDBB4CBQgIA"
+    "QAGGgQJBgAEDAocAwEIFgQCCAoDGAYWDAoKNgoaCjoMDACPDs8YPAAGAxgbAwsbAwoDAQPhAREVBa8BAQcEAAgmEiwBTBoEAgMEDQIKCAAGCgQ"
+    "FAggILBZaCloJIAkBCTUFBQPVEo0ZAw8dB1EEEworBWMSDgQQB64BAhIEDwIDCBAAAQQeBh4BBgMDBxQD8RXPFQEDEAAMCwwTIB8CIwsNGQ81A"
+    "0cAEQILCA4ETAEaBDkACQYiAgoGJwQVBhcJIQIKBREFHwQXCAIICgQcAwEICAIeBwQCBwYGBDIBHwYBAg4EKAMUBiACFgcBCicECwYGBBwIHgE"
+    "dCh0BGQYFBgYUDwgECAgCOgYMBdMeuxYBBwoABAgIAAYDBQMKAxQOHgEHBRsFOAYADRMBAgVdApsBEgYETgYQBzAM1SWFFwwJHQUABzMBGQQIB"
+    "AUEDAYdBA4IvSfzFhgDFAkXBSIBEgQUBQMBDgUBBTECLQwNChcBCQoIBtkx9xgxAT0GSQoXCAYKJAwiAWwZGgucNJMYWgchBysCGQcVDhIECQY"
+    "EAhQA2wn3GAoCAgQwCR8DNwYHBAwEzQrjGGkAKgj9FfMYNQYDBA4MngEgHgFjHxEJAQWJEoEUDgQMCQcDBAEPAgcDAQQJAQMCDAIFBgsACAgQB"
+    "K0R3RMQAQIDAQEbAhUFAwQSCI8SqxMOAxMBAQMJAAMDEQIMCN8TkRQDAxIAIwsTBh4SCgG9E48UCQMHAAwKAwYGBBAFBQefFYkVHwsNCh4aFgo"
+    "GAwkFAAcKAxUHgxeJFgYBBQMrBzkFCQYKBiwECAYOBwgItxflFRYHBwctBAQGnRfrFgsHDAUHBTUKBwggBBEGDgQqAwYDvRzvFg0ABgwLDA4CF"
+    "AEABQMBBAEABbI0tRgJAysBBwIDBiIDGgjIH8MUHQQMCA4ADgWyCP8VEwENBAEEDggMAesBhRYJAQsGFAKDAYUWBwIOCA4ABAMBA9UUgxlBFkg"
+    "BEAUEB4EV6RgzAAoGGAQaAQcDnRGPEwUBBQYCAh4BuRHtEwMBCwYUAgID8RGVFAcAAAQWBAMDwRHbEwsBCQQEAhIArxPjFQMBAwoNDAwAEgcAA"
+    "wMB9xLFEx4BDQUHBhkDAwQOBL8W4xUfAgUEBAQQANkd2RYFAAACGgYEBdUg7RYNAQUCAwYIAq0lkxcNAAoEBQgYAAwD5SenFxUCBwQBBCQDBAH"
+    "PMvsZKQAdCjgBHgWRMr8ZiwEIHgQeAKAzsRcJAgAEEgSKNf8WBQEHBAYGAAIGAgYHwjONFQUAAQICBAAGBAMEAQABmB7RFA4AAgMXAQMABASoI"
+    "LkUBwADBgsCAQQGAAoBAgXoGvUUBQENCAIEEgEGBbIVyxYBAAICCAYEAAQBAQPAFokWBQIHBAAGBgQEBQYDAgOWD+8UCQAAAgICDAAGAQEBiAX"
+    "vFQEBFwgOBBoCeocWDQADAhgGAgEBAXWfFg0AAwQAAgYANPkVAwUBAAUIAQQSAgIDZY0WEgEJCREDAAYHBhUGtgGDFg0CBQYSAgQDtwaLFwEJC"
+    "gUDBwsCDQwjAiQGEgwIAYMF2xYHAAUCAQQGBPMDxRYHAQkGAgIEAI0K8RgJAAgEEgD9EosWBQADBAICFAABA/USmRYJAAUEDgIEA8kUyRQNAAI"
+    "EBAAABAQEDAAAAwUBhRWVFQ0AAQQUAgQBsxb5FQoABAEHBQUAAwaLF/UWBQADAgwIDAC9JJUXGQIoCgoB+SinFysGEAYeA7Et0xcjBhAC5y2FG"
+    "BMBAAYiAQQBty6HGBkAAQQgAdUu+xcqARsDEQT5Lv8XFwIaAgQB6y3pFwcAEwgSAe8t+RcDAREECAIKAP8ulRgrBBQCjTCBGUcIBATRLosYPQQ"
+    "mBK8x0xknDC4JoxOqBQEBAwABBAQCBAH/EbcJCQ8CCQkZAgMHCwIpCQUFFQYVBQMKDx4LEA0JFQwPEAMBFRkfBQ0ZDUEPMQUdAhMGAhEKAwUBB"
+    "AEBDwUBAwsACQYHBQkVBxkBMRAHAQMLBicSBQAFBgEMAgIGBwISBAYHAg8RBxEQEQUDAx4HFQkPDQAdAwcLBQANFQIdCxkfBA8cFSYFBAcBBxE"
+    "LDAAGA0EnCQsDFwMFDQMPDgAHDQEQAAgFFQkHEQcHBgIGFQ8BFAMWFz0MTwIAAhEOBAoBGAUEGQUNGAIOBQgGDAwABAwSCAAMDAoHDgYQEgwBD"
+    "goIBxQKCAMEAAoKBAYKCQoRBAAGIAAECAEEFwIADAQGBxgGBA8KAh4OCAUQASYKDAMIBggBDgYCBhoWDgsiASQGDgwEDg4AFgUKBgQOIggEAiQ"
+    "LBAQMDRwECgcEBQwCCgIGCAYGGAgCBAYDBAMgCAgIHBQUDB4WCAsUCAwHGggQBQoCCAoKJA4OKgcIFBgOBAYMEgseABAFChcSICoCGhcKESQbL"
+    "g0cETITDAsEBxUZAxEPEwAFEgJECwwKEgMKEAwCDAwGDgQcGAAOGQEZBQcTCxMFCQsZDQIHBwIpMbkVkREAWBARBwIBBw4BBgkcEyoTKgUJByk"
+    "FGQaVFIsRHgEhBQMC/g20DBEOGQQDDgYICRA+CAgFBQEWCQcHFhMBBQsAGA8MAQUFCgcHAAQLDwADDgkGAAYLAQsEAwbrFfIDAAEBAgMEAAIEA"
+    "dAm8QMBAAAC4CzdAwMNDA0IHwELCBcIAxQICAkaEQY5DBMGAAodAxcMCwIRHg8KAA4NKBUGBwUCAQUUFQoRCiEEAgYFAhAWDwIIBgkEIQwNHAs"
+    "MEwwHCA8KCQAJCgkBMRQpAA8JGQMXBxkDIw8XAw8LCQABDQUNFwUDAA0HAQYBDxEBEwkHDRkJJwAbEQc/BykbGQMGBQQCAQsJDAcBBQoPBAYGA"
+    "QYHAA0JCQYIAAgKBwgTCQoBKxcrEB0GAwUHAg8KFwgXGgIYAwwfHgoEBAMACB8JCwIMGAAKDxgPJx8DBA4QAAQeEhYDEAYEBxQABw0PBxEfDxU"
+    "XAg0FBgUDFQ4EBAoDCRoLDAcQDwQHEAYAAAgXDhEAEQoVASkUDQNJA0EVNwEtFxMDDxcNCzUDAwYZAD0DDw8VBR0TCwE1AhMIEQ4VCAAeDgUOE"
+    "gA8Fy4JOBsqAx4hLgQBAgYKEQoCAAYJCgcQAgQKCQALBgYGCwQDBAQAEh84BBgKEgIUAwoMHgQCAgEAFwoGDBYeDBYSHBAcASAMFgYOChQBOBI"
+    "ODBQgFBAHFgQQEg4KDhgpAhIKAQAIDRAGBAEIBgAEBwgGCgUSAA0EAAYIAgIKBQMDCAIKBAAGCg4HAAYFAAEGCAYMAwUQEAgCCgIBAQkGBAQFB"
+    "AQCFAgFBgYGBQoIAAYEAhYLHhsFFwQEBAEBChAMEgUGCQIMEAsADAgACQgEBAsGDBAGEhAKAwYACAoKCAIACAoDAAgSDAYJGAAIBAYDBAYIAgE"
+    "CABAFBhECCQYGBAgDCAQOCwoECgscBRQHDgIMBwYAHA4HDQwABAcGAQAMDAgCBw4HDxECBwUJBQQNBQAZFR8CBR4TBAUQBQQHCAAcDRYRHgcKE"
+    "SANEgQOCBY2CigFGAQMBQ4IFgEMCAYEAAEIBQQABgYOBAEILAwKBgEBAwwRABPsL4UIAwgCDggIAwgEAgQLzCuVBQEDCwMABAYIDAIEA9wqpwQ"
+    "EAQIEAgEFCQIDBgEBAxUEBAIBDAoG4ijTAwYDFQAABAYCAQYGBugoxwMQAgoGDAkXExEOBRCwI5EIAQEHDAEKAgCAK5ULDgAGAxEBBwUJAhEBB"
+    "wYEBhwGCgCeL6sHBAEAAQIDAQMHCgAEqi3fDAoCKA8QAgYBBgYSAAYGCgAEAgoBBjUFBgAEBwsDDwQTBwEFCAYCCQQDBwUKAQ8JAgQFCQsLBBM"
+    "BAQYIBA0ADQ4LHAoJAgYFCAMBAAgTGAMQAg7+LMMMAwgCCAQEBAECC6AutQwMCQEDAgEHAwcKAAQFAggEri7LDAQFAQEBAAECBwADAv4C4g4EC"
+    "AUCCgQSCQABBgIECBABCAMuCAAEFAEMBQIGBQICCAcIAgIWCAYKCAEECAoFGgAIBgQKKgkUAg4DAgMDBwwPAwsZAQwDCQUADw8FAwUpAw0HUQo"
+    "NDAAGIwMLCRMEAwYHBRUIgA6yDAoEBAcaAAEFCgUEDRcEog+CDAkBFxIMBgcKCAYLDBMHJxcDDAgACQgGBgsCFxAMAAIKEwwBBAgIFQoGAgcGD"
+    "AYYCRoDBAgRDgoKDAMWExQDGBAGCgQBICcOBxADBgcRAA0DCRcCCQcLBQQFC6EYygcDAwIBBAQCAQILAQMHAAMMBQYMBJEYjAgFBAYGABAJDBE"
+    "CEAAUDQAHAwPpFtAGAwcVAAAECAQKAQgGpRjcBwAJCwUDCAsGCAABBAYSBgPDGK4IGAEhBwkICAMICJcX+AYDAAICDgwDBAICBAIABwMH+Rf8B"
+    "xQNABMFBgQAAgwHCBEGBASxF5QHAwYJBAIEBRDoD4wIAQMDBgAMBgDqG/QGByYEBgkCAggHCAYYFQoFBgYKBgAGDBQCBwoJAg8ODhIDBgICEgs"
+    "EAAEGBAAICwYDCAAECAYJAhkYBUAAEgkJAAUTBwcVAwcRBhUGBAYHBgIIGgwACicGNwsGBQMEFQkOBzABAQsYCwkJAQsSARYBBwsCDgcFEwYPD"
+    "RMHAgYKCQUBBAQOAwEDDwkJARYADwUHCQawHPQGCwEIDAcUBAAKDcsSjAQAAQMCAQIABgIABgX2CaQQGQANBwcLBAkDAw8KHwMJCg0HFQYTAwA"
+    "CDwIFBjUGOQENCQsCAwUBCAQOEQocEg8wIAESAgQIGAYCBQoAAAQHBAwWEgoMAAgEDQQGDBIIFgEUDhIBCgUKAg4BAQUGAx4GGgsDCQgJBwkOB"
+    "QMFDgsSBQMJHAMABQoFAAEVCR0EBQcMCQIRqgGIECACBgUaBQcLGAkBAwYBAAUJBwMCCQkGCQMDCwEZDAEOCQcNAAEMEQIDCA0CBQoJAwkIAwg"
+    "eChoF7RvIBQAGDgAOFgYBAQMIAAIDBRkCAwMhFx0NAED4AQgECRwCAABSBwwBGhUOAA4EDBYSFgEOEgAOEgggGwMLCAsGEwMHBQMCBQMJBwMHD"
+    "QMNCwEBa50UjAoBAQEABAICBAIA0hzWCAEHBgMKAAQFAxExAw8GFwcbBgsOHiIUCg4BAAUaBQoGEAfbFbsFAwwYFgEGCAYNCAcUChAHDAAGFBo"
+    "HEgIgDBAjPigFDAQKDA4ADAwgFDAIBBEFDQYTAwkQHRQJBAccAQ4HDAIMDRoFDA8cAhgLCjMNAA4PAh1KAQUPBBUQCQYADhsLGwQFERsMCQkFA"
+    "w4jFCMARQ0VIwATDS8HCikBER8JGA8GHQARDAULDQMTFxMDBwQLPA0QAgoJCgIEAQgIBgUKCgwTEgUkBwSGBoQOCRUUCw0DCg0VAQQJBwIHAwE"
+    "HBQMECwMDIRACAg0MAQYlGgcQDQoCEhQHCggOBCQHIgAIB/IHxwUABRwnCBcqFQQPEAEBEw4TKgkABwwHBwALCxkHERMZDwkZEQ0TBQshBQMbA"
+    "w8CJRIJAAkFCxsjGycCAQ4GDAAKDR4RDgBwJgAAlAFaDBARGhIMAQ4K1BanAgEBAQQBBAQBAAMABAAEAgHzFDAWEQwCDggKCw4QJBIIEBYIAgo"
+    "ZBAUsERAFDAgFEAAIBxoAFA0GEAwGCgEOBBQMDAIODgMMBAAUAgYFBRUSBQEFCAsLDQUjBA0GAwQTIBUOBAAGBgYMAwIGEAIKCgoCCgMOAhYDA"
+    "ggJCAgKCAMeCA4JFAkQCgoDBgQEBQwADAoMHiQsCgcUTQoLFAcCEw8LERkVCxsxGQccASoaCB8MCRAGDAMQCA0jCAYKGAgCDA4KAwQEAwQACg4"
+    "QFgQGAwEECABIGwQNCgoQCwMBBgIECwcHBAMICAIHBwcDGQoKCBQGAQMLCggUBAIELg8OAhAFKgQUATohEhMQDw4DBgcWByoBDA8SRQUrBxURF"
+    "wUFBQAABRMZFQsNFwEGDSEVHQkDAAgHBgUHBAMNGwQAAREEAAMXBi8LNQITExUFMwcHDx8PDQUNAwkCExsLCwsCBwMFIwAHCAEJGwMIBAUEHwU"
+    "ABQQBHw0DBxMAIxEtHwIDCQkABAcCAwcJBAIFDAMJCQIDAAkFAQglASMHExEJExMVKxcfLSEACg4EEgoEEAYAAggKCAAKBAACCBEDCwwGCwUPA"
+    "QQFERELCRMCCRMnGxcHBAAUEBARDgUOEQgPDhUIERIPCQEMHxwJAQMFDwQaGCoyCAEBCBoOCgwUBhQMBggCGg0aFwAOPg8KFQcHAgc0BwwRBAc"
+    "GBwULACkIBioLIgwGCwoSHAMGDBwNHAUADwoDFgYQSQIBHg0QDgAJNBcMGwELEBkGCw4LAQ0IGwIDCBMKDx4ECgUUBg4DEi8HHxMLCw0ACQsLA"
+    "xkGNwEAMAQOGxMlAQcUHwQKEBcaCRAEBgsKAgYKBAEQGBIDDgoSBBYqGCQGBggQAAYFDAAWfAkcDw4AHhgGDAMFEBUAABpCAAEGAgYKCRYODA8"
+    "AE8EPCRYEHAURKwcDAwQDBwkEAwcHAwkEEQMJFgAEBgIHCAYaEAbFDwoCAQcHEQIECNsPTgMBAQABBgAEBAACAOkPBQsHAwQCBgYCCAC5DwMJA"
+    "QUCBgQIBAYD4Q8GAAUFAgAGBgYECgAN1Q8QAwEBBgIECAIABZkQOQMACg4ACgYIDAQEAwUNlxTgBQMAAgIEAP4jxAEECQILBwIBCAAM+iPEAQs"
+    "HBAsHDRcWDgIYDuAIjg0RAQsIGQULCQcCAg0JAxkBEwQJCD8HBBAFChMMBgYBEAoCDAwTDAMSDAwOBQcFAgNoBxwOJAY8DwUNCwAHBwERDwsku"
+    "AMPAR8IDQdXAgEPBAcEIwEDERQXABUJCwILCgUMDwgAGAoOARIYCgoKAQwKBgMMCAgIBBAHCgQCDgwABAwKDBQDBgwKAioWIgUBDwoJAgsGCRg"
+    "NBwAACxYPFAIGBQADBQMOEQMHCwsVAsYJXwMRDgUACQ8NERsJBQsABxgAIAcKAggOBwwABgQEDgYBDATtB6YFBQABBgoEAgACA6kH2AQBAwcCA"
+    "wYCCpMHigUGAQIBAAMDAQUCAgTMIcwEBRUKGwMPAhcFBwcCCQcVBQAJDwIFAwANDAkACQsCAwYNAQMDCQIABwcFDwUXCgkDAQQGCgUKBwkHAAA"
+    "WDxoADgkIByQKAhQaFAYyAgoHBgQGCQgCFAkCBgMMCgYKBAwJBgDWAr4BChIIHCAiDgoCAwwABAYQCwQLBgAKBgQMCggDBgoOChwGDBAIBhoKB"
+    "AIUEiAMDhYMAhoDBgsEBRwQAxATChkBHQQRBgsODTcACQsOEx4ZEh8fOQsJBgcBFQYZDg0ECQMDKCkGGQUJBAsDABEKGwILCDMBAwRBAgcAAAU"
+    "1AAcGBCYJDAQCAwADCAgCAQgHAAEFEQgDEgkEAgMFALkp9hAOAQYFAQMNBw4CAg4UBA0jEwEJBAwCDwYJFAIGlSnQEAQLCwAUBwUDDgcBAwYAA"
+    "QUlGgMGBAIPBt8n6g9EDRodIg0UFwQEBAkJBTMOCwYMCgIGBQcVAQ0GCAQLAgAGFwAACBACDwINCgcBBQoDAwMEDwABDBABAggXAwsIAgQQAtE"
+    "ovBEBCAsADQohCgcAAQgJAgIICwIEBC0wIxQFCBMIAwwRCB8HAgEHAwULIQkFDj8iBAoXAAkFKQQA9gJIBTYPaA8HBhEEAAIMAgsCCAgQAAYGH"
+    "AICCBQHCQkoCAoIFAAFAgICDgEoCBQKHAEKBAYDAwMvDSsDDwkNARsNAgMGAQMEHAAFAgIIIAgEBhIAAgMKBAQJEg4QBjAKCQUEAwgCFg4YBhE"
+    "GBgYeCRYTEgkeBw4EBwgGCBIGCQISBAQBAg0MAQ8JBgMgAg4GBgooACwFIAk0BUANMAEHBBICIAUqEQUFGQAPAwsJDANqAzwEJggQCRgBCAsKC"
+    "BgNBAMDARMAMhsRDgEIGAEHBgICCQYDCgsIAAQIBAEGOAYABBoMGwMFBScABQEABRMAEQYQDFYMEgEMER4FBgcqAi4NHgEsBj4DFAILBgIEHA0"
+    "UAwwGAQQVBhEDCwgEAgkIEgEQBAUEFgAQCRYCCQkeCA8dCAkSAgMDEAEABScCGBECBAsKGgAGDA8UCAocAjQWBwIBCgUEBwcVAAIEEggFAgAGG"
+    "gQHBQIADAYDAAAEGwEPCAUBLQgXEAAGCgYQAgMCBAQNAQsGBBIQBhQBBgYRBBoMGAQMCRYAAAMcCwYLAwcaBwwNDAIIBR0CBwUUASMPGAAQAxw"
+    "ECQMqAwsABwcNAhQHCgcBEQwHDgoKFA4KCgAoEQgTEwACDSYdIAwGDBIKChgIBBoACQQKCBUIAxgwABoFNAEPBRIDAgUiAQIDFwcWAQYDGQsZA"
+    "A4LCAIBCR4RBRFNGwcCDw4LAgICCwQLBAkFDgIWCQ4PAAMRBA0DJQ4rAQAFHgktGQ0DEwAfDicKQQAOAwICLAMmEUwFAAUJBx8ZGwcPBAIFEQQ"
+    "HBgkBCAcLAgYHBQMZAy8IDQA1DgYLDAAFBDIJCwUYBi4PAw0ZBSMAEAcXAQcFCAkZCAwFBQULAAADCQAMBxcJAAUHAQIFERUJAwQDBREAGwUHG"
+    "g0BDwoSJAAeOQ0PRA4UAUYPHg0YEUgPFAkFCQwILgA8CQgJBxUKEQAVBQccFwAFCQMQACARCA0PCw4IEAAeFQ0OAAoICAgCCgUGCQYMCQoWFAs"
+    "QAggHCAcYBggFBAQCCQQEAhUUTBoqHAgUABwNFhkUJRACChwUAwQECBADBQQGBAIICwQGAgkMCAQLBAgIFwESDgAMCgQTDAUSIAo+CQQBAwESB"
+    "BwHAAQmCigNAgEDBwoCCgEIBQUDDgQIAwcFCAEDAQ4HLAMMBwwCBAYGAQIFDQ0EDycBJAUGBwMNDgEHEQMBBQYNBw4BFggWAAwFBgkDDRsJGgY"
+    "QEgQHBQUMCgIPBggiDA4MCgUEBwQEBQoIAgECCAQMAgsGDAQDBhIBDQYBChABAwYOEgwDBAMNBRICBAMBBwgCDAsHAwYDCgIGBRUFHAABBwoCC"
+    "AkbCw4EGAAHCREHHgYIBw4BAAsVAxgDAgEFAxoJAAstBB4JBwUUAQkDDgECBQUBDgUOBAgHCAIBBQgFDxEiCgIDCgAPDxgQCgEICxADEgYEBxI"
+    "DCwcdBQcHLQcNCQkCDAUJCUQeHAQNAAAEJAEKDQ0HBgUUDA4AFgsGCQMHBA0TAxYDAQMHAg4HNR07BT8pPwUHBh8CZQAxAxEHDxklBQQBHQsbG"
+    "TUKMA0HDTElJQkfDRMRFQkJAg4HORcpGw0PUQELBQoVBQMvESkFLRUJAg0GAwwEBhQMECYPSCkSBggFBA8ABRIPAwkIAwqLATgpCzMEBQQXBRM"
+    "KDwADBhMGGwEjCAkWCwIADdEIAAMCBwEFCgwCAgQPAQQOBQkHARMIAgYIBQgECQIAEAMCBAUFBQsFEwoJEAgKAAgHDREAAQYDBxECDQQWBBcAB"
+    "gYFAAAIBQUPARkMAAgMChwEGQANBwUMBAgDAAIIFggWDRMQCgoBBgEHHw8JEQkODAYECgsHCBYLAQUMFwgBCAwGAQUOBRAACAUJChMCAQgIBA8"
+    "ACQcBCQsFDQwRBgwSEAQRAQ0IBAogIAUAAwQBCQcJpyLKGBIFAAUFAZcBAmAQwSK0GCIBBQMrAx4FAwcTAUEDHwgCBAcGBAQkBI0klhgCASEFF"
+    "gcRAQwHKQUBBwcBHQQIEAMAIwsIBQ8HFwgFCQgDDQUTABEODQcbAhMDCQICBgsAFAoiAmIiWgIGAg0CFgTrIeIXGAELByAEDAcABAgABQYGAio"
+    "BBgkRFSsHNwAPBJEBGS0CFwYFAgQCOgwwABYKZwcFAgAGEAYVAgUHDQIGBQMBFQMPBA0FHQgrBA4ILgImCDMDGwIOBEgGQQIEAgEEEAQ4AScEC"
+    "AgYAiABEAksACIJBwMUARQJTgEIBAEEIwoQAgAEIQwmDhQCEAEHBRYNCwXjI9gWJAIMDBYCPAsDBRUHCAE8DgAEDQQDBhoAMhEWIRABFAoPChU"
+    "oDAIFBAICPgUsDxQfFA8CBwcJAgMkDxQFAgYqDQwABgUSAAgNBQULAgUGBQUXBg0FAgMBASEEEAcBCRoMDAAGAQEHCgEBBykHVwQBAgYGLQIHA"
+    "gEICQIfESMBKwmTAQcRDgMObwgXEAMKaApOASgCUxCZAQEZCgUCBgReDgUAAgIcAmkDCwIUCCEADwQCCh4KCwgGBEgUTAwOAAYDBAu1JZQXFgQ"
+    "EBxYKKgBKFwoFkwEhDw0bAwkVBQUhAwsCDwclBSMYMwoVAgQGBgIBAhoOAgoQBAkIKBgPBhMSgAEITgvbFfgZfAFRC34GDAQUAyIACAEHARYFB"
+    "QM+AhADBAEBAV0ReQkJA0cHdggkAZcBHSMLLQYSC0cFPAAfBwoBCwMpAU0GBQEsAQoFBQNVAzcENAksAAEHoQECHAVCAkgLEQU7ATAFHQ1RAQM"
+    "RDwVRASsKDgcdAQgDXgAGAQYHEAEUBAwFAAMLB18NCwAGBgMEHQIhCAwJQQALCgMNIQElBg0GCQcZAgUGAAcjAAMOAwMCCScEAg4sCkAEHwgNC"
+    "AUEDgYeAhgDIA0iAy4EJhICBAMBKw8pARECAAgJCCYKEAAbAgQMBwkXBxcADAonBxkCAggcDkgGRgU8ChsDTQQFAgYCIAFBGC0IBwoEBnAAUBU"
+    "wAxACIwJPGPYBFkkEEAg4DFsNFQkxB0sBHAZ1CTcEAQIGBDAKTgZjA0sPNQgHAgQCagQ+Cl0HWwENBB4EEQQqBigCIwBHBQkCHghLAB4IdAoqB"
+    "Q4EQAE9CEQKNAMmCQwADwQIAn4PeRYeBA8GMgMNCAgCWgMrBAsECgJgATwNDgQ5DmwARgsfCBoIIAAqBxEEDAQuAOsdqBhMARIDDwdhAgkEAgS"
+    "dHboXBAcDBycAURAaECoIKAkQCZ8fjhciBzwGFgMEBRkFEAMVAxkNIAQWCwEDGAIECQ0FCAMFBQYHJwcXAAMIBQMKCxEFEwI5IBcGEwAlEAEEB"
+    "ggOBAwBGg0eAgQKCgMDCAsEHAATBhUBFwgUBBQFEQoABCYABAINAsMashQQCBAJGAEMBy4LDhEHByoEDAUDARADHw01CgEKFwIABgkACwMFCRU"
+    "HDQsdBwMCCRY3AwECCgocCgMQDCgKDAoCDAMGBwUDwx7yFwEDCAkDAwIFCwMUAwIJCwQJAwIFCAMPAgIFWwAHBg4CFQY8DIUBBwkEGgwwAw0AB"
+    "wQCBA0CAQIMBhcCDgYSATwTBgIPBhYCIQQQAh8GAQIqBiQHAwYMBKkg5BgWAQoFAwUGAQgEHAQaBQMFLgEQBwkDBAUeCwUFHwEZBBEMPQIFAgA"
+    "CLwMfBAkEBAQ2AAICAwAPAhoEIQIMBAkEHQcBAggIHwAECtscrhkwEQIDOAMEAQEHDgMaAQ8GAQYGACABAgUJAxwBCAULCyYCDgUOBBgLSw0ZC"
+    "QsCAQYGBgkBBw0KAwUBFwQGBwcHMRAUER0IDQEMAwkBUwoFAgQCJAI3Ag8GFAInCDQGDAYyAjsELQUFAAYEBQAnAxkEBAYyCDkDFwgLDFQDEAY"
+    "tAScGIgIXCAAGCABQBT0MFAhEAgICBQIfAgAELgC7HYQYKgUCAw0HFgZEBB4HIQFUBQIBBQFPAFQPAgMPBR4DBAIBBAgCEgUSBAgDDAQ0BwMEB"
+    "AJQChwBLARKBwgDBQEYAQYHIwceAQoDFQEPAggDBQdBBScEBQYABA8EBgUHBSMDFwQDAwsEDQNnAAUCCAoHAgsFAwQJAQADDQMnAg8EAgQJBQ8"
+    "ADwYHCgICCwgABA4KBQgjFFUDHwoQBDEGFAINBAACJASHHsYYNAURBRAFCQVHBQAEGQgcAisICQYKAgsIJgIkBY0dlhcmBywCHAchEwsBBAMZD"
+    "1MAEgMIBRMRLQABEg0QASAmAREKCAa5HuIVCAAmCxYRFAE1DyEEIQwtAgMGBAQWABIIAwgUAwkIBAYQAhADixOuDgoCBwMEAQMFDAIMCAsAEg4"
+    "CAxABAwUEAR8NGQEFBgISFhoOCAYJBRP7FI4OCQADBgAMDQYANhEKGwUDCgcAHR0BCQcHAQ0VGRMCBQt/AC4SEBYqFkAUKiQaEFggLAQaARgLA"
+    "gMLAgoFAwsjDxsIHQcOAhQFCgkYCAwFBw0PCRIBAQUOGRoDAgEHAw4FKAMBAwoBFgoGBwwCBgUCAwUDEAFZGQsCAAcPBgMFAQQFAQAHLyEJAgU"
+    "KCQABDg4QCQFCHgAEBAEABQgFAQYEAh4GOwAWFAcBBQYCBQcFKxEHBAIEBQECAwsFDwGpEY4QBQURAQIFCAAABSUpAQ8YFAIFGgIZDwwCCQccA"
+    "gIFBAYDDyISAgcUBA4FAgUXDQwAAwMKAQ8JKgoDCREHAgMLAwgABwcIBQ4OEgQLDQAJCAIGCAYHDyEVAQAUDwsFAgwWBQwHBAsRAQAEBg8FERM"
+    "TAQUEAgIQBhwUFQADBQUBFQIMBAAIIwk/CBcFCwIDDCgWHwIMCAEDCAEMFBADAwQEBgcAAAYIBggBBQgUIAoEAwQKBgAGDg4aCA4DAgaHG5gWJ"
+    "gYWAAwDBBgZAhUMGAooBxUKCgQdAAsMBAYMBCgFLwwSChgEGAEDBhQEHgQqAQoDCAsWBwAFDAclERoGDQkKAwcBAQUeDAwABwYKBAoFDAQMBQA"
+    "HEAUJCAYKMAUfBgcEBAQaBiIAMAUYBQIFIRUeDiQAAgMDAyMFFAALExQSGgQGARMLFAgUCwMKEAYyBxAFAgM5Dw4AFggQARQECAEABQMDLQ0YA"
+    "gUNEhISBhgEIAMcBQQDQxEyBgQBCwUKARQGAwQMBBwJCAkDAx0CMQkeBDIFFgUDBS0EKwUaAhYDBAMFBTcCLAUKBzABCwMIBQEFBgQEAwAGEgQ"
+    "BCQsHBAAUCAADBAEOAgEHBgMAChQGAgEHAwIDDgIgCwkBBAUbACIDCgYWBRkRHgYWAQwGIA8JAxUEFAkJAxsEBgMFARYHFwEIBQkHEwALCAIFC"
+    "QEMAQANCQsLBgkBBwQECgsLIRomFhUHIQMABAgEDwElFAMDBwACCRkGCAcUBwUDEwAXDAsBFgMACQ4DAwcQBBIHCQMUCwYJAggSBQMBBAMKCBQ"
+    "FCAMLBRQBBQUPAAoBCAcSAAMFCAAIBwUAAhEFABUUCA8BAxANEwIECQEBKxIBAwUCCQgBBy8cBg0dDg8BHhUSAQEDLA8OCwwDBQMEBwkBLQwvB"
+    "hMEEQ4ZACEKBgQPARkOEAIIBiMGBgYNAwcIHRAICBkABQcDCAsCCQgHAwoHAQEnAAEDKwUjBAsGBQYEDB4KAwYEBDwHDgcDBQYBBAYRDFoIBwo"
+    "ZEDYYCgwYCBUWFxICBBMAAA4LAAQFCQARCgcABgQHAgoESw0CDBgCDAYfCgEGCgITAw0ECgYdAgUQFQAdDg0HEgMIBwEDGwNRCBoJAgMBABkIH"
+    "QMhBhsBPwYNARMEBwgEBDkHJwoXFkADHAJrFAcSEAoHAgAGFBAEDBYMKAw0BjgBAgMtERUTDgsBDQYHMBWnE6wPMQQ5HA4CNAkqDwQF9xPCDgQ"
+    "EFgUuABUHAAcRAgQCBQQCBAcFEQQDBg0CAQYJAhAQAwnPGdYTAgMFByMRGwEHDBQS7RjAEwwHDxUFAREIAAwKCtMXrBUYBQATAwcXBSMBCwAHC"
+    "gMIAgYUEO0YghcyACwFJA8AAwgDVwAnBRMEDw4XBgEOnRm+EDMMCAYcABAL0RjGEQEABAoEAgIAAAfVGMoRCQ0BAAIMCw0JAQgODQsDAhQSAgg"
+    "DDQYEBgwMB/8YyBEDAAIEEgYDA4kckhgPAR0GBQIBBg4EHAESBQAF1SCOGBkCIRYeAw4JEAEEA+8egBkABwUDFQgTAAUEEAYeAfMg5BZBGA4IL"
+    "AIiBQQBAQn5H+AXCgEXBRsBCgYbAAkCCAQXAkIIvyD4FyYFDwMjAAkKFgIEAP0k0BcRAxcERhQGAAUFySOmGB0AEQgcBh4J2SjuEAUDBwQBAwE"
+    "CCgjJKM4QGRAEAhIFCAeVKMYQAhEHBwESBQMLDgYMEAfJJ8APAwAHBAIEAQIEAAQABAOPJ9QPAAEFCgIEBAAEBQIBpSi0EAABBwYDBAAEAgAIB"
+    "QIB+yeKEAMAAwIBBgYCBAONKLAQAwACAgEKBAQEAKsT5A4GAQkABAgOCAYACwX9FpoODwASCp8UxhMMAAQBBQMLAAMCBAKpFeoSAwAAAggKBgA"
+    "IAwMD/RXGEw8CEQoeAwgFoRSWExUIAQQaAAYBqRSsEwQBBAMDAAcCAwICBAIAjxTuEgEBCwQBAAEECACbFd4VCwIOBAQB2RjeFwsDDQIcCgYB/"
+    "xaYFSMACQgOBCQDBAerGOoTDgcPBRcMxR3WFwcABQgQAggHnx7mFgUABQICBggCCgUBA9keihcbAREEQAgGAQMBsxeuFQ8EAwYEBAwBCAfXGKg"
+    "VAQADAgAECAAEAQAB+xfoEwcAEQgIBBQH6RjoFQQDBwETAAIFHwgQBLEY5BUEAQMBHwMKBt8YwhUHBB4MAAQQARcPhxjOFQsCAQgaAJMb9BUOA"
+    "AIDCQAVBJUayBQUAwMBHQQBBgsIGgWHG5YVCwQCBgMECggMAwALuRrAFAUBCwgBCggACAUGB9Ef+BcNABoGHACXILYYCQAOBAQB4x+kGBsCAQQ"
+    "yAAgDhRz0Fw8ADwoYBAoDAwODHswXHQUFBBoIEAPjHaQXFQQOAggDvSP+FzMCJgQQAcMguhcfBBIKEAAKAQYHpx/AFQcDAwQDAQAKBAIGAQYDq"
+    "x+EFgsCAwQGAAoB6x3eFQQBAwUJAAQEAwQFBwMCAAQEBOkfuBURBAwGBgEGA9UgsBUTBhIABgPbIYgVAQMHBgAIBAACAQADBAG1GYYGCAACAQs"
+    "AAALGB9oCBg0WBQ4NBA0qHwEHCA8aDQoXDQQJBTEKEw0dAiMNFQIRFUkMCxARCgsCEQkRFQAhBQQLAxkIIwcFGQkXBRojJgMSCwwHHAIWBQoMC"
+    "BIkDAwSABgOCgsiEiQCFhgHCgoEMAYMBiooAAoOChIIDgMgKwERBQkEC8AHjAYBlwEhAAUFAA8LEQkFBg8RDQYRDxUEAxABBBcGAQAPDAkBEQ0"
+    "EHQ0BDSUjDwk3BwEDCAcVFyMBIREJDBcNEQACDBEeHRoNFAoMOAANDgUMAxICHgkaDxQPBBEYBRwkNiwuDHgIEg0QAAgPFgc8KBL/Fd0FEgYGC"
+    "AEMDggIEQgDBiMUEwkJBgkHBQIHAQMKCQEJDg8MOxwACAcNKSMNCw0GDQcLCB0HCwwTFQcLHRMTBxsHBwQfBAMDBQcABRkHBQMPBgsIAwMFDh8"
+    "DCwwDASMHAw0hBQMGCQAVDQ0LAwUNAiMIGwQDAwcRBwUZBQECDQUHBAUJEQIhBg8NBwIHAwUCEQ4HBQMIFwMFAAsYAQIDAwcfAAAFEgMKCQUJC"
+    "QMACQQDCQcIEwkHAg0RCwUPCA0LCQALEQcDCwsABQsGBwENDhcaBgYDAhcDCRINAAFQATwLHwQNCS8LBykLAyEKCQwSBAQFAQMEAAIKEggGBgM"
+    "EBQIjDwkLEwgGBgAKBgQMAQ4GGAIdBAcFCQQPEwkACwgQBgYIBQMNAw8CAQoDAAMMEAUGAgAEEgESCAoJBQUIBAMKBAYBBhcKFg0jCQkKEQQGB"
+    "AQAAA4hCAsOEAIDCAYEDAUICw4FAgoGAgEGDQ0HCgAECgAbDAwKEAENCAAIEgAJBgYSAwEFEQUEACAOBBECBRIwBQcGAw4JCwsADwoEBgwFBAQ"
+    "NBg4KAAoFBgUCAQUTBgAKFQcGBQEDBwQBBiAWBQwkBAIKBgQGAQkTAgMPBRICAgwGAgIJCRMEAAgKAhAABAUEAAgUBgwDEwgCBgIEGAoCBgIGF"
+    "wwCCgYCAggDDggKBgADEAQGBAADCgQCCgcDEAsEEgoCBgkHDwgLCxMCBgYJBgUUDigKBgYYCRwCEgcOAA4CBhACBBIEAggaCAoABhAUCCYOFAM"
+    "WDBIJUAIMCggEFAccDBYWUgEWChYDGAYsBwwCCAgICjYDHgIquRW5EABXIQAHBh8DNwgEBhwADAQEAAAFEAEVEgAICAQBAgYEBg0JAAQFEAkQB"
+    "BQJCAYlDAUIAggeDAsCGwEDDAwGCQgSARYMCgUOAvsUnREJBQUEFQAJCCoAhRfFDQ0ACwQIDgYsFAMGCwUDBAUNBQ4NCwejF60PAhUFCwUABQo"
+    "IDgkFAwsTAgIIBgECBgUGDgQDBAoIAggOAMsXnQ8DAAEGBgoBDAYCChEABZ8XwxAeBRQLDwILCA8AEQ6lF5cPDQENGBAIAAUKDeMW2xAAAxAAD"
+    "AcHBxEFAwQICAsAAQUDAAMCAAgVCBAGrxeREAAFCgUFDQUCCRIIAgAE4xWTESADEgICAwcDDAMBAwoFAgUfCAEICwQFBQYFBwAJCA0EBAqnFvE"
+    "QEAEABQUDCwQTAQkKCAaFF+8NCQcGCQQPDQMABhMWBAIABhACBAoMA+cW/w0JAQUEAQQGBgIGEgXDF+sPAQEDAAEEAgYOAAcDuxehDwABCwkDA"
+    "wUCBgQFBgIEFASlF4MQAQMRAAkJBg4EABIEuRfbDwcDBwIEDhIDAgObF6MOBQEJAAAECAgABggGAAsCBZcWkREIAxACBAcHAxsMBwEABIom7Ak"
+    "NAgsKCgGcJq4JCwIBBgYACAPeIdwGBwYPAQ8MCwQDFAoMGQYLARUSEQcFDQ0DBwQHCQ0KAwcHBgsLFQwLDREEBwkKDwIXAQMTAgUWEwsRAgcKA"
+    "QwdBA4gAwQVBgAQBQwGCBkAGQcGDgUQCAgCEAgCBgoIAgwKAwgGBgIUAyIHBAUDBxgRDgMACQsbCgsBDA4FDAsFAQgKBgsIFQkDBRkGBQQhFRM"
+    "DBQkRCwAFGQcNAAAGDwgJBRkGAAYRAg8JFx0FCAIUBwQTCRMBEQIVCgcFCQYFBwsQFwACDA0BFQ4FDAUEDQMRECUSBQwZAAsLDw4TBgEKHQoLD"
+    "g0DABoNFgwECAkMBgEaDQ4BFAgMGQ4LGAIKJQIRCAMGDQMLCgIOAwoRBAEGHwQFBg4GBgEIBgcIAgYFEgIIFQoJAwkCAwoEBAcMAggKBgEIBgo"
+    "iDAAGCgESCAYNFgYCAxgaMAQKChAILBIQAgMYBAYMAgUIEAQRJgASBgYZCAgEQg4KBwwCCgEECgsIHkAmCRoABgMcCAYIAxoGECIKBgYCDAwEH"
+    "gICBQMDDAcBBRQFBAcSBxICDAcKAgoHCA8ODQgPBQsEBwsLAQcKDWgJMBcaAQAJCAMMGRINBAkgBFoJFgY8BRoPJAUaCSAGAAkUAUYcOAY0ACY"
+    "MGBgmDhUaCBQMCBQADAUkBRQIEhIuAhQMDhYMBBQBBAoMAwwGIAQUBRQCAggHDC8iHQAPDRcIEwANBQsGAQwKBAAOJDAuCxgOIAgECgcEJDAcF"
+    "AMSFwQCBiQUXAoSASoNDAIWBRwbFjEQDwINCgUDBwIHEgkcAg4JEgIcEw4BAAkKCQENCAs+AAgKDAQSAiIKDgMDCQgLFw8CBQ0ZAAkNDQELCQM"
+    "DDQUDKwwPDREFCh8DDQQLBxMZBQgFAQELCAAGDQQHFQ8BDw0hAQoPBQclBgkICQEbHysRGRUFARECHwsTCQ0LCwEBBRMDAQYYCAEEBggTAAEGC"
+    "gQACAwEEhYPDgAEAwMXAhkZKxMPFRsFCQgJAwkRBAsOByYFBg0DAQELDgcSAAYIEAoBBBQGJA8QBBgFBw0CAwUDDwQjDQkCBAcHAQEJCQMBCAU"
+    "BAwMIAyEbCxECAyoTGDEADRQHBAsQCQAHAwAfBhEKEQUaAgQHIhMICQIFEwMPCQMFEQAJBQwCBgUYBhILEAUXDRAGAgUBDQcECQMKBwUABAMFB"
+    "wQNDQMDBgcLBwEEAwkLAAcLCwkRBQEDCgMDAwIMERELCwIIBQoCAQ8CBw8CBAcLAQMJCQMCAwEFFQIDBQUBCAcPDwcAAwkBBAcDBwIBBwcDAgE"
+    "FAwMJBwIPBwcCBQULBA0HBwYDBwcCDQMPDgAMAwEFBwgLAA0PBQEEBQsFAgcFCQgBCQ0EDQsXARELBQYJDwgDAQcIBQUHEQICBAsSAgoKDgkAB"
+    "QgABQ8DAQYNAgUKAwAACQcCAQXUIqAGBA0NDQcVDwsVCR8OAR4aEgMAAgYkBhIBAgajFtoDGQcLERENBQ0FGw0XDAIKBQYRCg0BHwoFCAsiARA"
+    "EGAUcIUAIDgMCCQ0bAR0IGQ4RFRcKABAPDCkABQcAABQLEBUNCQoBBQIFQQAAGRYABg8LBBcFAB0QDQobFXkPEg8AGi4hEhEFDQgRCR0ABwQBE"
+    "gsGBRIXDAUODxAnDBEOCQcjBgEKCQgXCB0WCgoIAwAYCAYOAAoIHDAFAAEGAQMBDAMBBggCDAEYBwoMCgcQBBAVGgYSCAUOEAsWBAYWFQEFBAA"
+    "CDgUKGBIKDhAEAQwGEgUBChIYFBQDBQUEAwoWIgAoGAYMEggSAQQLyg3bAwcGAhAEAQAHvgObAQQICggIBwgCAg4JBAIIBwYCFBIBEAIAEAYEC"
+    "AMIDRIDDAoGCwQBCAYBBgoMAjYXDgQWDgoGDAkSDQIZBQEWBg40AgwHIgMMBwQAARAOHgYaIggcBw4EBAsVMwtlIRsNFw0NATELEwsFIR8LAgE"
+    "KBAYDBg8HCQIBCQkFFxAPBQ8PBxL1MdEGAwAAAgIAAgDlGYADAwMFBAUFAA8IBQUFAgsHAwYLDxgFAgYLCwQFBAYIBQ4hEAMODQgHBgQJCgcHB"
+    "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"
+    "QVLBisHHQQJAxwFEAsYAioHAwMSCQQJAAcFAyUELQsXBBYFHAQICQkFCAAKBAgKEAAcEQIHSwkfBggKCQICBQ8DBgMFBVAHBQ0FASMAHwcjBiM"
+    "OFQUfChwNMQkvCBwHJwMIA04KDgQkAFQTABMJAQAJRRAXFk8NSggGCxUHBAEWAlITBgUQABUJAAMEBQQIFgIEGQYLIwMBEAkPGQAXCAsQCwY1D"
+    "i8EAAMyAQYFAQUlCUMCEAMBBycJYgAEAQMBJQkDAQoBDgg8BkwHNgAEAQMBHQUAAx8BBAUVAAQDAwEjBwQDEQMFBR8HbQ8XAA0DEwIEBQ8BNRA"
+    "GBwUBCAclDScjCwMJBxUHGQgICx0LAAQFAgMHDwIbCQkECAwUDCEEEAUPDQ0EDAUABU0FFgcBARcJIQAGBwwCEg8XCx8EFgcSAgIPCQcJAQEJC"
+    "wcRAAsGFAkJBykBIAUFDwgLEwUKAw0hDQkhBBwHBA0HAxkEDAcJAQcCAgINAAEECgoPCR8IAgYQBAgIGQcZBgMIDBAnDzUBAAQSBhkAAQgRBAU"
+    "ICQQEBAcIFggdAwEGBAQdCAAKFA4XCSkiAwQEBgMENAgJAAIEKwcFBBIOEAAABAYCDgAOCQMKDwIREgoPEwUCBgMBGRUHCAUeCwgmDhQEFwMhC"
+    "QcGEQABBgYKCwJYIkkbFQEBCgoKDggaAjMEBwYECjQOTAcVBggEHwEXBDcLBgwSDj4FEAwAAicHLwQODBIEKAUSAg4IEQEGECAAHwIMEhIGBQY"
+    "IBE0AHQonBBUMEAQ2ATQLIAEXCAIKEwYeAA8EPwQDBAgGLApBAwECDgYHAAEICwYDBgYCCwEUDw0HBwECBx0DGQQJBAEGDhASCh0FAQQOAgsEH"
+    "AQGBgAGCwYJAQ0CAQQOBAIGBQQLAQ0GBggEAA8QJwAWAgIEAQYSBFsgDAYJCGsSUwgVBREEKQUVBBUDFQIBARAFBwE5Bi8MOAo9BAkECAYjBxU"
+    "KFgZAACIIRgMBBAYGEwYjByMEHQUvChIGLQEjBhkKCAQDAgoGIARqCgQCBQIaBGYEFgwUFhgEaQANBAgIZBggAhoFBwgKBD4BDgoDDh4GLgBsF"
+    "WkavAEOJAcEExQIBAgFAgQIVA82ACEIFQwBAiYAMAGkARcIAgMKBAYMBAMELwyoAQC/AQQNBA4EHgFgCkQFJgpYDQgGHwgqBr0Q7hUcBQYHBwM"
+    "7CRcGFgIFBCUCBQQEChQAFQgUBioD9w/eFQkAAwwKAhABBwPdEJoWDwQOBgYFlxHgFhUJGQaxFpYYIQIUAhYBgQ7UGUsKFwomBDwHBgP5B5QWA"
+    "gkfBw8EOQEOCAAIBAAoACAG6QXKGQ8AFQYABAwAvwX6GBEFFwATBi4IFgACA/cFrhgFAAUKAAYIAgYAAAcCA+cF4hcDAQ8SAgoMAc8FyBcEBxA"
+    "BBAM7AAIKzQWiGAcAAQACAgoGCAACAQMDyQu+FAUAAQICBAYABAG5DoATBQUPBhgGkxCSFhECAgIGAgwDoxPgAwMABAgCAgIBAQWeLZIEAwIAB"
+    "gYEAgICAAIBBQXpHMYECBQFChIeNAACDiciEAAAFkoAA0saBQAIDgcjGwARBwcHAAAFEw0BBRMIHwJjvA8BAQMABAKbA9QCDwUIDgMOBQICCBM"
+    "cMQMXHwkBBQ4JBgAQAwEJCg8EBQwACAMBAwoDAAMFAQIOGiYKAAoHCAoEAQ4aAAIFBAIWBygCAwcIBw4ICgsSDBQFEAgBCA4BChMACRALCQ0MA"
+    "AQTCgcFDQARCgMABwQDBQMABwoFAAkTBAEJCgUHEwsBBQYJEQcBDQgEDAUaCwgJA5sF7gMuBg4IOgECDQkDCAcACSUJDRUACAUDAAQHAgIIBQA"
+    "SCAcEBQMDBAIGDgQhBQIGCQEHBgQIBwH9EtABGR4KCgAUEgIOCgAGCwIBDggKGhIFDCATHBsFJQoSBAIMAyAbABUDBwQFBQcVAwIJBxUQGw4AB"
+    "BUUHwgDHwAJBxEDAQULBAUFAAULAxEIDw4DFAUEAw4GJAwOBwwCBhEGBhYFBrcWlAYGFQUFAgkJBQoJAAsLCCEDEwQNAQUFFQ4CCAYCOgcQBAI"
+    "EERAEEBsIBAgQBN8W8AUAAwsEBwQAAgoAhBfNEAkBBwgYA/0Z2AQPACMNDwYFAQcPFRMLCAsLDwACEQUBBwkLAAUOCwIEEAMEDQQNBQAGFw4JA"
+    "ggIABIkHBYGCAMYARYCEAYBAhQDFgQQBwwAEg0LAgADBgAIBwoABQbQI4QHBAIGAAQFAwMLAgEE9gaQDxgLBgUjERMfEREfBRkCLQ8TABkKHxQ"
+    "HDgcADgYAEAoGCwQaAgQMGAkmAgQIIggMARAGBgomAAoH7QTaFCYGEwsQAwUJEgIEAwUDDAIWBQcFBgEDAwgDAQEJAQAFBwMNAAEHBwUvBx8NL"
+    "QUFBRsFPQYLBgQECQERCD0DAQoIAwwCHg4XAwYEAwACBA4GEwMHAgIGBwI1AQkEMggkAAQGGwAaCikGJwcXBgoCEAEJChQDDAIVBA4CCwQOAAU"
+    "EBgQQAwIDDgICBwYCAAYTBhICFwQIBBIAKg8DAwgBAQULAQwDAwUIAQQFDhAOAwQUBgIcDQQOFgQcEQIEBwwQAA4HEAoMAQ4CAgQDBgwCCgCmF"
+    "boHFgQEDh4BCgMcCggFDgYDBgQGDxwACg8CBQgCGBkKAg4iJgoDBgkqChQgFgwUJBAGBgQBChISDAYFBgIYHhABBhUGAQoLAAEKCwgGDAUICgo"
+    "NBgIGBQYGCg4EOAkOBhYEEg4eEAoAAQkOGRgLBwsCEw4NAhkLBQcKCwMOFQAZDgQQDxoHAgkUBQwJBQARDw0jDgkIAjIfBgISCQoAAgUWBQYEE"
+    "AEKBBQHBAkWCwwECgkIAhwHDAQMBxwCBgwFEgYgEgYIAwETBgcFAwQJDAUYAxgIEAUyBAQSAwYJAAUEAggOABYGBgoOCAgMFAQiFgYDGgUEBhY"
+    "KDAcJBQIHDAYGCwsNDAIcCQIJEQ0IEw0KFQMpGQMJBAsVHQQJFS0fBgINARUHAwENAhEJCQcGBQULRAsABxkFAQUIBQMFFAgUFgQICAYUCAEAB"
+    "A8IPwAXBgEaBQoDBwcABQQHDAMAAgUDABMMBAcNERANCgEICRMBBQsFAAUJBgUWCQUXCAcBBwoBAwUIHwALAwAECwcEAwUAEAMEAREFAQUGAQU"
+    "FAgECBhIJCAgJBwkhDQkJBhUJDw0LBQICAQMDFwcDAAAICQUBBQoCGxMZIREJEREhEwMVEwcRAAsXDQYNBwkZBhUDCwgbBQgDAwwJAxkPGwUbB"
+    "AICBQAjFQENGwIHEAUPAhcFBwcFExULEQgTGAkWARQGDwIAAw4FCBMyHTAVThEWBQ4GAAcGBAQFAg0eEVgEDgEGAwUBBAAICAAHAgUUCiADEgc"
+    "KBgQFABQMFQEGCgcCAgYKBBcABAEBAwcLBgECBwkPJw8TBD06BAYKBSQKDBYFBRsHDwQXDgkOEAwVCawdkgIBAwUKAQACCAQCBgv0HKYDAQEDA"
+    "gAIBgYCB/wczgMFDAYOBAIDDAYgCAgADQUJBA8FA4YhowMBAQECAQAAAgQAvB46EhMFDwMCAwoHBAsUCgT+HkcLCAkQBAoKAAwbAAO6JNcCBQc"
+    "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"
+    "IEbQICQcZARIGAAYSAgQB7BDWCyAECA4UCiICCAYeAQYJJAsWAhQHBgkYCwwLIAMAFQYTBwkADw0NBgcJAAUHAA8CAw4DDQ0MIwEdIgMGEyUpK"
+    "jMSBQgFCAAAJxAABgUFERsDBwcPAwkpBwMdCAUGAwUlCA8DCQY5CgsoCw4ZADkZDwgVAicWBwwRCBECCwwJGAcEAggHBAEKExQDDBMFEwwGBAc"
+    "CBRELAwMEAwoNBgAWCwAAEAYQExgJAhsUCwACDAUGFxYGCgMIAggGAQIKEg4FEgoGEQIRCAMOBQQDCgMEAxQJBgIKDwgKEgUCARIJFhAACA4kH"
+    "RoFEAIgFBoMDAsHBQgJCwUYEQoCCh8KBSADEA8WCSwFPg4GAAcDCgGeDcwLEAomAxACCAsSBhgtEgcSAQkFBhERDQEJBQIBBwQHBQkYFQYFAQs"
+    "MABwTCgEUFwUPAA8MAAAVDgUIDSMGEQEZJUkEaUxDIi8GBgYBBAcBCypaLAgMABYGDgMQAg4EBBAEnwKcEQ0NDQEGAw8FFgsMAAwKDgkAAxIAB"
+    "QMIDQQZBQ8JBwYDFwMBBCsPDQICAwEDIwcVAAoIEwMUCh0BAQIUChMCAgIYAgUGCgYiBgcCBwMbAxIKBgwOBBUCFwYABhACBwYMAgAECwECCgk"
+    "CAgQ8AAEEEgwXAg4IBgoYBAQFAwUGBAAICAQOA68B+BAHBQcABAYMCAIFmgu4CgIRAwcJAwAJDQYJDwANCgEJBQEJFgYADRVBGUQMDhY+DACYA"
+    "q4OIAEOCgEEDAgCBw4FAAMIBQAGDBQKBxACBgMADg4BAAwWAQoIJAQABQoJNAcLCQoBBQcEAAAHCgcFAAQCBQQRACULAAcKCwkJBhMuGRIhFhE"
+    "YCygBCQ9SIRQRAQsBAwkGCQ4RAgcGCQERGxgNAg8VBwEPExENAAEKBgQGDgoEAAgTKh0KAAgHCA8BBAYPAgsSGQARCCciFQQCBhEQBwAACgkaB"
+    "wYzEB0TEwUGEA0ADwgBBggIAQYNCBIIAgYNDvAE+AsTHQgPBw0XBAkKPxYHCAwQBgUQBhQHRAwGAYID5AwGDwUJAgkFIRMEAwsLAAkKAAwGDgU"
+    "CAhAJDgAKDgEcEA4JAQGRGOIFJAsGCQsBDQQDAwUCAwcFBg8CCwoJAgEGFAaeK+gLAwICBAECAAQKCAEHBgEDBZYq3AoFAwEAAwQIBgYEAwXoK"
+    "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"
+    "YBhIWCjYMEgIeBQIEBwAKAg4HAgkHDREVAQ8JBwIDCgIJCQADBgILJQMDBQoADgkPBwALEw0AAAVJAAAVDwAoIQENMwARHQYJBxMjJB0YEQoDA"
+    "RIJGQgCBgcBAwQDAwgDDQALCSkLGwoVAh0OCQolBi0UKR4fBB0MERQpEhUcBRAQCAMGBQIKDAIQCQQHEAAOBQwtMh8WCAMCBhEEDRQKARkOAwY"
+    "JAQYKCwUHBgEMCgoEAQcMBwYJAAcQFQgDDgIIFQQpKiNCABYVBgUIBwQHBR8QBgkDEwoZAA0kHwoPDAUECwoDBBUQDRQfBgMDDAoHCiMKCQ4bA"
+    "hMMCQQKIiEDDRMJDRw1JgMACQwAHA0aFxAFDgMFDQMJChcKAwoRDAEEFAEKAgABCgMDCAMCCBQjJBsQBQgADgcEARAJBgEKCw4BCAQECQatI4o"
+    "JDQoDBAAGCAECBQYBhyOICQMJBwQCDAICBAK8MZACAQABAAEEAAICAgQBAgEBAagIig8KBhwEJA8MAAYFCgACBQELEAkACw4DAAsKBQsBBQQPA"
+    "AMBAAQJAQAPEQ8ABQsBBQYEAgEMBhwHDhEOFyCqAtYNAQC4G64PDAQECCQCFggACBAINg4QChAABgYMBQwEBgcuAQQNCgckAxYENAkaCgoMAgo"
+    "JBAcQCBAGAgYIDAQKDCgNWA8IHSgPIAE0DDQFFgsaAQILGg1UBRoIOgYeFB4KEgAcDSQEDgcjLwANCQMCCwwFDgYUABgHEA4eADAhCA8HBSEGH"
+    "wMLBQsEAwkTAgsDDRUTCy0BERETByMGCwYTAAsHBxMWGSUNFxcpCy8ANwVFGxMCAAofBRkKIwYZEDsGFQVZCh8DAwoRDgsaBwQAChkCLxhnCgk"
+    "OAggMDAMIBgwHEA0OBQ4LCgkBCwgRAREIAwgTBgIGCwgEBIAGzg0QDx4LCwMABwMBBQAFBg0TAgsjGgQGAw4GAgIICAQIAQMKtROeBQABAQAAA"
+    "gACV/wKEA0EOQoTEA0HAwAJPwEFBx0FAxMKBQEDMxMTEykFBQkTAisXEQsAKQMAABUXAA8JJQYZAwIJDRUNAw8tFQ8LERcLCzcREQMNWQMCFBg"
+    "cBhQQHAcFBAgoIgQcECIgFBAkCgo4EDYsFhwADgkKBBwSHAQSHhxAHBYiEigYBAEFBAUYDzIAEggECeQJ/wYuLAMGBhQUGgcYAgwFBgwYAzoCC"
+    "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"
+    "xIFAgcDBQMDHQQPAxcPAAMHBwgLAwMACwgLBRceDQcLDwEMFQMNFQkJCQQLBQ0HAQMIEwQHCAEOAQUFAwIHCQsNAQsGBAU7Hy0FAwYLAQIGFwY"
+    "VDgQKFAUKBgkBBwYCCBIKKQ8HBAYQEgASBhECEBAOBgIJBgoMBCEFJxsCEhQADwQFChQKDwUFBAMQSAQKBwAGFgQJBAQGCwsVBgcFJQENBAMKD"
+    "gIPCAAIKgMeAjsEBQQCBAgAFgocABEACAgwAQYCBQIWBDUBCAoYBhYAFAkRDAQGEAILBgoEFgABAwIBFgYMBx4CAAYYCAUECgQNAAcDBgEDAyM"
+    "JCwgFAAAEJhgmDgICCQEIChoIBgMSBAYGEwULBhgWDgIJBjIIJQEBCAYIHgYLBBIINAQlAhQMGgcEBhEEAgYRAwEGDgYSAAsEHAgMDQEEBgQHC"
+    "DYGKQQkCgwMEAIACAYEGAUJCBACCAgUAgEPDBAOBgINCQkQCAoBBwgCCBYADAQUBQUIEQgmABAEGg0BBAQGKBIFBhAGGAUUABMLCQ0CAwYCNB4"
+    "KAQcHBAABCRAECAoOAgsGDgYgAwEFEQUOAQEPEBQKBCQHDAIIAwEBHgUABRsFOQIgBQQJEAEGBggFEAQACRkEAwcbBQcHCQMDCBQKBwg3EBcFF"
+    "wATBwsPAAsfDysIFQUjAh8WFQEABaoHkBYXCRMBDQaACJ4WFgMVAwsEsAeGFgIDDwUNBAQEFgTAB4YWBQAHAgAEBgIGAQYBqgSqFQoAAQEfBwI"
+    "G4ATGFQgFBwchBAgECgACBAgAAASWBvgVDgMLAAcGwAb0FQUBCQIEBAYCBgGCBvIVDgMfDR0ADAYMAgIEDgYECMIDohQTAAoGBgAEA7wF4BUUA"
+    "wQDBQEABREADwcLAgYEAggOAgME9gS2FQwGBAYOAQAFEwlFBw4IFAIMBgYKAwICBhIKBgMLBwYJ5QKSFgUAHgwOAYAGoBcDAQsGEAACAbQIyhg"
+    "RAgEECAAQA5YKhBkpAFYE4AbIGBIACg0cABIDCwEBA0gJHQMPByUFDQAABgoERQMDBA4CEgwXBhMMAAILBMQGihkaAB4HBgYACBYCDAAHCTQGY"
+    "gcMAwIFLwsNByMBHwUpAgcEBgJPACUGBQIeAgwESQAZBAEEGAQlBDoBCAINCBYDAgQHBKAF/BgQAhoFBAMJBQEFHggQBQAFAwEwBwoEEgEGAQk"
+    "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"
+    "BBQgCAggECgMAAaQnjAMHCAAIBgaMJp4EBAAEAwADAwUFBgECAgaUJu4DAwkDCgQKBgLUJuwDDg0ABxcSCwkEGu4mogQAAwUABQQCBgAIBAQIC"
+    "ZIm2AQAAQMBAgUAAwEAAQYDBgIEBACLKM8HAQIAAgIBsAeMEAIHEhEDAQQJDwUnHwARBAUfCA0IFQAJAxMECwcLAAAGCwoTBw8UEwYHAQcEAgg"
+    "LARMIBAcNBREMCAYDBAsBJxAAAwcBCBADCAcCAw4GCgcKAggRDgoMBRYOAwEGDQRQEA4KPgwaBQsCCAsOAxgEhAEBFgkSKwANEwcHBxIJAw2vB"
+    "aIKFAMFAwUACQTfAo4NFggEBQEDAgMeAgoGFgECCw4DHRUGGQkHBgUDBwMDEQEQEwYDCw0BCQoJBgATEQIVEQcdBA8BCBADKAoBBQQPAQEICgQ"
+    "CCgYEDQ0LAAQYCAgMFgYaASYFArsIigwHAAMEBgIEAAQB5QiCDAQBBwAHAAMEBgKBCOoLEgABAwcBCwIDBtUU4gUUAQIFDQsxAgEOBAaCENgHC"
+    "wEDBgMcChgKBgwJAQ8EEQUP6AiaDhYHGgYMBQUPEwMCCgcDAw0EAAkJARU7ECMFGw1nCAEECAYVDggGBwQPBR0MCAIHBAYGGwwADBUOIggkMC4"
+    "YOgUMCTIMBggQAgwDGB8SDQgNBRsCCwMB8CqcEQUFDQAMBsol7BYRAQUCDAKaIbgYCQACAhAECgGKG7gXEgEFAxUABQIEAsQStBkbAhQClzjGF"
+    "SYHDAUHAgIDGAUCBQoEEQgcCQEDWhMECQMDDgQGAwMJCAsFBxABBAcMBAIHDAgTCAoGAwYRBiICFgMFAwEDBAACBhwBEwQwAzQXAwMMAgIFEgA"
+    "CAx8HAAcDAR0IDgkDAR0AIwgSBwEBBgABBQ0BDgEEBSEHCgEDBRQHDQEFBgAHCQEJAgIIDwcfDiMEDwgACgkIJQYRAyMABQQCBhEMCAEIEAsHC"
+    "QIBBgcDAAUNAgMLEgkABRkRAJ4B7CicDQUKAgIHBhoGCBQDDAQOCSASBhAOLAsGBAQOCgQCDA4OAAoOGgEGGBAHDAQKDQQhCQsAEQUHCT0ABww"
+    "CDgkKAAoNAhsUEQENChsBEQoBCAQICQYBDg8QFTINCgIGCwYDBhUGCwEvEGcJIxMBBRgDBBEBBRkNIy8IAwMJHwcXDRcEKRAdAxsOEQAdCR0TO"
+    "QUZB1MGGQ4BDBkCFQwzBjMLHwInEAceVxAnDgkLCwMFBwUBBw8IDwoDAQkJCxkJMwoVAyMECQgDDi0CBQgLAwsGBQUPAA8JNQ0PBwAHFQcjAQc"
+    "JFwMdEgQGAQQTCyUECQwABhsIDRQXChcDCQUpAAEIDQAECg8ECwMBCQ8HFR4/RjUeAwYKAAgMNw0JBx0JAwUTBBEFAwoQCgEEDwMZCAUHCRAHB"
+    "SMABBARHBUFLwofCQEFaQ8PCRkCYxEbAgkPFgMLAQEFEgESCSkBCwkKDSUPEAssDQUREQUVAA0GCQkLAwEEFQQVDhMCDwcRBhMBHw8pEAMBBAs"
+    "DAw8UHxIfAA0IIQcHBg0EExEfBwcJEwkFAAgXAwEPAxkWCQEHDQ0LAw0KBw0NAQ8QBQILCAciASAlDwAABRwLFQcCBwkCIQ0HBAIHDxsDBAsNA"
+    "gUWCwYVCA4HISwvGxkNAgkCExQHACMQBAwDAAsCEwgDBQkGGQcDAgIGKRAtAiUOEwAFBTMkEwQNDA0ACwoVCAwGCQIEAhAFEgYBBg4SAgIEAwQ"
+    "GDAAXDAUKHgABBiAKAQgVAwMACAQFAA8FBAgDAAQKFAwoAgYOAwIACgcCBggIAAsIEAoADgsBGQwJARkKBwUZFB8HEwgTAQcIAxQJBiECBAQHD"
+    "gwEGRYzAQ0JDQIFCAESCwoGCB4DFgoAAgkGAAYbBAQKEQYNDAQGDQYICgcKBAoZDB0FBwonBAUEAAoJEAkCCBITCggKCgILDgEYEhQKAgUGAgw"
+    "MAwYGEgAIBiYFAgQRChkADwgFBgQBAgQFBBsFOh5OMA4QDQwvFhYOAQYPBAMGBAoLAgcGCggJBAgMAwIQBAAEBwwhICYeGRAZBgkMDA4NAhwGD"
+    "AoYBAYEAAYcAwAKHAMSBAAGKAkDAxsCAwAMBRgBAAMSBAMLBwMWClYDTBMcDSwLCgAABBgLFgUIEQgBBQ0rFTkJfQ4bCAsBAQQzCAsGBAQpAhg"
+    "FAQMQBw4AAAUSAwsDHgMYCwQHDw0QDwIHBAEDBwgDGAEcDywHFAYEBgMIHQQXEAEGCgIEBgoCIgtGCwwGEAIZFgAKJA4gBhwQKgMQBQMFDAIKB"
+    "QAKEBABDAUGEwYSHgEKIRAcA0oBIBUAAy0DGQ0aBw4LGAMuCAoSAQYoBAMIEAE+EjQKEAcMBg0EOhAcABsDBgEHBwgHGwcyAg4DAgYUCBoELAM"
+    "oDiQEDAkJBQAFGgMGBAAKGAISCgMGBwETFB4KhAELHgcBA1QPHg0eBRoYFwARDAMKDwQVBAUFAwgGCgwEAwQGFgUEEQEBBAgGBwIKCDYQICYOD"
+    "FQBNAcJGxsVHgsEBwATCQcGEQAhKBERCwMREQUdFxMBCAkhBwsEDAYPAQ8GIwEIByAHUgUKBAQIOBIKEBwOAAwNDggOFAQ2BiAVAxkYCS4CMwY"
+    "BCgQIDgINGkEOFwAXBScEBAgNDAIEChAUEB0YEwoWEDYMBAQBDAkKFgAKBwYLEw0ABQoFBwcSBzADGgAcBxwAEwQLCBsCKQoPDiAGHAcaAgcIE"
+    "wEBBCoKJAA2CwQFIAk6AAYBCQcbBwEJBAcHBwIHEBQQAAILDQ8QAwEIEgIKCBcWEBIABg0GFQQVDDEKBwgICg0GAwYABAgEAAS4AQZECAYDMQ0"
+    "AAyQJHQoABC4GEggNBBkOFQIQBhQDDgA5DBAGGgMWCgICEwICBBoAZhKcAQwvAAIIDABeAhQBEQciBAQAAwMoBC4KLAcLCQQADAYACCcObgEZB"
+    "AYGBwQECEAUOApEBw4FSQtuARQDHw8JAgADNAAUCnQBIgUGAQUDGgAICQUDEgQDBAoADA0MAAsNKwwUCwwCFAUFBRsLeRsCAQMDGwMjDSUDFQk"
+    "TARMNFQUWAiAMMgB4FgQCBQInAQYIEAIgAQQEEAALAwYDHgUaAgYEAwQIAQ4JCQcOAwELCwcGBw4AEQYOCgAIDgQPBhYENAR8AxQDEwEABzQJc"
+    "AMIAAcEGAESCgsKBAguBCoJAAEaBAQBAQMKARQIHAEUCSIFEwcQAQoFIQUkAwQFAAUDAQ0ALwwuGQgCAAYEAQoFFwMMARgTIAcIAgoHFgYUDgE"
+    "ECgwQDBQNFgUoASIIFgBKEQMEEgQPAg4IFgIQByACCwgACA0CIgonAQEIEgY8BBEKBgLaAREAAzkCGQUMA2AGHQ0DAAoIEwQDBwQDGwABBwgBI"
+    "gQwFloHFAklAwMDQgcCARUHIgYaAxQLDQAeBYgBCnAFGgUWCwQHCREEASoHBhMMBwcJCwMKABIOABQYCCoEkAEHKgoMBQYNKAUMCyYCEggABA8"
+    "SEQIOCAAKUgUeBQYGYgEoCU4JLg8AnQE7ER0EIRAVARwBBgUFAScGOwk8CAwHBwM0BgALCgUOAwgGBgMCCQgBBAsLAQoDAAMEBgQHFAcFBQoFA"
+    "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"
+    "CBwgAAgIECgWOMcMCAwADBAACAgQEAAQDAAH2MfECCAcQAhIRBQMhCAcMAgb8MdUCJRQTFCgTEAucMaUCAQMNBhkaGAkGCZ4yywIKCwEHCAUIG"
+    "RcaBRjEMp8DEAEKDRECDQgBCAcAAAb+DEMVIgCUASg0IAYODhIIEAQmAXp8JjoASC4MHBISBQUTAhsDBwYECAURAQUjGzEJCRctBxkpQU1PQys"
+    "jHzk9pg/CAwBHJTknAHcoFxQdLBgkGBsWDRYAIhAeAyIQGAAWBpYJ9wYMAkIJCisQIwA9FQgHAw8VAA8SERQBCAACFCQBE0EpIyk9OTUnHTEZH"
+    "wEJCxUEBQcJACMGEQMbBAsBEQsxAxUNGwgCBAkGCQADCgkAAQkDDAQGAAgXIgQGBgEKCgUeITQPKhMgDAYGDAYEDAcEERoFLgEMDhIEAJIBEg0"
+    "OHQAJBQsCDSgBJBwMHAYGDgAUCyIHHAQGBAwiFAYSDgoaGhASFBoIDAz+CLMJDggMGgMGGRQjDREVCQUOGQ4LDAEOFMon6AsSFCYADAwqPQAnB"
+    "gAAAw0dGwMBCQ8GDQEBAQIHCwQEBQcHBQQECA0LBQIHBwsOCgIBAgYCBwADDgwQAwQKCAcMARYLAAECDgoMAQIFBgYJCgIECRCeKPAKAwEFBAY"
+    "GAgC+J7AKBwQIBhYCAQV+uAwMAw8PCQQDBgcBBQIWDgwCrAG6DBEEAAQQAAIFOpQMAQEHAgYICAACAAABR8gNEAUBBwYCMg8cAAIGGgUECQoCD"
+    "AUaAAoEDAAEBQUFBActGSkJDQkIAwsDJSsGERALGxELFQQDGQMLBREXWQMLBxMDBwkLAw8GDRIABAgGBwETDgIEFQMBFhQSBQAJCgIKDA4FBA8"
+    "UEgIEBAQIBQYKCAUaHhYNBAEMFQIJBR0BAQQCBAMGFwcBBggGAwICBAEKCQEECAsIAgYOCBQCBAIABhYGGgcwBDYJJAQWBQYEFgONBfAIAQkJB"
+    "QkOIAqjBIQJAwEBAAIGCgYEBAIBAwe3BOYIBQMFAgoEChQGAgAFAw3nBOYIAAsBAQMBAwAFBgAEBAbJBfQIBQoCBAYAAgUABYAZiAMKABIRFiE"
+    "EARQtAA8HESUREQAFBgkcBTYCBAIJBiIGDAAQDgMPBtETzAUCANcT0gUDAAACAgACAMkTsgUAAQEEBQIAAgIABAHJEdIOAwEBAAIEAQYCAgIBA"
+    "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"
+    "RCQIBBAICAgIEAAQF5wHOERMBBAICBgUCCAQOBfUBvhEECQEBBwECAgEGBwMEBu0BuBEDAAAEBgIBAgACCAL3AZ4SDQkEAxMJBQIKBAcEAgIDA"
+    "gIEDAABBBYI9QH8EQAHFAELBwMGCQARChAInwKEEgQBAwMLAgICoQLsEQUCAAQABgYB9wH0EBEBAAQNCgsJCwAVDBAGBQQOAg4OKgQSDwcFDAA"
+    "GBQcCAgsJAAUHKewPBwMLAgoEvSnWEQUBAQIECggDBAO/KcoRAwAFBAYECgAABck18hMYARAEJA0iAQUFEwANBwMGKQ4fAwUGAgj1M/ASEAMGD"
+    "xUFJwoLCBgADgjjL4gSEgIBBQwDBwUVAgoFKQsEAwsHAwIKCBEGBQEIAwUDDRIGCBIEEA0FDgYABwYCAg4DDAICBgwB0Si8EQMJBA0VFQkCBw4"
+    "MBgMCARAJCAQGHQcFDQUAAwgOEAwCDQILBgsOCwYABhkEAAgHDBYDEQwOAhMBDQgACgYICwkXCA0QBxYFAwQDAwAQJREGDQACCAcICAQFAQUIA"
+    "gkFAR0KAgEDAxIBCAMDAwwABgUBAxMDJQ4lFjEQCgYACgYBAgsECAgCEQYlCycIBAQDBAkFMwYvAwIEAwIbCAgMFQkZBAoGIwQGAgcCAQYKBjc"
+    "JBwIKChcFBgAFBwcBDAMBAw0DFgQGAwkDAAkJBR8ABQQHDQMGAwUHAgIDCQUPAA0LCQIVAwcCAgYUBA4KDwMPBhISAhIkDDYDJQoYDgkBCwUVA"
+    "A8DHwsABRMHAwcLAw0CDgUABRUFCAEDAxUBEQsDByAHAgEDBSERBAABBR0FHxEZBwIFCQdFFQUFCgMHAwMEBwcbBwUFAQYBAjkRCQACBggACwI"
+    "VEQ0DCQgACQcBCQQBBQcBAgoQBB4UEggUBAwAAwMIBQQEEAEJCAoMOBgIAwIKDgoSChABCQgEDhAGCwIABhYOAwAKEA0JKQsLCgIGDgALBAsFA"
+    "wAAEwUBGxQJAxEKIwkDBR8AEgYDCAYEDQIABgYMFRwKDAgEBwAVEQYBAAc1Bx0UDwQABAsCFg4UBQEFDgYKBQ4GEwQMAjsCCgYRAgIEBQUFAAU"
+    "IBQIACAkBAQYOAgsEFAIFBAIGFA4SAgMECgQHAwAMEAYFBAYCEgIOAwUFCgQIARwIDAwgAxYIBgYHEhMIBAQSAgQEAQQJBgsFCwAlDxMKAwEKA"
+    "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"
+    "S4WKgYwEgYECRYMBlICGhomGNMW6AwYAjMPGwMEBAkAFAokBBAGrR6WCAkaABClJoYPAgMAAgYDAQMFBAEGBQQEBgQDBQHVEMUKERkNCR0LHQY"
+    "XAyMSGwAVFgEIBBQKCgMqCAwBBAoaAQoIDhIBBAYKAiAbAgsQChIRFgcQDRIHBg0SDQ8PABOWFpoNDAMPAxkVFAEGCRYDAAoIAAIICg0KAQIDJ"
+    "gkVCQcCAQcHAhELDwYbAwcKDgwNDAMFFwkLBgcJAg0XAQwBBQECBQcBBQsfAgkFAwkMAQIFEgEBEwoJFRsBDTEIAhoXCg0AMx4VBjEiFywPCAk"
+    "DHwANCAAOBAIJBgIKGQQdFAMFDQAMDQ8ICQsTAw0JBhMDAycCAJQBZhZiLSgjMAYyAxIGGA8MDwwEAycUAAgfMgAGBQEJDgcGAAIMFhagFrwMB"
+    "wACBAMCAgQEAQYBAQGONNEEAgsMCAQTAwUNAQMKAxoCBKg0gwUSDQ8DAxAHAgQIzDSNBQsCAQIEAgQE0jS9BQYFAwMJAAICAAIFAAQG/DSNBgE"
+    "DAwIFBAIGBAAAA/Y09QUDAQkGAAgGAAIDAgABAfIDjA35E74DAgUDAxMECAQGAwYG3xLWAgYLGREHCQINDAEABQ0JEQEAEwkJHh8ACQ0NCwEJB"
+    "y0LBQ8TDhkABwgPAAcGBgsSDwYrGgMABxcJBw8hDxMRAgYFBBkHFxILMA8QCQAWGA0SBxoCHg4cAQoNBD8HGyIXBg8DIQIHDAkGAiAJDgUSCQY"
+    "LAQ4YBhwGDhIODBIaCBkLBA0IBwMABg0TIRAdEgQGCAIOESICEDAQBgYMAQAIDwEDDAQICAQOGyABEgsEEQYHTAYQDxwHDAIaDhICEwIBBGAEE"
+    "wcTAAgJAQkIBgoPBAQCAwAIAgAODQAGBgQgFQcHCRUNAAwHFAjCIKADAgcDBQEIAwQGBN4h3AYVBwEJBwMRAgIJBwcBCRMNDycMERgVAAkFAjw"
+    "5CAIeJRQ9ARUIGwMGBQMECQMAAhEBAgALBQMBCSMRAwcdCwkKAQkHBgUDBgAABQsADgcHCREOEBUFAxUSDA8ABxkLDxENAQYGAwICIAIICAYZE"
+    "hAGCAYACAoBBAQOAgQFDAEACgsKAA4GBBABAAoMAhQMCAEEBAAcBBAJHAgUAQ4GChMWCgoRDAMGBwAFEh8gCRANCgIKMRoGCAAIFgMOEAMIEwo"
+    "KCBMMEQkVCAkOBBIFBAUDAQgRFAwOFgsODAYFBAgOCQgKCAMOBAYOEggWEQwCGgUJCwQTDAMQCxAC3wLSCAQAAEGDAQAAZRcHFREGOZ0BAAUTB"
+    "BZaBAQOEhIMOBgMDBIWEBAuDgQOFgEKGgQmBRAKGADRN7sEAwABAgIAAgHMEJoFHQ0HDQILFwtZGxsXGQAXDxcHLQMXFREAFwcNBgUBCRYCEgc"
+    "MBSYDCAcEBgQDDAYQAQwODgIaBgYWBzIGEAUwAQoLBgAMBgYOFhwqEnAQ5hD6AxIADAMNBxEBDwoKBsAJ8QQjARcLBRUfDSUpBwMlBCsSEwAhB"
+    "TEqAw4BggFOAAEIBjgDFhALAgkkCAIPHAseAQ4OEBkiCQYNCAMKDxYECgcANAsDAAURAhUWAwoKKAEiBxQSEAIMSgwMDxABCAkgCRIJBAcIAQY"
+    "HAQcOEw8NBgkFCQAbBAcGARMLARULDw4PBgICAXUn5An/BkEKCwELCAAIKQoNFAIUDwIDECkWBxgbKAAGHgUOABIDCAQmKiAOBhYiDhoAAg0gA"
+    "BwRKAkBBwQ5CxcGBQELCBcTGQUTBAX+CY0IBAECIQMCARMTAA8ICQ4ADAwSDAqgBu4SCgEBAwUAAAMLAAEGBAIAAwIAAQg=\"}"
+)
 
 
 if __name__ == "__main__":
