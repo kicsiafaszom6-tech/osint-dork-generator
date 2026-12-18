@@ -8,19 +8,21 @@ Optional second source: Natural Earth 1:10m Populated Places (simple), public do
   https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_populated_places_simple.geojson
 
 Usage:  python3 tools/build_globe_data.py COUNTRIES.geojson [PLACES.geojson] [--python] > globe.txt
-The output is one JSON line: {"q": scale, "c": [[name, iso2, label_lon, label_lat, [ring lengths]], ...], "p": base64,
-                              "t": {"q": scale, "p": base64, "n": [[name, index, population, capital], ...]}}
+The output is one JSON line: {"q": scale, "c": [[name, iso2, label_lon, label_lat, [ring lengths], iso3], ...], "p": base64,
+                              "t": {"q": scale, "p": base64, "m": "name|name|..."}}
 where "p" is every ring's points as zigzag-varint deltas of (lon*q, lat*q), restarting at each ring.
 Rings are simplified (Douglas-Peucker, finer for small islands) and slivers dropped, but every country keeps its largest ring.
-"t" (only with PLACES) holds the populated places for the night-side city lights: per place the zigzag-varint deltas of
-(lon*q, lat*q) and one byte of population class (round((log10(population) - 3) * 13), so 0 = a thousand people);
-"n" names the larger ones for labels (at least a million people, or a national capital), largest first; index points
-into the place list. Research stations, weather stations and historic places are left out: they are not lit towns.
+iso3 is the ISO 3166-1 alpha-3 code ("" if none; Kosovo gets XKX, the code geoBoundaries uses).
+"t" (only with PLACES) holds the populated places for the night-side city lights and the labels: per place the
+zigzag-varint deltas of (lon*q, lat*q), one byte of population class (round((log10(population) - 3) * 13), so 0 = a
+thousand people; +64 for a national capital) and the population as a zigzag varint; "m" has every place's name in the
+same order. Research stations, weather stations and historic places are left out: they are not lit towns.
 --python prints the GLOBE_DATA = (...) block for dork.py instead of the bare JSON line.
 """
 import base64, json, math, sys
 
-Q = 20            # 1/20 degree grid
+Q = 20            # borders: 1/20 degree grid
+QP = 100          # places: 1/100 degree (about a kilometre), so "12 km northeast of Eger" is right
 TOL = 0.07        # simplification tolerance, degrees
 MIN_AREA = 0.04   # drop rings smaller than this (square degrees), except a country's largest
 
@@ -84,7 +86,9 @@ def main(path):
             for x, y in q:
                 varint(x - px, buf); varint(y - py, buf); px, py = x, y
             lens.append(len(q))
-        meta.append([pr["NAME"], iso, round(pr["LABEL_X"], 2), round(pr["LABEL_Y"], 2), lens])
+        a3 = pr.get("ISO_A3") if pr.get("ISO_A3") not in (None, "-99") else pr.get("ISO_A3_EH")
+        if a3 in (None, "-99"): a3 = "XKX" if pr.get("ADM0_A3") == "KOS" else ""
+        meta.append([pr["NAME"], iso, round(pr["LABEL_X"], 2), round(pr["LABEL_Y"], 2), lens, a3])
     return {"q": Q, "c": meta, "p": base64.b64encode(bytes(buf)).decode()}
 
 
@@ -101,14 +105,14 @@ def places(path):
         lon, lat = f["geometry"]["coordinates"][:2]
         cls = max(0, min(63, round((math.log10(max(pop, 1000)) - 3) * 13)))
         cap = 1 if pr.get("adm0cap") == 1 or pr.get("featurecla") == "Admin-0 capital" else 0
-        rows.append((round(lat * Q), round(lon * Q), cls, pr["name"], int(pop), cap))
-    rows.sort(key=lambda r: (r[0] // (5 * Q), r[1], r[0]))          # 5-degree bands, west to east: small deltas
+        rows.append((round(lat * QP), round(lon * QP), cls, pr["name"], int(pop), cap))
+    rows.sort(key=lambda r: (r[0] // (5 * QP), r[1], r[0]))        # 5-degree bands, west to east: small deltas
     buf, px, py, names = bytearray(), 0, 0, []
-    for i, (la, lo, cls, name, pop, cap) in enumerate(rows):
-        varint(lo - px, buf); varint(la - py, buf); buf.append(cls); px, py = lo, la
-        if pop >= 1000000 or cap: names.append([name, i, pop, cap])
-    names.sort(key=lambda n: (-n[2], n[0]))
-    return {"q": Q, "p": base64.b64encode(bytes(buf)).decode(), "n": names}
+    for la, lo, cls, name, pop, cap in rows:
+        varint(lo - px, buf); varint(la - py, buf); buf.append(cls | (64 if cap else 0)); varint(pop, buf); px, py = lo, la
+        if "|" in name: raise ValueError(f"a place name contains the separator: {name!r}")
+        names.append(name)
+    return {"q": QP, "p": base64.b64encode(bytes(buf)).decode(), "m": "|".join(names)}
 
 
 def python_block(text, width=118):

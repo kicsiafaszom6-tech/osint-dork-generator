@@ -779,6 +779,7 @@ def action_help():
         ("--phone <number>", "phone number: formats, country, dorks"),
         ("--exif <image>", "EXIF: camera, date, GPS + map links"),
         ("--time <value>", "timestamp: Unix, FILETIME, WebKit, ISO, e-mail date, now"),
+        ("--tzcountries <offset> [time]", "countries that used a UTC offset at a moment (a photo's time-zone clue)"),
         ("--note <text>", "add an entry to the investigation journal (--notes: print it)"),
         ("--webcheck <url>", "website security check: only verified issues, with evidence"),
         ("--screenshot <url> [file]", "screenshot of a website (made by a free external service)"),
@@ -5098,39 +5099,23 @@ def strip_metadata(data: bytes) -> dict:
 
 
 
+# where you upload a local image yourself (the same list is in the web page); this tool never sends the image anywhere
+IMAGE_UPLOAD_PAGES = [("Google Lens", "https://images.google.com/"), ("Bing Visual Search", "https://www.bing.com/visualsearch"),
+                      ("Yandex Images", "https://yandex.com/images/"), ("TinEye", "https://tineye.com/")]
+
+
 def reverse_image_search(image_data: bytes = None, image_url: str = "") -> dict:
-    """Generate reverse image search links for Google, TinEye, Yandex, Bing.
-    Returns dict with 'services' list containing {name, url} links."""
-    import base64, urllib.parse
-    if not image_data and not image_url:
-        return {"error": "Provide an image or a URL."}
-    
-    # If image_data provided, encode to base64 data URL
-    if image_data:
-        b64 = base64.b64encode(image_data).decode()
-        data_url = f"data:image/jpeg;base64,{b64[:100]}..."  # truncate for display
-        # For reverse search, we can't directly use data: URLs in browser, so use upload services
-        services = [
-            {"name": "Google Images (upload)", "url": "https://www.google.com/searchbyimage"},
-            {"name": "TinEye (upload)", "url": "https://www.tineye.com/"},
-            {"name": "Yandex (upload)", "url": "https://yandex.com/images/"},
-            {"name": "Bing (upload)", "url": "https://www.bing.com/images/"},
-        ]
-    else:
-        # URL provided
-        encoded_url = urllib.parse.quote(image_url)
-        services = [
-            {"name": "Google Images", "url": f"https://www.google.com/searchbyimage?image_url={encoded_url}"},
-            {"name": "TinEye", "url": f"https://www.tineye.com/search?url={encoded_url}"},
-            {"name": "Yandex", "url": f"https://yandex.com/images/search?source=imageurl&url={encoded_url}"},
-            {"name": "Bing", "url": f"https://www.bing.com/images/search?view=detailv2&iss=sbiupload&FORM=IRSBIS&sbisrc={encoded_url}"},
-        ]
-    
-    return {
-        "image_url": image_url or "[uploaded image]",
-        "services": services,
-        "note": "Click the link, or upload the image on the sites"
-    }
+    """Reverse image search. An image URL goes straight into each engine's search link; a local image cannot travel in
+    a link, so for a file you get the engines' upload pages and drop the image there yourself (nothing is sent by this tool).
+    -> {'image_url', 'services': [{name, url}], 'note'} or {'error'}."""
+    if image_url:
+        links = reverse_image_links(image_url)
+        if not links: return {"error": "Give an http(s) address of an image."}
+        return {"image_url": image_url, "services": [{"name": n, "url": u} for n, u in links], "note": ""}
+    if not image_data: return {"error": "Provide an image or a URL."}
+    return {"image_url": "", "services": [{"name": n, "url": u} for n, u in IMAGE_UPLOAD_PAGES],
+            "note": "A local image cannot be passed in a link: open a page and upload or drop the image there yourself. "
+                    "This tool does not send it anywhere."}
 
 def ocr_image(image_data: bytes, lang: str = "hun+eng") -> dict:
     """Extract text from image using Tesseract OCR."""
@@ -5220,7 +5205,174 @@ def parse_exif(data: bytes) -> Optional[dict]:
                     fields.append(("Altitude", f"{alt:g} m"))
     except (IndexError, TypeError, ZeroDivisionError):
         gps = None
-    return {"fields": fields, "gps": gps}
+    try:
+        when = _exif_when(tags, gps_raw)
+    except (IndexError, TypeError, ValueError, ZeroDivisionError, OverflowError):
+        when = None
+    return {"fields": fields, "gps": gps, "when": when}
+
+
+# ── when a photo was taken, and which countries used its clock's UTC offset at that moment ──
+_EXIF_DT_RE = re.compile(r"(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})", re.ASCII)
+_EXIF_OFF_RE = re.compile(r"([+-])(\d{2}):(\d{2})", re.ASCII)
+
+
+def fmt_utc_offset(minutes: int) -> str:
+    """-150 -> '-02:30'."""
+    return f"{'-' if minutes < 0 else '+'}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
+
+
+def _exif_when(tags: dict, gps_raw: dict) -> Optional[dict]:
+    """The capture time, from the camera clock (DateTimeOriginal: local time) with the UTC offset the camera wrote
+    beside it (OffsetTimeOriginal, else OffsetTimeDigitized, else OffsetTime), and from the GPS clock (GPSDateStamp +
+    GPSTimeStamp: always UTC). Same rules as exifWhen() in the web page.
+    -> {'local', 'offset', 'utc', 'source', 'gps_utc'} (each a string or None), or None when neither clock is usable."""
+    import datetime
+    utc_tz = datetime.timezone.utc
+    txt = lambda d, k: d[k][1] if k in d and d[k][0] == 2 and isinstance(d[k][1], str) else ""
+    local = off = gps_utc = None
+    m = _EXIF_DT_RE.match(txt(tags, 0x9003))
+    if m:
+        try:
+            t = datetime.datetime(*map(int, m.groups()))
+            if 1900 <= t.year <= 2100: local = t
+        except ValueError:
+            pass
+    if local:
+        for k in (0x9011, 0x9012, 0x9010):
+            o = _EXIF_OFF_RE.fullmatch(txt(tags, k))
+            if o and int(o[3]) < 60 and int(o[2]) * 60 + int(o[3]) <= 14 * 60:
+                off = (int(o[2]) * 60 + int(o[3])) * (-1 if o[1] == "-" else 1)
+                break
+    g7, d = gps_raw.get(7), re.fullmatch(r"(\d{4})[:-](\d{2})[:-](\d{2})", txt(gps_raw, 29), re.ASCII)
+    if d and g7 and g7[0] == 5 and len(g7[1]) >= 3:
+        h, mi, s = (_rat(x) for x in g7[1][:3])
+        try:
+            day = datetime.datetime(*map(int, d.groups()), tzinfo=utc_tz)
+            if 1900 <= day.year <= 2100 and 0 <= h < 24 and 0 <= mi < 60 and 0 <= s < 61:
+                gps_utc = day + datetime.timedelta(hours=int(h), minutes=int(mi), seconds=int(s))
+        except ValueError:
+            pass
+    if not local and not gps_utc: return None
+    utc, src = None, None
+    if off is not None:
+        utc = (local - datetime.timedelta(minutes=off)).replace(tzinfo=utc_tz)
+        src = "camera clock and its UTC offset"
+    elif gps_utc:
+        utc, src = gps_utc, "GPS clock (UTC)"
+    iso = lambda t: t.strftime("%Y-%m-%dT%H:%M:%SZ") if t else None
+    return {"local": local.strftime("%Y-%m-%d %H:%M:%S") if local else None,
+            "offset": fmt_utc_offset(off) if off is not None else None,
+            "utc": iso(utc), "source": src, "gps_utc": iso(gps_utc)}
+
+
+def parse_utc_offset(text: str) -> Optional[int]:
+    """'+02:00', '+0200', 'UTC+2', 'GMT-3:30', '+5.75', 'Z' -> minutes east of UTC; None if it is not an offset."""
+    s = (text or "").strip().replace("\u2212", "-").upper()
+    if s in ("Z", "UTC", "GMT", "0", "+0", "-0", "±0"): return 0
+    m = re.fullmatch(r"(?:UTC|GMT)?\s*([+-])\s*(\d{1,2})(?:(?::?(\d{2}))|(?:\.(\d{1,2})))?", s, re.ASCII)
+    if not m: return None
+    h = int(m[2])
+    mins = int(m[3]) if m[3] else round(float("0." + m[4]) * 60) if m[4] else 0
+    if mins >= 60 or h * 60 + mins > 14 * 60: return None
+    return (h * 60 + mins) * (-1 if m[1] == "-" else 1)
+
+
+_TZ_TABLE = None
+
+
+def _tz_table():
+    """IANA tz database country tables: ([(cc, lat, lon, zone, note)], {cc: name}, version), from the system
+    database or the tzdata package. Raises LookupError when neither is installed (Windows without tzdata)."""
+    global _TZ_TABLE
+    if _TZ_TABLE is not None: return _TZ_TABLE
+    try:
+        import zoneinfo
+    except ImportError:
+        raise LookupError("This needs Python 3.9 or newer (the zoneinfo module).") from None
+    texts = None
+    for d in zoneinfo.TZPATH:
+        try:
+            with open(os.path.join(d, "zone.tab"), encoding="utf-8") as f: zt = f.read()
+            with open(os.path.join(d, "iso3166.tab"), encoding="utf-8") as f: it = f.read()
+        except OSError:
+            continue
+        try:
+            with open(os.path.join(d, "tzdata.zi"), encoding="utf-8") as f: ver = f.readline()
+        except OSError:
+            ver = ""
+        texts = zt, it, ver
+        break
+    if texts is None:
+        try:
+            import importlib.resources as ir
+            import tzdata
+            base = ir.files("tzdata").joinpath("zoneinfo")
+            texts = (base.joinpath("zone.tab").read_text(encoding="utf-8"), base.joinpath("iso3166.tab").read_text(encoding="utf-8"),
+                     "version " + str(getattr(tzdata, "IANA_VERSION", "")))
+        except (ImportError, AttributeError, OSError):
+            raise LookupError("No time-zone database is installed. On Windows run:  pip install tzdata") from None
+    zt, it, ver = texts
+    names = {}
+    for line in it.splitlines():
+        p = line.split("\t")
+        if len(p) >= 2 and not line.startswith("#"): names[p[0].strip()] = p[1].strip()
+    rows = []
+    for line in zt.splitlines():
+        p = line.split("\t")
+        if line.startswith("#") or len(p) < 3: continue
+        c = re.fullmatch(r"([+-])(\d{2})(\d{2})(\d{2})?([+-])(\d{3})(\d{2})(\d{2})?", p[1].strip(), re.ASCII)
+        if not c: continue
+        la = int(c[2]) + int(c[3]) / 60 + int(c[4] or 0) / 3600
+        lo = int(c[6]) + int(c[7]) / 60 + int(c[8] or 0) / 3600
+        rows.append((p[0].strip(), round(-la if c[1] == "-" else la, 4), round(-lo if c[5] == "-" else lo, 4), p[2].strip(),
+                     p[3].strip() if len(p) > 3 else ""))
+    v = re.search(r"version\s+(\S+)", ver)
+    _TZ_TABLE = (rows, names, v[1] if v else "")
+    return _TZ_TABLE
+
+
+def tz_countries(offset_min: int, at) -> dict:
+    """Countries where a time zone had exactly this UTC offset at this moment (IANA tz database).
+    A photo's offset is whatever its device clock was set to (phones take it from the network, cameras keep their
+    owner's setting), so this narrows a photo down to a list of countries: it is a clue, not a location.
+    Raises LookupError when no tz database is installed."""
+    import datetime
+    from zoneinfo import ZoneInfo
+    rows, names, ver = _tz_table()
+    at = at.astimezone(datetime.timezone.utc)
+    by = {}
+    for cc, la, lo, zone, note in rows:
+        try:
+            off = at.astimezone(ZoneInfo(zone)).utcoffset()
+        except (KeyError, ValueError, OSError):
+            continue
+        e = by.setdefault(cc, {"cc": cc, "name": names.get(cc, cc), "zones": [], "of": 0})
+        e["of"] += 1
+        if off is not None and int(off.total_seconds()) == offset_min * 60:
+            e["zones"].append({"zone": zone, "lat": la, "lon": lo, "note": note})
+    out = [dict(e, all=len(e["zones"]) == e["of"]) for e in by.values() if e["zones"]]
+    out.sort(key=lambda e: (not e["all"], e["name"]))
+    return {"offset": fmt_utc_offset(offset_min), "at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "tzdb": ver,
+            "count": len(out), "countries": out}
+
+
+def action_tzcountries(offset: str, when: str = "now") -> int:
+    off, t = parse_utc_offset(offset), parse_time(when or "now")
+    if off is None: err(f"Not a UTC offset: {offset} (e.g. +02:00, -05:30, UTC+9)"); return 1
+    if not t: err(f"Not recognised as a time: {when}"); return 1
+    try:
+        d = tz_countries(off, t["utc"])
+    except LookupError as e:
+        err(str(e)); return 1
+    print(f"{C.BOLD}  UTC{d['offset']} at {d['at'].replace('T', ' ').replace('Z', ' UTC')}{C.RESET} "
+          f"{C.GRAY}— IANA tz database {d['tzdb']}{C.RESET}\n")
+    if not d["countries"]: warn("No country used this offset at that moment."); return 1
+    for c in d["countries"]:
+        where = "" if c["all"] else f" {C.GRAY}partly: " + ", ".join(z["zone"].rsplit("/", 1)[-1].replace("_", " ") for z in c["zones"]) + C.RESET
+        print(f"  {C.YELLOW}{c['cc']}{C.RESET}  {c['name']}{where}")
+    print(f"\n  {C.GRAY}{d['count']} countries. A clock's offset narrows the place down; it does not locate it.{C.RESET}")
+    return 0
 
 
 def gps_links(lat: float, lon: float) -> List[Tuple[str, str]]:
@@ -5247,7 +5399,21 @@ def action_exif(path: Optional[str] = None):
         warn("No EXIF metadata in the file (or it's not JPEG/TIFF; social sites usually strip it)."); pause(); return
     for k, v in ex["fields"]:
         print(f"  {C.GRAY}{k + ':':<20}{C.RESET} {C.BOLD}{v}{C.RESET}")
+    w = ex.get("when")
+    if w and w["utc"]:
+        print(f"  {C.GRAY}{'Taken (UTC):':<20}{C.RESET} {C.BOLD}{w['utc'].replace('T', ' ').replace('Z', '')}{C.RESET} {C.GRAY}from the {w['source']}{C.RESET}")
     print()
+    if w and w["offset"] and not ex["gps"]:
+        try:
+            import datetime
+            at = datetime.datetime.strptime(w["utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+            d = tz_countries(parse_utc_offset(w["offset"]), at)
+            names = [c["name"] + ("" if c["all"] else " (partly)") for c in d["countries"]]
+            info(f"Time-zone clue: the camera clock was set to UTC{w['offset']}; {d['count']} countries used that offset then:")
+            print(f"  {', '.join(names[:40])}{' …' if len(names) > 40 else ''}")
+            print(f"  {C.GRAY}A clue, not a location: phones set the offset from the network, cameras keep their owner's.{C.RESET}\n")
+        except (LookupError, ValueError, TypeError):
+            pass
     if ex["gps"]:
         links = gps_links(*ex["gps"])
         print_links(links); print()
@@ -7175,6 +7341,180 @@ def ransomlook_recent(limit: int = 300, _get=None) -> dict:
         if len(out) >= limit: break
     return {"source": "RansomLook (ransomware leak-site monitoring)", "count": len(out),
             "placed": sum(1 for c in out if c["country"]), "claims": out}
+
+# ── a country's regions, on request: only that country's file is downloaded, once, and kept on this computer ──
+GB_FILES = "https://media.githubusercontent.com/media/wmgeolab/geoBoundaries/main/releaseData/gbOpen/{0}/ADM1/geoBoundaries-{0}-ADM1"
+
+
+def vault_dir() -> str:
+    """Where downloaded data is kept: $OSINT_VAULT_DIR, else ~/.osint-vault."""
+    return os.environ.get("OSINT_VAULT_DIR") or os.path.join(os.path.expanduser("~"), ".osint-vault")
+
+
+_GLOBE_A3: Optional[Dict[str, str]] = None
+
+
+def _globe_a3() -> Dict[str, str]:
+    """ISO 3166-1 alpha-3 code -> name, for every country on the built-in map."""
+    global _GLOBE_A3
+    if _GLOBE_A3 is None:
+        _GLOBE_A3 = {c[5]: c[0] for c in json.loads(GLOBE_DATA)["c"] if len(c) > 5 and c[5]}
+    return _GLOBE_A3
+
+
+def _zigzag(n: int, out: bytearray):
+    n = (n << 1) ^ (n >> 63)
+    while True:
+        b = n & 0x7F; n >>= 7
+        if n: out.append(b | 0x80)
+        else: out.append(b); return
+
+
+def _ring_area(r) -> float:
+    return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(r, r[1:] + r[:1]))) / 2
+
+
+def _simplify(pts, tol: float):
+    """Douglas-Peucker, iterative (no recursion limit on long coastlines)."""
+    import math
+    if len(pts) < 5: return pts
+    keep = bytearray(len(pts)); keep[0] = keep[-1] = 1
+    stack = [(0, len(pts) - 1)]
+    while stack:
+        a, b = stack.pop()
+        (x1, y1), (x2, y2) = pts[a], pts[b]
+        dx, dy = x2 - x1, y2 - y1
+        L = math.hypot(dx, dy)
+        best, idx = 0.0, -1
+        for i in range(a + 1, b):
+            x, y = pts[i]
+            d = abs(dy * x - dx * y + x2 * y1 - y2 * x1) / L if L else math.hypot(x - x1, y - y1)
+            if d > best: best, idx = d, i
+        if best > tol:
+            keep[idx] = 1; stack += [(a, idx), (idx, b)]
+    return [p for p, k in zip(pts, keep) if k]
+
+
+def _label_point(r, rings=None) -> Tuple[float, float]:
+    """A point for a region's name: the centroid of its largest ring r, or, if that falls outside the region (a
+    crescent, or a hole such as Budapest inside Pest), the middle of the widest stretch inside it at that latitude."""
+    a = cx = cy = 0.0
+    for (x1, y1), (x2, y2) in zip(r, r[1:] + r[:1]):
+        k = x1 * y2 - x2 * y1; a += k; cx += (x1 + x2) * k; cy += (y1 + y2) * k
+    if abs(a) < 1e-12: return r[0]
+    cx, cy = cx / (3 * a), cy / (3 * a)
+    xs = sorted(x1 + (cy - y1) / (y2 - y1) * (x2 - x1) for q in (rings or [r])
+                for (x1, y1), (x2, y2) in zip(q, q[1:] + q[:1]) if (y1 <= cy) != (y2 <= cy))
+    spans = [(xs[i + 1] - xs[i], xs[i], xs[i + 1]) for i in range(0, len(xs) - 1, 2)]
+    if not spans or any(lo <= cx <= hi for _, lo, hi in spans): return cx, cy
+    w, lo, hi = max(spans)
+    return (lo + hi) / 2, cy
+
+
+def pack_regions(gj: dict, max_points: int = 150000) -> dict:
+    """GeoJSON regions -> {'q', 'r': [[name, code, label_lon, label_lat, [ring lengths]]], 'p': base64 varint deltas,
+    'points'}: the same packing as the built-in map, simplified until it is at most max_points points."""
+    import base64
+    import math
+    if not isinstance(gj, dict) or not isinstance(gj.get("features"), list): raise ValueError("not a GeoJSON feature collection")
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    feats = []
+    for f in gj["features"]:
+        if not isinstance(f, dict): continue
+        g, pr = f.get("geometry"), f.get("properties")
+        g, pr = g if isinstance(g, dict) else {}, pr if isinstance(pr, dict) else {}
+        polys = g.get("coordinates") if g.get("type") == "MultiPolygon" else [g.get("coordinates")] if g.get("type") == "Polygon" else []
+        rings = []
+        for poly in polys if isinstance(polys, list) else []:
+            for r in poly if isinstance(poly, list) else []:
+                pts = [(float(p[0]), float(p[1])) for p in (r if isinstance(r, list) else [])
+                       if isinstance(p, (list, tuple)) and len(p) >= 2 and num(p[0]) and num(p[1])]
+                pts = [(x, y) for x, y in pts if -180 <= x <= 180 and -90 <= y <= 90]
+                if len(pts) >= 4: rings.append(pts)
+        if rings:
+            feats.append((" ".join(str(pr.get("shapeName") or "").split())[:80] or "(unnamed)",
+                          str(pr.get("shapeISO") or "").strip()[:12].replace("None", ""), rings))
+    if not feats: raise ValueError("no regions in the file")
+    xs = [x for _, _, rs in feats for r in rs for x, _ in r]
+    ys = [y for _, _, rs in feats for r in rs for _, y in r]
+    tol, Q = max(.002, max(max(xs) - min(xs), max(ys) - min(ys)) / 2500), 1000
+    while True:
+        meta, buf, n = [], bytearray(), 0
+        for name, code, rings in feats:
+            big = max(rings, key=_ring_area)
+            lens = []
+            for r in rings:
+                if r is not big and _ring_area(r) < (3 * tol) ** 2: continue
+                q = []
+                for x, y in _simplify(r, tol):
+                    p = (round(x * Q), round(y * Q))
+                    if not q or p != q[-1]: q.append(p)
+                if len(q) > 1 and q[0] == q[-1]: q.pop()
+                if len(q) < 3: continue
+                px = py = 0
+                for x, y in q:
+                    _zigzag(x - px, buf); _zigzag(y - py, buf); px, py = x, y
+                lens.append(len(q)); n += len(q)
+            if not lens: continue
+            lx, ly = _label_point(big, rings)
+            meta.append([name, code, round(lx, 3), round(ly, 3), lens])
+        if n <= max_points or tol > 1: break
+        tol *= 1.7
+    return {"q": Q, "r": meta, "p": base64.b64encode(bytes(buf)).decode(), "points": n}
+
+
+def country_regions(iso3: str, cached_only: bool = False, _get=None) -> dict:
+    """First-level regions (counties, states, provinces...) of one country from geoBoundaries gbOpen, downloaded only
+    when asked: two files for that one country, nothing about the investigation goes out but the country code. The
+    result is simplified and kept in vault_dir()/maps, so a country is downloaded once and then works offline."""
+    import datetime
+    iso3 = (iso3 or "").strip().upper()
+    names = _globe_a3()
+    if not re.fullmatch(r"[A-Z]{3}", iso3) or iso3 not in names: return {"error": "Choose a country on the map."}
+    path = os.path.join(vault_dir(), "maps", f"{iso3}-ADM1.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and d.get("iso3") == iso3 and d.get("p") and isinstance(d.get("r"), list):
+            d["cached"] = True
+            return d
+    except (OSError, ValueError):
+        pass
+    if cached_only: return {"error": f"The regions of {names[iso3]} have not been downloaded yet.", "missing": True}
+    get, base = _get or _http_get, GB_FILES.format(iso3)
+    meta = {}
+    body, e = get(base + "-metaData.json", timeout=20, limit=200000)
+    if body:
+        try:
+            m = json.loads(body)
+            meta = m if isinstance(m, dict) else {}
+        except ValueError:
+            pass
+    body, e = get(base + "_simplified.geojson", timeout=90, limit=80000000, cache=False)
+    if e:
+        if "HTTP 404" in e: return {"error": f"geoBoundaries has no region map for {names[iso3]}."}
+        return {"error": f"The regions of {names[iso3]} could not be downloaded: {e}"}
+    try:
+        packed = pack_regions(json.loads(body))
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError) as x:
+        return {"error": f"geoBoundaries sent a file this tool cannot read ({x})."}
+    txt = lambda k, n=120: " ".join(str(meta.get(k) or "").split())[:n]
+    d = dict(packed, iso3=iso3, country=names[iso3], level="ADM1", kind=txt("boundaryCanonical", 40),
+             license=txt("boundaryLicense") or "see geoboundaries.org", source=txt("boundarySource"), year=txt("boundaryYear", 10),
+             fetched=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+             about="geoBoundaries (William & Mary geoLab), gbOpen: https://www.geoboundaries.org/")
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".part"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, path)
+        d["saved"] = path
+    except OSError as x:
+        d["saved"] = None; d["note"] = f"It could not be kept on this computer ({x.strerror or x}); it will be downloaded again next time."
+    d["cached"] = False
+    return d
+
 
 def _http_get(url: str, timeout: float = 25.0, limit: int = 8000000, cache: bool = True, headers: Optional[dict] = None,
               retries: int = 2):
@@ -10348,6 +10688,15 @@ html[data-theme=light] .globe-stage::before,html[data-theme=sepia] .globe-stage:
 .globe-hud-tl{top:14px;left:14px;display:flex;flex-direction:column;gap:8px;width:min(272px,calc(100% - 80px))}
 .globe-clock{padding:8px 12px;font:600 12.5px/1.45 var(--mono);color:var(--text);letter-spacing:.02em}
 .globe-clock small{display:block;color:var(--mute);font-weight:500;font-size:11.5px}
+.globe-stage{--clue:#c084fc}html[data-theme=light] .globe-stage,html[data-theme=sepia] .globe-stage{--clue:#7e22ce}
+.globe-clock.past{border-color:color-mix(in srgb,var(--clue) 60%,transparent);color:var(--clue)}
+.globe-when{display:flex;align-items:center;gap:10px;padding:7px 8px 7px 12px;font-size:12px;line-height:1.35;color:var(--text)}
+.globe-when > span{flex:1;min-width:0}.globe-when b{color:var(--clue)}.globe-when small{display:block;color:var(--mute);font-size:11px}
+.globe-stage.drop::after{content:"Drop the photo: it is read here, in your browser, and never uploaded";position:absolute;inset:12px;z-index:6;display:grid;place-items:center;
+  border:2px dashed var(--accent);border-radius:14px;color:var(--text);font-weight:600;background:color-mix(in srgb,var(--bg) 62%,transparent);pointer-events:none}
+.photo-place .pp-lead{margin:4px 0 6px;color:var(--text)}
+.photo-place .pp-list{margin:4px 0 8px;line-height:1.6;color:var(--text)}
+.photo-place .kv{margin:8px 0}
 .globe-layers{padding:4px 6px 6px}
 .globe-layers summary{list-style:none;cursor:pointer;padding:6px 8px;font:600 11px/1.4 var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--mute)}
 .globe-layers summary::-webkit-details-marker{display:none}
@@ -11019,7 +11368,7 @@ nav.side button:hover{padding-left:16px}
 
 <section id="tab-exif" hidden>
   <div class="sec-head"><h2>EXIF reader & remover</h2>
-    <p>Camera, lens, date and GPS coordinates from JPEG/TIFF images, and before sharing, removal of metadata (GPS, EXIF, XMP, IPTC) from JPEG, PNG and WebP images with no quality loss. The image is not uploaded: everything happens in your browser.</p></div>
+    <p>Camera, lens, date and GPS coordinates from JPEG/TIFF images, and where the photo may have been taken: its GPS position, or else the countries its clock's time zone fits on the globe, plus reverse image search. Before sharing, it removes the metadata (GPS, EXIF, XMP, IPTC) from JPEG, PNG and WebP images with no quality loss. The image is not uploaded: everything happens in your browser.</p></div>
   <div class="panel"><label for="exif-file">Image</label><input id="exif-file" type="file" accept="image/jpeg,image/tiff,image/png,image/webp,.jpg,.jpeg,.tif,.tiff,.png,.webp"></div>
   <p class="msg" id="exif-msg"></p>
   <div id="exif-out"></div>
@@ -11035,11 +11384,13 @@ nav.side button:hover{padding-left:16px}
     <div class="globe-tip globe-glass" id="globe-tip" hidden></div>
     <div class="globe-hud globe-hud-tl">
       <div class="globe-clock globe-glass" id="globe-clock">UTC</div>
+      <div class="globe-when globe-glass" id="globe-when" hidden><span><b>Photo time</b> <span id="globe-when-t"></span><small>sun and night side as they were then</small></span><button type="button" class="btn small" id="globe-when-now">Now</button></div>
       <details class="globe-layers globe-glass" id="globe-layers" open>
         <summary>Layers</summary>
         <label class="glayer" style="--c:#fde68a"><input type="checkbox" id="gl-night" checked><span class="sw"></span><span class="dot"></span><span class="gtx"><span class="gln">Day &amp; night</span><small>computed</small></span></label>
         <label class="glayer" style="--c:#fcd34d"><input type="checkbox" id="gl-lights" checked><span class="sw"></span><span class="dot"></span><span class="gtx"><span class="gln">City lights &amp; names</span><small>Natural Earth · built in</small></span></label>
         <label class="glayer" style="--c:var(--accent)"><input type="checkbox" id="gl-pins" checked><span class="sw"></span><span class="dot"></span><span class="gtx"><span class="gln">Your pins</span><small>this browser</small></span><b id="gl-pins-n">0</b></label>
+        <label class="glayer" style="--c:#a5b4fc" title="Click a country, then “Regions of …”: that one country's map is downloaded once and kept on this computer"><input type="checkbox" id="gl-regions" checked><span class="sw"></span><span class="dot"></span><span class="gtx"><span class="gln">Regions</span><small>geoBoundaries · on request</small></span><b id="gl-regions-n"></b></label>
         <label class="glayer" style="--c:#fbbf24"><input type="checkbox" id="gl-quakes"><span class="sw"></span><span class="dot"></span><span class="gtx"><span class="gln">Earthquakes</span><small>USGS · live</small></span><b id="gl-quakes-n"></b></label>
         <label class="glayer" style="--c:#f87171"><input type="checkbox" id="gl-outages"><span class="sw"></span><span class="dot"></span><span class="gtx"><span class="gln">Internet outages</span><small>IODA · live</small></span><b id="gl-outages-n"></b></label>
         <label class="glayer" style="--c:#fb923c"><input type="checkbox" id="gl-claims"><span class="sw"></span><span class="dot hollow"></span><span class="gtx"><span class="gln">Ransomware claims</span><small>RansomLook · live</small></span><b id="gl-claims-n"></b></label>
@@ -11052,8 +11403,10 @@ nav.side button:hover{padding-left:16px}
       <button type="button" class="gbtn globe-glass" id="globe-home" aria-label="Reset view" title="Reset view"><svg class="i"><use href="#i-home"/></svg></button>
       <button type="button" class="gbtn globe-glass" id="globe-full" aria-pressed="false" aria-label="Full screen" title="Full screen"><svg class="i"><use href="#i-expand"/></svg></button>
       <button type="button" class="gbtn globe-glass" id="globe-shot" aria-label="Save this view as a PNG image" title="Save this view as a PNG image"><svg class="i"><use href="#i-camera"/></svg></button>
+      <button type="button" class="gbtn globe-glass" id="globe-photo" aria-label="Place a photo: read in your browser, never uploaded" title="Place a photo (or drop it on the globe): its GPS, or the countries its time zone fits. Read in your browser, never uploaded."><svg class="i"><use href="#i-image"/></svg></button>
+      <input type="file" id="globe-photo-file" accept="image/jpeg,image/tiff,.jpg,.jpeg,.tif,.tiff" hidden>
     </div>
-    <div class="globe-hud globe-hud-bl globe-glass" id="globe-status">Drag to rotate · scroll or pinch to zoom · click a pin, a city or a country</div>
+    <div class="globe-hud globe-hud-bl globe-glass" id="globe-status">Drag to rotate · scroll or pinch to zoom · click a pin, a city or a country · drop a photo here</div>
     <aside class="globe-panel globe-glass" id="globe-panel" hidden></aside>
   </div>
   <p class="msg" id="globe-msg"></p>
@@ -11066,11 +11419,13 @@ nav.side button:hover{padding-left:16px}
         <input id="globe-add-l" autocomplete="off" placeholder="What is here?">
         <div class="acts"><button class="btn primary" type="submit">Add pin</button><button class="btn" type="button" id="globe-export">Export GeoJSON</button><button class="btn" type="button" id="globe-clear">Remove all pins</button></div>
       </form>
-      <p class="desc">Tools add pins too: look for <b>Show on globe</b> in Coordinates, EXIF, Sun &amp; shadow, Phone number and IBAN. Pins are kept in this browser only.</p></div>
+      <p class="desc">Tools add pins too: look for <b>Show on globe</b> in Coordinates, EXIF, Sun &amp; shadow, Phone number and IBAN. Or drop a photo on the globe: it is read here, in your browser. Pins are kept in this browser only.</p></div>
     <div class="card globe-legend"><div class="cat"><svg class="i"><use href="#i-info"/></svg>What the marks mean</div>
       <ul>
         <li style="--c:var(--accent)"><i></i><span><b>Your pin.</b> Exactly where the tool said (coordinates, photo GPS); a dashed ring means country level (phone, IBAN, country name).</span></li>
+        <li style="--c:#c084fc"><i class="hollow"></i><span><b>Photo clue</b> (from a photo without GPS): the countries that used the photo clock's UTC offset when it was taken, shaded; pale with rings where only part of a country did. It narrows the place down; it does not locate it.</span></li>
         <li style="--c:#fcd34d"><i class="soft"></i><span><b>City lights</b> on the night side: the 7,000+ populated places of Natural Earth, brighter where more people live. Drawn from that list, not a satellite photo. Zoom in for the names of large cities and capitals.</span></li>
+        <li style="--c:#a5b4fc"><i class="hollow"></i><span><b>Regions</b> of a country you asked for (counties, states, provinces): click a country, then <b>Regions of …</b>. Only that country's map is downloaded, once, from geoBoundaries (open licences, shown with it), and kept on this computer.</span></li>
         <li style="--c:#fbbf24"><i></i><span><b>Earthquake</b>, sized by magnitude. Measured by seismic networks; USGS marks each one <i class="tag">reviewed</i> or <i class="tag">automatic</i>.</span></li>
         <li style="--c:#f87171"><i></i><span><b>Internet outage</b> in a country: a drop in measured connectivity. It can be a shutdown, a power or cable cut, or a measurement artefact.</span></li>
         <li style="--c:#fb923c"><i class="hollow"></i><span><b>Claimed</b> ransomware victim: posted by the attackers, <b>unverified</b>. Placed only from what the post itself says: a Country or Location field, a country-code domain (.de → Germany), or words like “a Swiss company”. Each placed claim shows which one; the rest are listed, not placed.</span></li>
@@ -11297,7 +11652,7 @@ nav.side button:hover{padding-left:16px}
   <div class="trust-grid">
     <div class="card trust"><div class="cat"><svg class="i"><use href="#i-code"/></svg>Open source</div>
       <p>MIT licence. The whole tool is one readable Python file (<code>dork.py</code>). The web interface and every tool in it use only the Python standard library: nothing to install, no binaries, no minified code. (Two optional command-line extras, OCR and clipboard copy, use Tesseract/Pillow or pyperclip if you have them.) Read it, diff it, run it in a sandbox.</p>
-      <p><a href="https://github.com/kicsiafaszom6-tech/osint-dork-generator" target="_blank" rel="noopener noreferrer">github.com/kicsiafaszom6-tech/osint-dork-generator</a></p></div>
+      <p><a href="https://github.com/kicsiafaszom6-tech/osint-dork-generator" target="_blank" rel="noopener noreferrer">Source code on GitHub</a></p></div>
     <div class="card trust"><div class="cat"><svg class="i"><use href="#i-eye"/></svg>No telemetry</div>
       <p>No analytics, no accounts, no tracking, no "phone home". The server listens on 127.0.0.1 only unless you choose otherwise. Settings, notes and favourites stay in your browser's local storage. It checks for updates only when you run <code>--check-update</code>.</p></div>
     <div class="card trust"><div class="cat"><svg class="i"><use href="#i-shield"/></svg>Locked down by the browser</div>
@@ -11314,7 +11669,7 @@ nav.side button:hover{padding-left:16px}
   <div id="np-out"></div>
 
   <div class="cat np-head"><svg class="i"><use href="#i-globe"/></svg>Tools that go online, and what they send</div>
-  <div class="card"><div class="dtable-wrap"><table class="dtable np-online"><thead><tr><th>Tool</th><th>Contacts</th><th>Sends</th></tr></thead><tbody><tr><td>DNS records, Email security, Email address check</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>the domain name</td></tr><tr><td>WHOIS / RDAP</td><td>rdap.org</td><td>the domain or IP address</td></tr><tr><td>Subdomains</td><td>crt.sh (fallback: api.certspotter.com)</td><td>the domain name</td></tr><tr><td>Archive</td><td>web.archive.org</td><td>the domain or URL</td></tr><tr><td>Password checker</td><td>api.pwnedpasswords.com</td><td>only the first 5 characters of the password's SHA-1 hash (k-anonymity), never the password</td></tr><tr><td>Username</td><td>raw.githubusercontent.com (WhatsMyName site list), then each listed site</td><td>the username, to each site</td></tr><tr><td>Website scanner, robots.txt, Favicon fingerprint, TLS certificate</td><td>the site you enter, directly</td><td>ordinary requests, like a browser would</td></tr><tr><td>Website scanner screenshot</td><td>s.wordpress.com (mShots), fallback image.thum.io</td><td>the page URL</td></tr><tr><td>Subdomain takeover</td><td>certificate logs and DNS (as above), then each subdomain directly</td><td>the domain; ordinary requests to its subdomains</td></tr><tr><td>Full domain report</td><td>all of the services above for one domain, plus the site itself</td><td>the domain name</td></tr><tr><td>Globe: Earthquakes layer (only when switched on)</td><td>earthquake.usgs.gov</td><td>nothing; it downloads the public feed</td></tr><tr><td>Globe: Internet outages layer (only when switched on)</td><td>api.ioda.inetintel.cc.gatech.edu</td><td>only the time window (last 24 hours)</td></tr><tr><td>Globe: Ransomware claims layer (only when switched on)</td><td>www.ransomlook.io</td><td>nothing; it downloads the public list of recent posts</td></tr><tr><td>System status (only when you press Check)</td><td>the services above, archive.org, raw.githubusercontent.com</td><td>fixed test queries about example.com</td></tr><tr><td>Crypto balance (command line only: --crypto)</td><td>blockchain.info (Bitcoin), eth.blockscout.com (Ethereum)</td><td>the address</td></tr><tr><td>Self-update (command line only: --check-update / --update)</td><td>raw.githubusercontent.com (this repository)</td><td>nothing; it downloads dork.py</td></tr></tbody></table></div>
+  <div class="card"><div class="dtable-wrap"><table class="dtable np-online"><thead><tr><th>Tool</th><th>Contacts</th><th>Sends</th></tr></thead><tbody><tr><td>DNS records, Email security, Email address check</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>the domain name</td></tr><tr><td>WHOIS / RDAP</td><td>rdap.org</td><td>the domain or IP address</td></tr><tr><td>Subdomains</td><td>crt.sh (fallback: api.certspotter.com)</td><td>the domain name</td></tr><tr><td>Archive</td><td>web.archive.org</td><td>the domain or URL</td></tr><tr><td>Password checker</td><td>api.pwnedpasswords.com</td><td>only the first 5 characters of the password's SHA-1 hash (k-anonymity), never the password</td></tr><tr><td>Username</td><td>raw.githubusercontent.com (WhatsMyName site list), then each listed site</td><td>the username, to each site</td></tr><tr><td>Website scanner, robots.txt, Favicon fingerprint, TLS certificate</td><td>the site you enter, directly</td><td>ordinary requests, like a browser would</td></tr><tr><td>Website scanner screenshot</td><td>s.wordpress.com (mShots), fallback image.thum.io</td><td>the page URL</td></tr><tr><td>Subdomain takeover</td><td>certificate logs and DNS (as above), then each subdomain directly</td><td>the domain; ordinary requests to its subdomains</td></tr><tr><td>Full domain report</td><td>all of the services above for one domain, plus the site itself</td><td>the domain name</td></tr><tr><td>Globe: Earthquakes layer (only when switched on)</td><td>earthquake.usgs.gov</td><td>nothing; it downloads the public feed</td></tr><tr><td>Globe: Internet outages layer (only when switched on)</td><td>api.ioda.inetintel.cc.gatech.edu</td><td>only the time window (last 24 hours)</td></tr><tr><td>Globe: Ransomware claims layer (only when switched on)</td><td>www.ransomlook.io</td><td>nothing; it downloads the public list of recent posts</td></tr><tr><td>Globe: a country's regions (only when you ask for that country)</td><td>media.githubusercontent.com (geoBoundaries files)</td><td>only the country's three-letter code, in the file name; the map is then kept on this computer (~/.osint-vault/maps) and not downloaded again</td></tr><tr><td>System status (only when you press Check)</td><td>the services above, archive.org, raw.githubusercontent.com</td><td>fixed test queries about example.com</td></tr><tr><td>Crypto balance (command line only: --crypto)</td><td>blockchain.info (Bitcoin), eth.blockscout.com (Ethereum)</td><td>the address</td></tr><tr><td>Self-update (command line only: --check-update / --update)</td><td>raw.githubusercontent.com (this repository)</td><td>nothing; it downloads dork.py</td></tr></tbody></table></div>
     <p class="desc">Nothing is sent anywhere else. The connection log above shows each of these as it happens.</p></div>
 
   <div class="cat np-head"><svg class="i"><use href="#i-lock"/></svg>Tools that never touch the network</div>
@@ -12642,12 +12997,12 @@ function npAuto(on) {
 
 // ── globe: a self-contained WebGL globe (2D-canvas fallback). Natural Earth borders (built in), the real ──
 // ── day/night line, your pins, and opt-in live layers: USGS earthquakes, IODA outages, RansomLook claims ──
-const GLOBE_KEY = "osint-globe-pins", D2R = Math.PI / 180;
+const GLOBE_KEY = "osint-globe-pins", REG_KEY = "osint-globe-regions", D2R = Math.PI / 180, GB_ZMAX = 24;
 const GL = {countries: [], byIso: {}, ids: null, W: 0, H: 0, loading: null, ready: false, failed: false,
   lon: Math.max(-150, Math.min(150, -new Date().getTimezoneOffset() / 4)), lat: 22, zoom: 1, vlon: 0, vlat: 0,
   spin: true, drag: null, ptrs: new Map(), pinch: null, fly: null, raf: 0, last: 0, tick: 0,
-  pins: [], quakes: null, outages: null, claims: null, claimsBy: {}, show: {night: true, lights: true, pins: true, quakes: false, outages: false, claims: false},
-  towns: null, lights: null, LW: 2048, LH: 1024,
+  pins: [], quakes: null, outages: null, claims: null, claimsBy: {}, show: {night: true, lights: true, pins: true, regions: true, quakes: false, outages: false, claims: false},
+  towns: null, lights: null, LW: 2048, LH: 1024, when: null, clue: null, clueMask: null, regions: {}, hoverReg: null, det: null,
   sel: null, hoverId: 0, hits: [], focus: null, r: null, ctx2d: null, cv: null, ov: null, pal: null, R: 1, cx: 0, cy: 0, dpr: 1, cpuAt: 0, cpuKey: ""};
 const gbReduced = () => document.documentElement.dataset.motion === "reduce" || matchMedia("(prefers-reduced-motion: reduce)").matches;
 const gbMix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
@@ -12665,7 +13020,8 @@ function gbPalette() {
     ? {ocean: gbMix(bg, ac, .42), ocean2: gbMix(gbMix(bg, ac, .6), tx, .1), land: gbMix([1, 1, 1], bg, .12), border: gbMix(tx, bg, .42), grid: gbMix(ac, tx, .35), dark: .66}
     : {ocean: gbMix(bg, ac, .08), ocean2: gbMix(bg, [0, 0, 0], .45), land: gbMix(gbMix(sf, ac, .26), [1, 1, 1], .06), border: gbMix(ac, tx, .45), grid: ac, dark: .36};
   return Object.assign(P, {light, glow: ac, ac, tx, bg, quake: [.984, .749, .141], quake2: [.973, .443, .443], out: [.973, .443, .443], claim: [.984, .573, .235],
-    city: [.988, .827, .302], lights: light ? [.86, .5, .16] : [1, .79, .48]});
+    city: [.988, .827, .302], lights: light ? [.86, .5, .16] : [1, .79, .48], clue: light ? [.52, .22, .82] : [.76, .55, 1],
+    region: light ? gbMix(tx, bg, .3) : gbMix(tx, ac, .25)});
 }
 // rotation: world = M · view, M = Ry(lon) · Rx(−lat) (row-major)
 function gbRot(lon, lat) {
@@ -12684,8 +13040,9 @@ function gbUnproj(x, y) {
   const wx = M[0] * px + M[1] * py + M[2] * nz, wy = M[3] * px + M[4] * py + M[5] * nz, wz = M[6] * px + M[7] * py + M[8] * nz;
   return [Math.asin(Math.max(-1, Math.min(1, wy))) / D2R, Math.atan2(wx, wz) / D2R];
 }
-// the wide glow helps from afar; close up it would only blur the towns
+// the wide glow helps from afar; close up it would only blur the towns, so the texture fades and points of light take over
 const gbGlowK = () => .42 * Math.min(1, 1.5 / GL.zoom);
+const gbLitK = () => GL.zoom <= 2.2 ? 1 : Math.max(.1, 1 - (GL.zoom - 2.2) * .55);
 // a country at or near a point: coastal cities can fall just outside the simplified coastline
 function gbIdNear(lat, lon) {
   let id = gbIdAt(lat, lon); if (id) return id;
@@ -12708,23 +13065,43 @@ function gbSun(ms) {
   if (lon < -180) lon += 360; if (lon > 180) lon -= 360;
   return [dec / D2R, lon];
 }
-function gbSunVec() { const [la, lo] = gbSun(Date.now()), c = Math.cos(la * D2R); return [c * Math.sin(lo * D2R), Math.sin(la * D2R), c * Math.cos(lo * D2R)]; }
+// the globe shows "now", or a photo's capture time when one is set (GL.when, ms)
+const gbNow = () => GL.when === null ? Date.now() : GL.when;
+function gbSunVec(ms) { const [la, lo] = gbSun(ms === undefined ? gbNow() : ms), c = Math.cos(la * D2R); return [c * Math.sin(lo * D2R), Math.sin(la * D2R), c * Math.cos(lo * D2R)]; }
 const gbFmtLL = (la, lo) => `${Math.abs(la).toFixed(1)}°${la >= 0 ? "N" : "S"} ${Math.abs(lo).toFixed(1)}°${lo >= 0 ? "E" : "W"}`;
-// how high the sun stands over a place right now (degrees; geometric, so within about a degree of what you would see)
-function gbSunEl(lat, lon) {
-  const S = gbSunVec(), c = Math.cos(lat * D2R);
+// how high the sun stands over a place at the globe's time, or at ms (degrees; geometric, so within about a degree of what you would see)
+function gbSunEl(lat, lon, ms) {
+  const S = gbSunVec(ms), c = Math.cos(lat * D2R);
   return Math.asin(Math.max(-1, Math.min(1, c * Math.sin(lon * D2R) * S[0] + Math.sin(lat * D2R) * S[1] + c * Math.cos(lon * D2R) * S[2]))) / D2R;
 }
 function gbSunText(e) {
   return e >= 0 ? `sun ${Math.round(e)}° above the horizon` : e > -6 ? "civil twilight" : e > -12 ? "nautical twilight" : e > -18 ? "astronomical twilight" : "night";
 }
 const gbPop = (n) => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + " million" : n.toLocaleString("en");
+const gbWhenTxt = () => GL.when === null ? "now" : "at photo time";
+const gbUtc = (ms) => new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+const gbDur = (m) => m >= 2880 ? Math.round(m / 1440) + " days" : m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min` : m + " min";
+const gbKm = (a, b, c, d) => { const x = Math.sin((c - a) * D2R / 2) ** 2 + Math.cos(a * D2R) * Math.cos(c * D2R) * Math.sin((d - b) * D2R / 2) ** 2; return 12742 * Math.asin(Math.min(1, Math.sqrt(x))); };
+// the nearest of the 7,000+ Natural Earth places, with distance and direction from it
+function gbNearest(lat, lon) {
+  const T = GL.towns; if (!T || !T.names.length) return null;
+  let best = null, bd = Infinity; const cl = Math.cos(lat * D2R);
+  for (const nm of T.names) {
+    const i = nm[1], dy = T.lat[i] - lat, dx = (((T.lon[i] - lon + 540) % 360) - 180) * cl, dd = dx * dx + dy * dy;
+    if (dd < bd) { bd = dd; best = nm; }
+  }
+  const la = T.lat[best[1]], lo = T.lon[best[1]], dl = (lon - lo) * D2R;
+  const b = Math.atan2(Math.sin(dl) * Math.cos(lat * D2R), Math.cos(la * D2R) * Math.sin(lat * D2R) - Math.sin(la * D2R) * Math.cos(lat * D2R) * Math.cos(dl)) / D2R;
+  return {name: best[0], km: gbKm(la, lo, lat, lon), dir: ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"][Math.round(((b + 360) % 360) / 45) % 8]};
+}
+const gbNearText = (n) => !n ? "" : n.km < 1.5 ? `at ${n.name}` : `${n.km < 10 ? n.km.toFixed(1) : Math.round(n.km)} km ${n.dir} of ${n.name}`;
+const gbZoneName = (z) => z.zone.split("/").pop().replace(/_/g, " ");
 
 // ── data: the built-in map ──
 function gbDecode(d) {
   const bin = atob(d.p); let i = 0;
   const rd = () => { let r = 0, s = 1, b; do { b = bin.charCodeAt(i++); r += (b & 127) * s; s *= 128; } while (b & 128); return r % 2 ? -(r + 1) / 2 : r / 2; };
-  GL.countries = d.c.map(([name, iso, lx, ly, lens], idx) => {
+  GL.countries = d.c.map(([name, iso, lx, ly, lens, a3], idx) => {
     let x0 = 180, y0 = 90, x1 = -180, y1 = -90;
     const rings = lens.map((len) => {
       const r = new Float32Array(len * 2); let x = 0, y = 0;
@@ -12734,16 +13111,19 @@ function gbDecode(d) {
       }
       return r;
     });
-    return {name, iso, lx, ly, rings, idx, bb: [x0, y0, x1, y1]};
+    return {name, iso, a3: a3 || "", lx, ly, rings, idx, bb: [x0, y0, x1, y1]};
   });
   GL.byIso = {};
   GL.countries.forEach((c) => { if (c.iso) GL.byIso[c.iso] = c; });
   GL.towns = null;
-  if (d.t && d.t.p) {                               // populated places: (dlon, dlat) varints + a population-class byte
-    const b = atob(d.t.p), n = b.length, lon = [], lat = [], cls = []; let j = 0, x = 0, y = 0;
+  if (d.t && d.t.p) {                // populated places: (dlon, dlat) varints, a class byte (+64 = capital), the population; names in "m"
+    const b = atob(d.t.p), n = b.length, lon = [], lat = [], cls = [], cap = [], pop = []; let j = 0, x = 0, y = 0;
     const rv = () => { let r = 0, s = 1, c; do { c = b.charCodeAt(j++); r += (c & 127) * s; s *= 128; } while (c & 128 && j < n); return r % 2 ? -(r + 1) / 2 : r / 2; };
-    while (j < n) { x += rv(); y += rv(); lon.push(x / d.t.q); lat.push(y / d.t.q); cls.push(b.charCodeAt(j++) || 0); }
-    GL.towns = {lon: Float32Array.from(lon), lat: Float32Array.from(lat), cls: Uint8Array.from(cls), names: (d.t.n || []).filter((m) => m[1] >= 0 && m[1] < lon.length)};
+    while (j < n) { x += rv(); y += rv(); lon.push(x / d.t.q); lat.push(y / d.t.q); const c = b.charCodeAt(j++) || 0; cls.push(c & 63); cap.push(c >> 6 & 1); pop.push(rv()); }
+    const nm = String(d.t.m || "").split("|");
+    const names = lon.map((_, i) => [nm[i] || "", i, pop[i], cap[i]]).filter((m) => m[0])
+      .sort((a, b) => b[2] - a[2] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));        // labels: largest first
+    GL.towns = {lon: Float32Array.from(lon), lat: Float32Array.from(lat), cls: Uint8Array.from(cls), names};
   }
 }
 // night lights from the place list: a sharp core and a wide glow (LUMINANCE_ALPHA), equirectangular like the id map
@@ -12788,6 +13168,158 @@ function gbFindCountry(q) {
   return GL.countries.find((c) => c.name.toLowerCase() === l) || GL.countries.find((c) => c.name.toLowerCase().startsWith(l)) ||
          GL.countries.find((c) => l.length > 3 && (c.name.toLowerCase().includes(l) || l.includes(c.name.toLowerCase()))) || null;
 }
+// ── a country's regions (geoBoundaries), downloaded by this server only when asked, then kept on this computer ──
+function gbRegionsDecode(d) {
+  const bin = atob(d.p), n = bin.length; let i = 0;
+  const rd = () => { let r = 0, s = 1, b; do { b = bin.charCodeAt(i++); r += (b & 127) * s; s *= 128; } while (b & 128 && i < n); return r % 2 ? -(r + 1) / 2 : r / 2; };
+  const all = [180, 90, -180, -90];
+  const regions = d.r.map(([name, code, lx, ly, lens]) => {
+    const bb = [180, 90, -180, -90];
+    const rings = lens.map((len) => {
+      const r = new Float32Array(len * 2); let x = 0, y = 0;
+      for (let k = 0; k < len; k++) {
+        x += rd(); y += rd(); const lo = x / d.q, la = y / d.q; r[2 * k] = lo; r[2 * k + 1] = la;
+        if (lo < bb[0]) bb[0] = lo; if (la < bb[1]) bb[1] = la; if (lo > bb[2]) bb[2] = lo; if (la > bb[3]) bb[3] = la;
+      }
+      return r;
+    });
+    all[0] = Math.min(all[0], bb[0]); all[1] = Math.min(all[1], bb[1]); all[2] = Math.max(all[2], bb[2]); all[3] = Math.max(all[3], bb[3]);
+    return {name, code, lx, ly, rings, bb};
+  });
+  return {iso3: d.iso3, country: d.country, kind: d.kind || "", license: d.license || "", source: d.source || "", year: d.year || "",
+          fetched: d.fetched || "", cached: !!d.cached, regions, bb: all};
+}
+function gbRegionAt(lat, lon) {
+  if (!GL.show.regions) return null;
+  for (const R of Object.values(GL.regions)) {
+    if (lon < R.bb[0] || lon > R.bb[2] || lat < R.bb[1] || lat > R.bb[3]) continue;
+    for (const g of R.regions) {
+      if (lon < g.bb[0] || lon > g.bb[2] || lat < g.bb[1] || lat > g.bb[3]) continue;
+      let inside = false;
+      for (const r of g.rings) {
+        const n = r.length / 2;
+        for (let i = 0, j = n - 1; i < n; j = i++) {
+          const yi = r[2 * i + 1], yj = r[2 * j + 1];
+          if ((yi > lat) !== (yj > lat) && lon < (r[2 * j] - r[2 * i]) * (lat - yi) / (yj - yi) + r[2 * i]) inside = !inside;
+        }
+      }
+      if (inside) return {R, g};
+    }
+  }
+  return null;
+}
+const gbRegionsSave = () => { try { localStorage.setItem(REG_KEY, JSON.stringify(Object.keys(GL.regions))); } catch (_) {} };
+async function gbRegionsLoad(iso3, cachedOnly) {
+  const d = await api(`/api/regions?iso3=${enc(iso3)}${cachedOnly ? "&cached=1" : ""}`, cachedOnly ? 0 : 1);
+  GL.regions[iso3] = gbRegionsDecode(d); gbRegionsSave(); GL.show.regions = true; $("gl-regions").checked = true;
+  return GL.regions[iso3];
+}
+// the country's regions: from this computer if they were downloaded before, else one download (only the country code goes out)
+async function gbRegionsGet(c, btn) {
+  const msg = $("globe-msg");
+  if (btn) { btn.disabled = true; btn.textContent = "Downloading…"; }
+  try {
+    const R = await gbRegionsLoad(c.a3, false);
+    if (matchMedia("(max-width: 700px)").matches) { GL.sel = null; gbPanel(); }   // the panel would cover most of a phone's map; a tap on a region opens it again
+    msg.className = "msg okmsg";
+    msg.textContent = `${R.regions.length} ${R.kind ? R.kind.toLowerCase() + "-level " : ""}regions of ${c.name} from geoBoundaries` +
+      `${R.cached ? ", already on this computer" : ", downloaded once and kept on this computer"}. License: ${R.license}.`;
+    const pts = [];
+    R.regions.forEach((g) => { pts.push([g.ly, g.lx]); if (g.bb[2] - g.bb[0] < 180) pts.push([g.bb[1], g.bb[0]], [g.bb[3], g.bb[2]], [g.bb[1], g.bb[2]], [g.bb[3], g.bb[0]]); });
+    gbFitPoints(pts, GB_ZMAX, -.06);
+    gbAfter(); gbPanel();
+  } catch (e) {
+    msg.className = "msg"; msg.textContent = e.message;
+    if (btn) { btn.disabled = false; btn.textContent = "Try again"; }
+  }
+}
+function gbRegionsBtn(c) {
+  const b = el("button", "btn small"); b.type = "button";
+  b.append(icon("#i-down"), document.createTextNode(` Regions of ${c.name}`));
+  b.title = "Downloads only this country's region map (geoBoundaries) through this server, once; it is then kept on this computer";
+  b.addEventListener("click", () => gbRegionsGet(c, b));
+  return b;
+}
+// distance (km) from a point to a ring: 0 inside, else to the nearest edge (flat approximation around the point)
+function gbRingDist(r, lat, lon) {
+  const n = r.length / 2, kx = 111.32 * Math.cos(lat * D2R), ky = 110.57;
+  let inside = false, best = Infinity;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = (((r[2 * i] - lon + 540) % 360) - 180) * kx, yi = (r[2 * i + 1] - lat) * ky;
+    const xj = (((r[2 * j] - lon + 540) % 360) - 180) * kx, yj = (r[2 * j + 1] - lat) * ky;
+    if ((yi > 0) !== (yj > 0) && (xj - xi) * -yi / (yj - yi) + xi > 0) inside = !inside;
+    const dx = xj - xi, dy = yj - yi, L = dx * dx + dy * dy, t = L ? Math.max(0, Math.min(1, -(xi * dx + yi * dy) / L)) : 0;
+    best = Math.min(best, Math.hypot(xi + t * dx, yi + t * dy));
+  }
+  return inside ? 0 : best;
+}
+// a time-zone clue as a mask at half the id map's size: 255 = the country uses the offset everywhere, 128 = only in part.
+// Only the rings near a matching zone are shaded (French Guiana is not on Paris time; for a partial match, only the
+// parts around the matching zones), and only pixels of that country (holes such as Lesotho stay out).
+function gbClueRaster() {
+  const W = GL.W >> 1, H = GL.H >> 1, out = new Uint8Array(W * H), xs = [];
+  for (const k of GL.clue.countries) {
+    const c = GL.byIso[k.cc]; k.drawn = false;
+    if (!c) continue;
+    const id = c.idx + 1, val = k.all ? 255 : 128, lim = k.all ? 3000 : 250;
+    const rings = c.rings.filter((r) => k.zones.some((z) => gbRingDist(r, z.lat, z.lon) < lim));
+    const E = []; let ymin = H, ymax = 0, px = 0;
+    for (const r of rings) {
+      const n = r.length / 2;
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n, ay = (90 - r[2 * i + 1]) / 180 * H, by = (90 - r[2 * j + 1]) / 180 * H;
+        if (ay === by) continue;
+        E.push((r[2 * i] + 180) / 360 * W, ay, (r[2 * j] + 180) / 360 * W, by); ymin = Math.min(ymin, ay, by); ymax = Math.max(ymax, ay, by);
+      }
+    }
+    for (let y = Math.max(0, Math.floor(ymin)); y <= Math.min(H - 1, Math.ceil(ymax)); y++) {
+      const sy = y + .5, row = y * W, ir = 2 * y * GL.W; xs.length = 0;
+      for (let e = 0; e < E.length; e += 4) { const ay = E[e + 1], by = E[e + 3]; if ((ay <= sy) !== (by <= sy)) xs.push(E[e] + (sy - ay) / (by - ay) * (E[e + 2] - E[e])); }
+      xs.sort((a, b) => a - b);
+      for (let q = 0; q + 1 < xs.length; q += 2) {
+        const a = Math.max(0, Math.ceil(xs[q] - .5)), b = Math.min(W - 1, Math.floor(xs[q + 1] - .5));
+        for (let x = a; x <= b; x++) if ((GL.ids[ir + 2 * x] === id || GL.ids[ir + GL.W + 2 * x + 1] === id) && out[row + x] < val) { out[row + x] = val; px++; }
+      }
+    }
+    k.drawn = px >= 6;                // too small to see: it gets a ring at its time-zone city instead
+  }
+  return out;
+}
+// the part of the stage that the open panel and, on narrow screens, the top bar leave free (device px): its size and its centre's offset
+function gbFree() {
+  const W = GL.cv.width, H = GL.cv.height, d = GL.dpr, s = GL.ov.getBoundingClientRect();
+  let x0 = 0, x1 = W, y0 = 0, y1 = H;
+  if (s.width) {
+    const pn = $("globe-panel"), r = pn && !pn.hidden ? pn.getBoundingClientRect() : null;
+    if (r && r.width) { if (r.top - s.top > s.height * .25) y1 = Math.max(H * .3, (r.top - s.top) * d); else x1 = Math.max(W * .3, (r.left - s.left) * d); }
+    for (const e of [$("globe-clock"), $("globe-layers")]) {                 // the clock and the layers chip run across the top
+      const q = e && e.getBoundingClientRect();
+      if (q && q.width > s.width * .5 && q.bottom > s.top) y0 = Math.max(y0, Math.min(y1 * .5, (q.bottom - s.top) * d));
+    }
+  }
+  return {w: x1 - x0, h: y1 - y0, ox: (x0 + x1) / 2 - W / 2, oy: (y0 + y1) / 2 - H / 2};
+}
+// beside an open panel there is little room for a close-up while the layers list is open too: fold it away (one click opens it again)
+function gbMakeRoom() {
+  const pn = $("globe-panel"), lay = $("globe-layers");
+  if (!pn || pn.hidden || !lay || !lay.open) return;
+  const s = GL.ov.getBoundingClientRect(), r = pn.getBoundingClientRect(), l = lay.getBoundingClientRect();
+  if (r.width && r.top - s.top < s.height * .25 && r.left - l.right < s.width * .45) lay.open = false;
+}
+// turn and zoom so that all these points are in view, beside the panel when one is open
+// (pad: degrees of margin around them, or a negative number for a share of their spread)
+function gbFitPoints(pts, maxZoom, pad) {
+  if (!pts.length) return;
+  let x = 0, y = 0, z = 0;
+  pts.forEach(([la, lo]) => { const c = Math.cos(la * D2R); x += c * Math.sin(lo * D2R); y += Math.sin(la * D2R); z += c * Math.cos(lo * D2R); });
+  const n = Math.hypot(x, y, z) || 1, cla = Math.asin(y / n) / D2R, clo = Math.atan2(x, z) / D2R;
+  const ang = Math.max(...pts.map(([la, lo]) => gbKm(cla, clo, la, lo) / 111.2));
+  gbMakeRoom();
+  const f = gbFree(), m = Math.min(GL.cv.width, GL.cv.height) || 1, pd = pad === undefined ? 9 : pad < 0 ? -pad * ang : pad;
+  const z1 = Math.max(1, Math.min(maxZoom || 5, Math.min(f.w, f.h) / m / (.84 * Math.sin(Math.min(80, ang + pd) * D2R))));
+  const R = m / 2 * .84 * z1, sx = Math.asin(Math.max(-.6, Math.min(.6, f.ox / R))), sy = Math.asin(Math.max(-.6, Math.min(.6, f.oy / R)));
+  gbFly(cla + sy / D2R, clo - sx / D2R / Math.max(.2, Math.cos(cla * D2R)), z1);
+}
 // rasterise every country (even-odd scanline fill) into an id map, then derive land + border/coast masks
 function gbRaster(W, H) {
   const ids = new Uint8Array(W * H), xs = [];
@@ -12828,11 +13360,84 @@ function gbRaster(W, H) {
   return mask;
 }
 
+// ── close up: the world textures hold about 0.09° a texel, so the area in view is rasterised again at screen resolution ──
+// countries of the box b (degrees; lon may run past ±180) into an S×S id map and its land + border/coast mask
+function gbRasterBox(S, b) {
+  const ids = new Uint8Array(S * S), kx = S / (b.lon1 - b.lon0), ky = S / (b.lat1 - b.lat0), S4 = S + 4;
+  GL.countries.forEach((c, ci) => {
+    for (const off of [-360, 0, 360]) {
+      if (c.bb[2] + off < b.lon0 || c.bb[0] + off > b.lon1 || c.bb[3] < b.lat0 || c.bb[1] > b.lat1) continue;
+      const cr = [];                                   // every scanline crossing as row·(S+4) + x, so one sort orders them
+      for (const r of c.rings) {
+        const n = r.length / 2;
+        for (let k = 0; k < n; k++) {
+          const j = (k + 1) % n, ay = (b.lat1 - r[2 * k + 1]) * ky, by = (b.lat1 - r[2 * j + 1]) * ky;
+          if (ay === by) continue;
+          const y0 = Math.max(0, Math.ceil(Math.min(ay, by) - .5)), y1 = Math.min(S - 1, Math.ceil(Math.max(ay, by) - .5) - 1);
+          if (y1 < y0) continue;
+          const ax = (r[2 * k] + off - b.lon0) * kx, bx = (r[2 * j] + off - b.lon0) * kx, sl = (bx - ax) / (by - ay);
+          for (let y = y0; y <= y1; y++) { const x = ax + (y + .5 - ay) * sl; cr.push(y * S4 + (x < -1 ? -1 : x > S + 1 ? S + 1 : x) + 2); }
+        }
+      }
+      const K = Float64Array.from(cr).sort(), id = ci + 1;
+      for (let i = 0; i + 1 < K.length; i += 2) {      // even-odd: each row holds an even number of crossings
+        const y = Math.floor(K[i] / S4), row = y * S, a = Math.max(0, Math.ceil(K[i] - y * S4 - 2.5)), z = Math.min(S - 1, Math.floor(K[i + 1] - y * S4 - 2.5));
+        for (let x = a; x <= z; x++) ids[row + x] = id;
+      }
+    }
+  });
+  const mask = new Uint8Array(S * S * 2);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const i = y * S + x, v = ids[i]; if (!v) continue;
+      mask[2 * i] = 255;
+      const rt = x + 1 < S ? ids[i + 1] : v, lt = x > 0 ? ids[i - 1] : v, dn = y + 1 < S ? ids[i + S] : v, up = y > 0 ? ids[i - S] : v;
+      if ((rt && rt !== v) || (dn && dn !== v)) mask[2 * i + 1] = 255;
+      else if (!rt || !lt || !dn || !up) mask[2 * i + 1] = 150;
+    }
+  }
+  return {ids, mask};
+}
+// called every frame: drops the tile when zoomed out, rebuilds it once the view has settled and the tile no longer covers it
+function gbDetail(now) {
+  if (GL.zoom < 2.6) { if (GL.det) { GL.det = null; GL.cpuKey = ""; } return; }
+  if (GL.fly || GL.drag || GL.pinch || Math.abs(GL.vlon) > .5 || Math.abs(GL.vlat) > .5 || GL.zoom !== GL.detZ) { GL.detZ = GL.zoom; GL.detT = now; return; }
+  if (now - (GL.detT || 0) < 150) return;
+  const W = GL.cv.width, H = GL.cv.height, vr = Math.asin(Math.min(1, Math.hypot(W, H) / 2 / GL.R)) / D2R;
+  if (Math.abs(GL.lat) + vr > 80 || vr > 35) { if (GL.det) { GL.det = null; GL.cpuKey = ""; } return; }
+  const D = GL.det, hl = vr / Math.cos((Math.abs(GL.lat) + vr) * D2R);           // half the view's height and width, degrees
+  if (D && D.zoom / GL.zoom < 1.45 && GL.zoom / D.zoom < 1.45 && GL.lat - vr >= D.lat0 && GL.lat + vr <= D.lat1) {
+    let lr = GL.lon - hl - D.lon0; lr -= 360 * Math.floor(lr / 360);
+    if (lr + 2 * hl <= D.lon1 - D.lon0) return;                                   // the tile still covers the view
+  }
+  const S = Math.min(GL.maxTex || 2048, 2048, Math.pow(2, Math.ceil(Math.log2(Math.max(512, Math.hypot(W, H) * 1.6)))));
+  const b = {lat0: Math.max(-89, GL.lat - vr * 1.6), lat1: Math.min(89, GL.lat + vr * 1.6), lon0: GL.lon - hl * 1.6, lon1: GL.lon + hl * 1.6};
+  if (b.lon1 - b.lon0 > 300) return;
+  const t0 = performance.now(), r = gbRasterBox(S, b);
+  GL.det = Object.assign(b, {S, ids: r.ids, mask: r.mask, zoom: GL.zoom, stamp: (D ? D.stamp : 0) + 1, ms: Math.round(performance.now() - t0)});
+  if (GL.r) {
+    const gl = GL.r.gl;
+    gl.activeTexture(gl.TEXTURE5); gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE_ALPHA, S, S, 0, gl.LUMINANCE_ALPHA, gl.UNSIGNED_BYTE, r.mask);
+    gl.activeTexture(gl.TEXTURE6); gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, S, S, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, r.ids);
+  }
+  GL.cpuKey = "";
+}
+// the country at a point: from the close-up tile when it covers the point, else from the world map
+function gbIdPick(lat, lon) {
+  const D = GL.det;
+  if (D) {
+    let lr = lon - D.lon0; lr -= 360 * Math.floor(lr / 360);
+    const u = lr / (D.lon1 - D.lon0), v = (D.lat1 - lat) / (D.lat1 - D.lat0);
+    if (u < 1 && v > 0 && v < 1) return D.ids[Math.floor(v * D.S) * D.S + Math.floor(u * D.S)];
+  }
+  return gbIdAt(lat, lon);
+}
+
 // ── rendering ──
 const G_VS = "attribute vec2 a;varying vec2 v;void main(){v=a;gl_Position=vec4(a,0.,1.);}";
 const G_FS = `precision highp float;varying vec2 v;
 uniform mat3 uRot;uniform vec3 uSun,uView;uniform vec2 uScale;uniform float uPx,uNight,uDark,uHover,uSel;
-uniform sampler2D uMask,uIds,uLut,uLights;uniform vec3 uOcean,uOcean2,uLand,uBorder,uGrid,uGlow,uLightCol;uniform float uLit,uGlowK;
+uniform sampler2D uMask,uIds,uLut,uLights,uClue,uDetMask,uDetIds;uniform vec3 uOcean,uOcean2,uLand,uBorder,uGrid,uGlow,uLightCol,uClueCol;uniform float uLit,uGlowK,uClueOn,uDetOn;uniform vec4 uDet;
 const float PI=3.14159265;
 float gl1(float d,float s,float w){float m=abs(d-s*floor(d/s+.5));return 1.-smoothstep(0.,w,m);}
 void main(){
@@ -12845,13 +13450,18 @@ void main(){
  float lat=asin(clamp(w.y,-1.,1.)),lon=atan(w.x,w.z);
  vec2 uv=vec2(lon/(2.*PI)+.5,.5-lat/PI);
  vec4 m=texture2D(uMask,uv);float id=floor(texture2D(uIds,uv).r*255.+.5);
+ float ld=degrees(lat),od=degrees(lon);
+ if(uDetOn>.5){float lr=od-uDet.x;lr-=360.*floor(lr/360.);vec2 du=vec2(lr/(uDet.z-uDet.x),(uDet.w-ld)/(uDet.w-uDet.y));
+  if(du.x<1.&&du.y>0.&&du.y<1.){m=texture2D(uDetMask,du);id=floor(texture2D(uDetIds,du).r*255.+.5);}}
  vec4 tint=texture2D(uLut,vec2((id+.5)/256.,.5));
  float land=m.r;
  vec3 col=mix(mix(uOcean,uOcean2,pow(1.-n.z,1.3)),uLand,land);
  col=mix(col,tint.rgb,tint.a*step(.5,land));
+ float cv=texture2D(uClue,uv).r;
+ col=mix(col,uClueCol,smoothstep(.02,.3,cv)*(.2+.36*smoothstep(.6,.9,cv))*land*uClueOn);
  float hl=(id>.5&&abs(id-uHover)<.5)?1.:0.;float sl=(id>.5&&abs(id-uSel)<.5)?1.:0.;
  col=mix(col,uGlow,hl*.14+sl*.24);
- float ld=degrees(lat),od=degrees(lon),gw=57.3*uPx*.9;
+ float gw=57.3*uPx*.9;
  float g=max(gl1(ld,15.,gw),gl1(od,15.,gw/max(cos(lat),.08))*smoothstep(89.,76.,abs(ld)));
  col=mix(col,uGrid,g*(.15-.07*land));
  col=mix(col,uBorder,m.a*.8);
@@ -12878,7 +13488,8 @@ function gbInitGL(cv, mask, lights) {
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
   const a = gl.getAttribLocation(pr, "a"); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
   const u = {};
-  ["uRot", "uSun", "uView", "uScale", "uPx", "uNight", "uDark", "uHover", "uSel", "uMask", "uIds", "uLut", "uLights", "uLit", "uGlowK", "uLightCol", "uOcean", "uOcean2", "uLand", "uBorder", "uGrid", "uGlow"]
+  ["uRot", "uSun", "uView", "uScale", "uPx", "uNight", "uDark", "uHover", "uSel", "uMask", "uIds", "uLut", "uLights", "uLit", "uGlowK", "uLightCol", "uOcean", "uOcean2", "uLand", "uBorder", "uGrid", "uGlow",
+   "uClue", "uClueCol", "uClueOn", "uDetMask", "uDetIds", "uDet", "uDetOn"]
     .forEach((n) => { u[n] = gl.getUniformLocation(pr, n); });
   const tex = (unit, fmt, w, h, data, filt, wrap) => {
     const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
@@ -12892,7 +13503,12 @@ function gbInitGL(cv, mask, lights) {
   tex(1, gl.LUMINANCE, GL.W, GL.H, GL.ids, gl.NEAREST, gl.REPEAT);
   tex(2, gl.RGBA, 256, 1, new Uint8Array(1024), gl.NEAREST, gl.CLAMP_TO_EDGE);
   if (lights) tex(3, gl.LUMINANCE_ALPHA, GL.LW, GL.LH, lights, gl.LINEAR, gl.REPEAT); else tex(3, gl.LUMINANCE_ALPHA, 1, 1, new Uint8Array(2), gl.NEAREST, gl.REPEAT);
-  gl.uniform1i(u.uMask, 0); gl.uniform1i(u.uIds, 1); gl.uniform1i(u.uLut, 2); gl.uniform1i(u.uLights, 3);
+  tex(4, gl.LUMINANCE, 1, 1, new Uint8Array(1), gl.LINEAR, gl.REPEAT);           // the photo clue, filled in by gbClueApply
+  tex(5, gl.LUMINANCE_ALPHA, 1, 1, new Uint8Array(2), gl.LINEAR, gl.CLAMP_TO_EDGE);  // the close-up tile, filled in by gbDetail
+  tex(6, gl.LUMINANCE, 1, 1, new Uint8Array(1), gl.NEAREST, gl.CLAMP_TO_EDGE);
+  GL.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 2048;
+  gl.uniform1i(u.uMask, 0); gl.uniform1i(u.uIds, 1); gl.uniform1i(u.uLut, 2); gl.uniform1i(u.uLights, 3); gl.uniform1i(u.uClue, 4);
+  gl.uniform1i(u.uDetMask, 5); gl.uniform1i(u.uDetIds, 6);
   return {gl, u};
 }
 function gbLut() {
@@ -12916,12 +13532,14 @@ function gbDrawGL() {
   gl.uniform1f(u.uHover, GL.hoverId); gl.uniform1f(u.uSel, gbSelId());
   gl.uniform3fv(u.uOcean, P.ocean); gl.uniform3fv(u.uOcean2, P.ocean2); gl.uniform3fv(u.uLand, P.land);
   gl.uniform3fv(u.uBorder, P.border); gl.uniform3fv(u.uGrid, P.grid); gl.uniform3fv(u.uGlow, P.glow);
-  gl.uniform1f(u.uLit, GL.show.lights && GL.lights ? 1 : 0); gl.uniform3fv(u.uLightCol, P.lights); gl.uniform1f(u.uGlowK, gbGlowK());
+  gl.uniform1f(u.uLit, GL.show.lights && GL.lights ? gbLitK() : 0); gl.uniform3fv(u.uLightCol, P.lights); gl.uniform1f(u.uGlowK, gbGlowK());
+  gl.uniform1f(u.uClueOn, GL.clue && GL.clueMask ? 1 : 0); gl.uniform3fv(u.uClueCol, P.clue);
+  const D = GL.det; gl.uniform1f(u.uDetOn, D ? 1 : 0); if (D) gl.uniform4f(u.uDet, D.lon0, D.lat0, D.lon1, D.lat1);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 }
 // no WebGL: the same picture at lower resolution on a 2D canvas, redrawn only when the view changes
 function gbDrawCPU(now) {
-  const key = [GL.lon.toFixed(2), GL.lat.toFixed(2), GL.zoom.toFixed(3), GL.hoverId, gbSelId(), GL.show.night, GL.show.lights, GL.cv.width, GL.cv.height].join();
+  const key = [GL.lon.toFixed(2), GL.lat.toFixed(2), GL.zoom.toFixed(3), GL.hoverId, gbSelId(), GL.show.night, GL.show.lights, GL.cv.width, GL.cv.height, GL.det ? GL.det.stamp : 0].join();
   if (key === GL.cpuKey && now - GL.cpuAt < 30000) return;
   GL.cpuKey = key; GL.cpuAt = now;
   const c = GL.ctx2d, cw = GL.cv.width, ch = GL.cv.height, k = Math.max(1, Math.ceil(Math.max(cw, ch) / 480)), w = Math.ceil(cw / k), h = Math.ceil(ch / k);
@@ -12931,16 +13549,17 @@ function gbDrawCPU(now) {
     if (r2 > 1) { const hl = Math.exp(-(Math.sqrt(r2) - 1) * 6.5) * .5 * (r2 < 2.2 ? 1 : 0); D[o] = P.glow[0] * 255; D[o + 1] = P.glow[1] * 255; D[o + 2] = P.glow[2] * 255; D[o + 3] = hl * 255; continue; }
     const nz = Math.sqrt(1 - r2), wx = M[0] * px + M[1] * py + M[2] * nz, wy = M[3] * px + M[4] * py + M[5] * nz, wz = M[6] * px + M[7] * py + M[8] * nz;
     const la = Math.asin(wy), lo = Math.atan2(wx, wz), tx = Math.min(GL.W - 1, Math.floor((lo / (2 * Math.PI) + .5) * GL.W)), ty = Math.min(GL.H - 1, Math.floor((.5 - la / Math.PI) * GL.H));
-    const id = GL.ids[ty * GL.W + tx];
+    const id = GL.det ? gbIdPick(la / D2R, lo / D2R) : GL.ids[ty * GL.W + tx];
     let col = id ? P.land.slice() : gbMix(P.ocean, P.ocean2, Math.pow(1 - nz, 1.3));
     if (id && lut[id * 4 + 3]) col = gbMix(col, [lut[id * 4] / 255, lut[id * 4 + 1] / 255, lut[id * 4 + 2] / 255], lut[id * 4 + 3] / 255);
+    if (id && GL.clue && GL.clueMask) { const v = GL.clueMask[(ty >> 1) * (GL.W >> 1) + (tx >> 1)]; if (v) col = gbMix(col, P.clue, v > 200 ? .56 : .2); }
     if (id && (id === GL.hoverId || id === gbSelId())) col = gbMix(col, P.glow, id === GL.hoverId ? .14 : .24);
     if (GL.show.night) {
       const l = wx * S[0] + wy * S[1] + wz * S[2], day = Math.max(0, Math.min(1, (l + .07) / .16));
       col = gbMix(col.map((v) => v * P.dark), col.map((v) => v * (.82 + .28 * Math.max(l, 0))), day);
       if (GL.show.lights && GL.lights && day < 1) {
         const li = 2 * (Math.min(GL.LH - 1, Math.floor((.5 - la / Math.PI) * GL.LH)) * GL.LW + Math.min(GL.LW - 1, Math.floor((lo / (2 * Math.PI) + .5) * GL.LW)));
-        const f = (GL.lights[li] * .85 + GL.lights[li + 1] * gbGlowK()) / 255 * (1 - day); col = col.map((v, j) => v + P.lights[j] * f);
+        const f = (GL.lights[li] * .85 + GL.lights[li + 1] * gbGlowK()) / 255 * (1 - day) * gbLitK(); col = col.map((v, j) => v + P.lights[j] * f);
       }
     }
     const rim = Math.pow(1 - nz, 2.6) * .42;
@@ -12986,18 +13605,54 @@ function gbDrawOv(now) {
   c.clearRect(0, 0, GL.ov.width, GL.ov.height);
   const ph = (period, off) => still ? undefined : ((now / period + (off || 0)) % 1);
   const at = (lat, lon) => { const p = gbProj(lat, lon, M); return p[2] > .03 ? [p[0], p[1], Math.min(1, p[2] * 5)] : null; };
-  const sel = GL.sel;
-  if (GL.show.lights && GL.towns && GL.zoom >= 1.8) {
-    const boxes = [], max = Math.round(8 + GL.zoom * 6), fade = Math.min(1, (GL.zoom - 1.8) * 2.5), T = GL.towns;
-    c.lineJoin = "round"; let n = 0;
+  const sel = GL.sel, boxes = [], RS = GL.show.regions ? Object.values(GL.regions) : [];
+  if (RS.length && GL.zoom > 1.3) {                      // downloaded regions: borders, the one under the pointer filled
+    const fade = Math.min(1, (GL.zoom - 1.3) * 1.6), line = (r, path) => {
+      let up = true;
+      for (let k = 0; k < r.length / 2; k++) {
+        const p = gbProj(r[2 * k + 1], r[2 * k], M);
+        if (p[2] < 0) { up = true; continue; }
+        if (up) { path.moveTo(p[0], p[1]); up = false; } else path.lineTo(p[0], p[1]);
+      }
+      if (!up) path.closePath();
+    };
+    const all = new Path2D(), selR = sel && sel.kind === "country" && sel.reg;
+    for (const R of RS) for (const g of R.regions) {
+      for (const r of g.rings) line(r, all);
+      if (g === GL.hoverReg || g === selR) {
+        const f = new Path2D(); for (const r of g.rings) line(r, f);
+        c.fillStyle = gbCss(P.ac, (g === selR ? .2 : .11) * fade); c.fill(f, "evenodd");
+      }
+    }
+    c.lineJoin = "round"; c.lineWidth = Math.max(.8, Math.min(1.6, GL.zoom * .22)) * d; c.strokeStyle = gbCss(P.region, .62 * fade); c.stroke(all);
+  }
+  if (GL.show.lights && GL.show.night && GL.towns && GL.zoom > 2.2) {     // close up: every place on the night side as a point of light
+    const T = GL.towns, S = gbSunVec(), k = Math.min(1, (GL.zoom - 2.2) * 1.4), core = gbCss(P.lights, 1), halo = gbCss(P.lights, .16);
+    for (let i = 0; i < T.cls.length; i++) {
+      const la = T.lat[i] * D2R, lo = T.lon[i] * D2R, cl = Math.cos(la), l = cl * Math.sin(lo) * S[0] + Math.sin(la) * S[1] + cl * Math.cos(lo) * S[2];
+      if (l > .09) continue;
+      const p = gbProj(T.lat[i], T.lon[i], M); if (p[2] < .05 || p[0] < -20 || p[1] < -20 || p[0] > GL.ov.width + 20 || p[1] > GL.ov.height + 20) continue;
+      const a = k * Math.min(1, (.09 - l) / .16) * Math.min(1, p[2] * 4), r = (.9 + T.cls[i] / 63 * 2.6) * d;
+      c.globalAlpha = a; c.fillStyle = halo; c.beginPath(); c.arc(p[0], p[1], r * 3.2, 0, 7); c.fill();
+      c.globalAlpha = a * .95; c.fillStyle = core; c.beginPath(); c.arc(p[0], p[1], r, 0, 7); c.fill();
+    }
+    c.globalAlpha = 1;
+  }
+  // place names: capitals and big cities first, then the region names, then smaller towns where there is room
+  const townsOn = GL.show.lights && GL.towns && GL.zoom >= 1.8, cmax = Math.round(8 + GL.zoom * 6);
+  let cn = 0;
+  const cities = (big) => {
+    const fade = Math.min(1, (GL.zoom - 1.8) * 2.5), T = GL.towns;
+    c.lineJoin = "round";
     for (const nm of T.names) {
-      if (n >= max) break;
+      if (cn >= cmax) break;
+      if (!!(nm[3] || nm[2] >= 3e5) !== big) continue;
       const i = nm[1], p = at(T.lat[i], T.lon[i]); if (!p || p[2] < .3) continue;
       c.font = `${nm[3] ? 650 : 500} ${11 * d}px system-ui,-apple-system,Segoe UI,sans-serif`;
       const tw = c.measureText(nm[0]).width, x = p[0] + 7 * d, y = p[1] + 4 * d, bx = [p[0] - 5 * d, y - 12 * d, x + tw + 3 * d, y + 4 * d];
       if (bx[0] < 0 || bx[1] < 0 || bx[2] > GL.ov.width || bx[3] > GL.ov.height) continue;
       if (boxes.some((b) => bx[0] < b[2] && bx[2] > b[0] && bx[1] < b[3] && bx[3] > b[1])) continue;
-      boxes.push(bx); n++;
+      boxes.push(bx); cn++;
       const a = fade * Math.min(1, p[2] * 1.6);
       c.beginPath(); c.arc(p[0], p[1], (nm[3] ? 2.8 : 2.1) * d, 0, 7); c.fillStyle = gbCss(P.city, a); c.fill();
       if (nm[3]) { c.lineWidth = 1.2 * d; c.strokeStyle = gbCss(P.bg, .9 * a); c.stroke(); }
@@ -13005,7 +13660,22 @@ function gbDrawOv(now) {
       c.fillStyle = gbCss(P.tx, .9 * a); c.fillText(nm[0], x, y);
       hits.push({x: p[0], y: p[1], r: 8 * d, kind: "city", ref: nm, label: nm[0]});
     }
+  };
+  if (townsOn) cities(true);
+  if (RS.length && GL.zoom >= 2.6) {                      // region names
+    const fade = Math.min(1, (GL.zoom - 2.6) * 2);
+    c.font = `600 ${10 * d}px system-ui,-apple-system,Segoe UI,sans-serif`; c.lineJoin = "round"; c.textAlign = "center";
+    for (const R of RS) for (const g of R.regions) {
+      const p = at(g.ly, g.lx); if (!p || p[2] < .35) continue;
+      const t = g.name.toUpperCase(), tw = c.measureText(t).width, bx = [p[0] - tw / 2 - 3 * d, p[1] - 9 * d, p[0] + tw / 2 + 3 * d, p[1] + 4 * d];
+      if (bx[0] < 0 || bx[1] < 0 || bx[2] > GL.ov.width || bx[3] > GL.ov.height || boxes.some((b) => bx[0] < b[2] && bx[2] > b[0] && bx[1] < b[3] && bx[3] > b[1])) continue;
+      boxes.push(bx);
+      c.lineWidth = 3 * d; c.strokeStyle = gbCss(P.bg, .7 * fade); c.strokeText(t, p[0], p[1]);
+      c.fillStyle = gbCss(P.region, .9 * fade); c.fillText(t, p[0], p[1]);
+    }
+    c.textAlign = "start";
   }
+  if (townsOn) cities(false);
   if (GL.show.claims && sel && sel.kind === "claims" && GL.claimsBy[sel.iso]) {
     const groups = new Set(GL.claimsBy[sel.iso].map((x) => x.group.toLowerCase())), from = GL.byIso[sel.iso];
     Object.keys(GL.claimsBy).forEach((iso) => {
@@ -13031,6 +13701,14 @@ function gbDrawOv(now) {
     gbMarker(c, p[0], p[1], r, col, p[2], {fill: .42, ring: col, pulse: fresh ? ph(1800, (q.lat + 90) / 180) : undefined});
     hits.push({x: p[0], y: p[1], r: r + 4 * d, kind: "quake", ref: q, label: `M${m.toFixed(1)} · ${q.place || "earthquake"}`});
   });
+  if (GL.clue) GL.clue.countries.forEach((k) => {
+    if (k.all && k.drawn) return;
+    k.zones.forEach((z) => {
+      const p = at(z.lat, z.lon); if (!p) return;
+      gbMarker(c, p[0], p[1], 4.4 * d, P.clue, p[2], {hollow: true});
+      hits.push({x: p[0], y: p[1], r: 9 * d, kind: "zone", ref: z, iso: k.cc, label: `${gbZoneName(z)} · ${k.name}`});
+    });
+  });
   if (GL.show.pins) GL.pins.forEach((pin, i) => {
     const p = at(pin.lat, pin.lon); if (!p) return;
     if (pin.exact === false) gbMarker(c, p[0], p[1], 8 * d, P.ac, p[2], {hollow: true, dash: true});
@@ -13046,7 +13724,7 @@ function gbDrawOv(now) {
   if (sel) {
     const h = hits.find((x) => x.kind === sel.kind && (sel.ref ? x.ref === sel.ref : x.iso === sel.iso));
     if (h) {
-      const col = {pin: P.ac, quake: P.quake, outage: P.out, claims: P.claim, city: P.city}[h.kind];
+      const col = {pin: P.ac, quake: P.quake, outage: P.out, claims: P.claim, city: P.city, zone: P.clue}[h.kind];
       c.beginPath(); c.arc(h.x, h.y, h.r + 5 * d, 0, 7); c.strokeStyle = gbCss(col, .95); c.lineWidth = 2 * d; c.stroke();
       gbLabel(c, h.x, h.y, h.label.length > 46 ? h.label.slice(0, 45) + "…" : h.label, col);
     }
@@ -13073,11 +13751,12 @@ function gbFrame(now) {
   } else if (!GL.drag && !GL.pinch) {
     if (Math.abs(GL.vlon) > .5 || Math.abs(GL.vlat) > .5) {
       GL.lon += GL.vlon * dt; GL.lat += GL.vlat * dt; const dec = Math.exp(-dt * 3.2); GL.vlon *= dec; GL.vlat *= dec;
-    } else if (GL.spin && !GL.sel && !gbReduced()) GL.lon += 5 * dt / Math.sqrt(GL.zoom);
+    } else if (GL.spin && !GL.sel && GL.zoom < 2.5 && !gbReduced()) GL.lon += 5 * dt / Math.sqrt(GL.zoom);
   }
   GL.lat = Math.max(-80, Math.min(80, GL.lat)); GL.lon = ((GL.lon + 540) % 360) - 180;
   GL.R = Math.min(GL.cv.width, GL.cv.height) / 2 * .84 * GL.zoom;
   if (!GL.pal) { GL.pal = gbPalette(); gbLut(); }
+  gbDetail(now);
   if (GL.r) gbDrawGL(); else gbDrawCPU(now);
   gbDrawOv(now);
   if (now - GL.tick > 1000) { GL.tick = now; gbClock(); }
@@ -13085,8 +13764,17 @@ function gbFrame(now) {
 }
 function gbKick() { if (!GL.raf && GL.ready) GL.raf = requestAnimationFrame(gbFrame); }
 function gbClock() {
-  const t = new Date(), [la, lo] = gbSun(t.getTime());
+  const t = new Date(gbNow()), [la, lo] = gbSun(t.getTime());
   $("globe-clock").replaceChildren(document.createTextNode(`${t.toISOString().slice(11, 16)} UTC · ${t.toISOString().slice(0, 10)}`), el("small", "", `Sun overhead: ${gbFmtLL(la, lo)}`));
+}
+// show the sun and the night side at another moment (a photo's capture time); null = now
+function gbSetWhen(ms) {
+  GL.when = ms === null || ms === undefined || !isFinite(ms) ? null : ms;
+  $("globe-when").hidden = GL.when === null;
+  if (GL.when !== null) $("globe-when-t").textContent = gbUtc(GL.when);
+  $("globe-clock").classList.toggle("past", GL.when !== null);
+  GL.cpuKey = "";
+  if (GL.ready) { gbClock(); if (GL.sel) gbPanel(); gbLists(); gbKick(); }
 }
 function gbFly(lat, lon, zoom) {
   const z1 = zoom || Math.max(GL.zoom, 1.9);
@@ -13094,7 +13782,7 @@ function gbFly(lat, lon, zoom) {
   GL.fly = {t0: performance.now(), d: 1300, lon0: GL.lon, lat0: GL.lat, z0: GL.zoom, z1, dl: ((lon - GL.lon + 540) % 360) - 180, lat1: Math.max(-70, Math.min(70, lat))};
   GL.vlon = GL.vlat = 0; gbKick();
 }
-function gbZoom(f) { GL.zoom = Math.max(.75, Math.min(9, GL.zoom * f)); GL.fly = null; gbKick(); }
+function gbZoom(f) { GL.zoom = Math.max(.75, Math.min(GB_ZMAX, GL.zoom * f)); GL.fly = null; gbKick(); }
 
 // ── interaction ──
 function gbHit(x, y) {
@@ -13105,25 +13793,31 @@ function gbHit(x, y) {
 function gbPointer(ev) { const r = GL.ov.getBoundingClientRect(); return [(ev.clientX - r.left) * GL.dpr, (ev.clientY - r.top) * GL.dpr]; }
 function gbHover(ev) {
   const [x, y] = gbPointer(ev), tip = $("globe-tip"), h = gbHit(x, y), ll = h ? null : gbUnproj(x, y);
-  const id = ll ? gbIdAt(ll[0], ll[1]) : 0;
+  const id = ll ? gbIdPick(ll[0], ll[1]) : 0, rg = ll ? gbRegionAt(ll[0], ll[1]) : null;
   if (id !== GL.hoverId) { GL.hoverId = id; GL.cpuKey = ""; }
+  if ((rg ? rg.g : null) !== GL.hoverReg) { GL.hoverReg = rg ? rg.g : null; gbKick(); }
   GL.ov.classList.toggle("pointing", !!h || !!id);
   if (!h && !id) { tip.hidden = true; return; }
   const cty = id ? GL.countries[id - 1] : null;
   let sub;
-  if (h && h.kind === "city") { const [, i, pop, cap] = h.ref; sub = `${cap ? "Capital · " : ""}${gbPop(pop)} people · ${gbSunText(gbSunEl(GL.towns.lat[i], GL.towns.lon[i]))}`; }
+  const at = GL.when === null ? "" : " (photo time)";
+  if (h && h.kind === "city") { const [, i, pop, cap] = h.ref; sub = `${cap ? "Capital · " : ""}${gbPop(pop)} people · ${gbSunText(gbSunEl(GL.towns.lat[i], GL.towns.lon[i]))}${at}`; }
+  else if (h && h.kind === "zone") sub = `On UTC${GL.clue.offset} when the photo was taken · ${gbSunText(gbSunEl(h.ref.lat, h.ref.lon))}`;
   else if (h) sub = {pin: "Your pin", quake: "Earthquake · USGS", outage: "Internet outage · IODA", claims: "Claimed, unverified · RansomLook"}[h.kind];
-  else sub = (cty.iso || "") + (ll ? ` · ${gbFmtLL(ll[0], ll[1])} · ${gbSunText(gbSunEl(ll[0], ll[1]))}` : "");
-  tip.replaceChildren(el("b", "", h ? h.label : cty.name), el("span", "", sub));
+  else sub = (cty.iso || "") + (ll ? ` · ${gbFmtLL(ll[0], ll[1])} · ${gbSunText(gbSunEl(ll[0], ll[1]))}${at}` : "");
+  if (!h && rg) sub = `${rg.R.kind || "Region"} · ${cty ? cty.name : rg.R.country}` + (ll ? ` · ${gbSunText(gbSunEl(ll[0], ll[1]))}${at}` : "");
+  tip.replaceChildren(el("b", "", h ? h.label : rg ? rg.g.name : cty.name), el("span", "", sub));
   tip.hidden = false;
   const r = GL.ov.getBoundingClientRect(), tx = ev.clientX - r.left, ty = ev.clientY - r.top;
   tip.style.left = Math.min(tx, r.width - 240) + "px"; tip.style.top = Math.min(ty, r.height - 70) + "px";
 }
 function gbClick(ev) {
   const [x, y] = gbPointer(ev), h = gbHit(x, y);
+  if (h && h.kind === "zone") { GL.sel = {kind: "clue"}; gbPanel(); gbFly(h.ref.lat, h.ref.lon, Math.max(GL.zoom, 3)); return; }
   if (h) { GL.sel = {kind: h.kind, ref: h.ref, iso: h.iso}; gbPanel(); return; }
-  const ll = gbUnproj(x, y), id = ll ? gbIdAt(ll[0], ll[1]) : 0;
-  if (id) { GL.sel = {kind: "country", id, iso: GL.countries[id - 1].iso, at: ll}; gbPanel(); }
+  const ll = gbUnproj(x, y), id = ll ? gbIdPick(ll[0], ll[1]) : 0;
+  const rg = ll ? gbRegionAt(ll[0], ll[1]) : null;
+  if (id) { GL.sel = {kind: "country", id, iso: GL.countries[id - 1].iso, at: ll, reg: rg ? rg.g : null}; gbPanel(); }
   else { GL.sel = null; gbPanel(); }
 }
 function gbBind() {
@@ -13136,7 +13830,7 @@ function gbBind() {
   });
   ov.addEventListener("pointermove", (ev) => {
     if (GL.ptrs.has(ev.pointerId)) GL.ptrs.set(ev.pointerId, [ev.clientX, ev.clientY]);
-    if (GL.pinch && GL.ptrs.size === 2) { const [a, b] = [...GL.ptrs.values()]; GL.zoom = Math.max(.75, Math.min(9, GL.pinch.z * Math.hypot(a[0] - b[0], a[1] - b[1]) / GL.pinch.d)); return; }
+    if (GL.pinch && GL.ptrs.size === 2) { const [a, b] = [...GL.ptrs.values()]; GL.zoom = Math.max(.75, Math.min(GB_ZMAX, GL.pinch.z * Math.hypot(a[0] - b[0], a[1] - b[1]) / GL.pinch.d)); return; }
     const g = GL.drag;
     if (g) {
       const k = 1 / (GL.R / GL.dpr) / D2R, dx = ev.clientX - g.x, dy = ev.clientY - g.y;
@@ -13159,9 +13853,9 @@ function gbBind() {
     else if (performance.now() - g.lt < 90) { GL.vlon = Math.max(-240, Math.min(240, g.vx)); GL.vlat = Math.max(-240, Math.min(240, g.vy)); }
   };
   ov.addEventListener("pointerup", up); ov.addEventListener("pointercancel", up);
-  ov.addEventListener("pointerleave", () => { if (!GL.drag) { $("globe-tip").hidden = true; if (GL.hoverId) { GL.hoverId = 0; GL.cpuKey = ""; } } });
+  ov.addEventListener("pointerleave", () => { if (!GL.drag) { $("globe-tip").hidden = true; GL.hoverReg = null; if (GL.hoverId) { GL.hoverId = 0; GL.cpuKey = ""; } gbKick(); } });
   ov.addEventListener("wheel", (ev) => { ev.preventDefault(); gbZoom(Math.exp(-ev.deltaY * .0015)); }, {passive: false});
-  ov.addEventListener("dblclick", (ev) => { const ll = gbUnproj(...gbPointer(ev)); if (ll) gbFly(ll[0], ll[1], Math.min(9, GL.zoom * 1.8)); });
+  ov.addEventListener("dblclick", (ev) => { const ll = gbUnproj(...gbPointer(ev)); if (ll) gbFly(ll[0], ll[1], Math.min(GB_ZMAX, GL.zoom * 1.8)); });
   ov.addEventListener("keydown", (ev) => {
     const m = {ArrowLeft: [-8, 0], ArrowRight: [8, 0], ArrowUp: [0, 6], ArrowDown: [0, -6]}[ev.key];
     if (m) { ev.preventDefault(); ev.stopPropagation(); GL.lon += m[0] / GL.zoom; GL.lat = Math.max(-80, Math.min(80, GL.lat + m[1] / GL.zoom)); GL.fly = null; gbKick(); }
@@ -13182,11 +13876,18 @@ function gbBind() {
     } catch (_) {}
   });
   const fsChange = () => { full.setAttribute("aria-pressed", String(fsEl() === stage)); gbResize(); gbKick(); };
+  const pf = $("globe-photo-file"), hasFiles = (ev) => [...((ev.dataTransfer && ev.dataTransfer.types) || [])].includes("Files");
+  $("globe-photo").addEventListener("click", () => pf.click());
+  pf.addEventListener("change", () => { const f = pf.files[0]; pf.value = ""; if (f) gbPhotoFile(f); });
+  stage.addEventListener("dragover", (ev) => { if (hasFiles(ev)) { ev.preventDefault(); stage.classList.add("drop"); } });
+  stage.addEventListener("dragleave", (ev) => { if (!stage.contains(ev.relatedTarget)) stage.classList.remove("drop"); });
+  stage.addEventListener("drop", (ev) => { if (!hasFiles(ev)) return; ev.preventDefault(); stage.classList.remove("drop"); const f = ev.dataTransfer.files[0]; if (f) gbPhotoFile(f); });
+  $("globe-when-now").addEventListener("click", () => gbSetWhen(null));
   document.addEventListener("fullscreenchange", fsChange); document.addEventListener("webkitfullscreenchange", fsChange);
   $("globe-shot").addEventListener("click", gbShot);
   new ResizeObserver(() => { gbResize(); gbKick(); }).observe($("globe-stage"));
   new MutationObserver(() => { GL.pal = null; }).observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme", "data-accent", "data-contrast"]});
-  [["night", "gl-night"], ["lights", "gl-lights"], ["pins", "gl-pins"], ["quakes", "gl-quakes"], ["outages", "gl-outages"], ["claims", "gl-claims"]].forEach(([k, id]) =>
+  [["night", "gl-night"], ["lights", "gl-lights"], ["pins", "gl-pins"], ["regions", "gl-regions"], ["quakes", "gl-quakes"], ["outages", "gl-outages"], ["claims", "gl-claims"]].forEach(([k, id]) =>
     $(id).addEventListener("change", (ev) => gbLayer(k, ev.target.checked)));
   $("gl-quake-feed").addEventListener("change", () => { GL.quakes = null; if (GL.show.quakes) gbLayer("quakes", true); });
   $("globe-add").addEventListener("submit", gbAddForm);
@@ -13207,8 +13908,9 @@ function gbPinAdd(p) {
   GL.pins = gbPinsLoad();
   const pin = {id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), lat: Math.round(+p.lat * 1e6) / 1e6, lon: Math.round(+p.lon * 1e6) / 1e6,
                label: String(p.label || "").slice(0, 120), src: String(p.src || "").slice(0, 40), exact: p.exact !== false, t: new Date().toISOString()};
+  if (p.when && isFinite(Date.parse(p.when))) pin.when = new Date(Date.parse(p.when)).toISOString().slice(0, 19) + "Z";
   const dup = GL.pins.find((q) => Math.abs(q.lat - pin.lat) < 1e-5 && Math.abs(q.lon - pin.lon) < 1e-5 && q.label === pin.label);
-  if (!dup) GL.pins.unshift(pin);
+  if (!dup) GL.pins.unshift(pin); else if (pin.when) dup.when = pin.when;
   gbPinsSave();
   return dup || pin;
 }
@@ -13222,6 +13924,7 @@ async function globeShow(p) {
       p = Object.assign({}, p, {lat: c.ly, lon: c.lx, exact: false});
     }
     const pin = gbPinAdd(p);
+    gbSetWhen(pin.when ? Date.parse(pin.when) : null);
     GL.focus = pin.id; go("globe");
   } catch (e) { alert(e.message); }
 }
@@ -13258,8 +13961,8 @@ function gbShot() {
   const W = GL.cv.width, H = GL.cv.height, d = GL.dpr, P = GL.pal, c = document.createElement("canvas"); c.width = W; c.height = H;
   const x = c.getContext("2d");
   x.fillStyle = gbCss(P.bg); x.fillRect(0, 0, W, H); x.drawImage(GL.cv, 0, 0); x.drawImage(GL.ov, 0, 0);
-  const t = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
-  const src = ["map: Natural Earth"].concat(GL.show.quakes && GL.quakes ? ["earthquakes: USGS"] : [], GL.show.outages && GL.outages ? ["outages: IODA"] : [],
+  const t = new Date(gbNow()).toISOString().slice(0, 16).replace("T", " ") + " UTC" + (GL.when === null ? "" : " (photo time)");
+  const src = ["map: Natural Earth"].concat(GL.show.regions && Object.keys(GL.regions).length ? ["regions: geoBoundaries"] : [], GL.clue ? ["time zones: IANA tz " + GL.clue.tzdb] : [], GL.show.quakes && GL.quakes ? ["earthquakes: USGS"] : [], GL.show.outages && GL.outages ? ["outages: IODA"] : [],
                                            GL.show.claims && GL.claims ? ["claims (unverified): RansomLook"] : []);
   x.font = `500 ${12 * d}px system-ui,-apple-system,Segoe UI,sans-serif`; x.textBaseline = "bottom";
   const line = `The OSINT Vault · ${t} · ${src.join(" · ")}`, tw = x.measureText(line).width;
@@ -13267,9 +13970,55 @@ function gbShot() {
   x.fillStyle = gbCss(P.tx, .86); x.fillText(line, 16 * d, H - 12 * d);
   c.toBlob((b) => {
     if (!b) { $("globe-msg").className = "msg"; $("globe-msg").textContent = "This browser could not make the image."; return; }
-    const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = `globe-${t.slice(0, 16).replace(/[-: ]/g, "").replace("UTC", "")}.png`;
+    const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = `globe-${t.slice(0, 16).replace(/[-: ]/g, "")}.png`;
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   }, "image/png");
+}
+// show a time-zone clue: shade the candidate countries, open its panel, bring them into view
+function gbClueApply(open) {
+  if (!GL.clue || !GL.ready) return;
+  GL.clueMask = gbClueRaster();
+  if (GL.r) {
+    const gl = GL.r.gl; gl.activeTexture(gl.TEXTURE4); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, GL.W >> 1, GL.H >> 1, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, GL.clueMask);
+  }
+  GL.cpuKey = "";
+  if (open) { GL.sel = {kind: "clue"}; gbPanel(); gbFitPoints(GL.clue.countries.flatMap((k) => k.zones.map((z) => [z.lat, z.lon]))); }
+  gbAfter();
+}
+function gbClueClear() {
+  GL.clue = null; GL.clueMask = null; GL.cpuKey = "";
+  if (GL.sel && GL.sel.kind === "clue") { GL.sel = null; gbPanel(); }
+  gbSetWhen(null); gbAfter();
+}
+// a photo on the globe, read in this browser: its GPS position as a pin, or else the countries its clock's time zone
+// fits at the moment it was taken; either way the sun and the night side as they were then
+async function photoToGlobe(name, ex, here) {
+  const w = ex && ex.when, t = w && w.utc ? Date.parse(w.utc) : null, msg = $("globe-msg");
+  if (GL.clue) { GL.clue = null; GL.clueMask = null; GL.cpuKey = ""; if (GL.sel && GL.sel.kind === "clue") GL.sel = null; }
+  if (ex && ex.gps) {
+    const [la, lo] = ex.gps, pin = gbPinAdd({lat: la, lon: lo, label: "Photo GPS · " + name, src: "EXIF", when: w && w.utc});
+    gbSetWhen(t);
+    msg.className = "msg okmsg"; msg.textContent = `${name}: the GPS position written in the photo` + (t !== null ? "; day and night as they were when it was taken." : ".");
+    if (here && GL.ready) { GL.sel = {kind: "pin", ref: pin}; gbAfter(); gbPanel(); gbFly(la, lo, 4); } else { GL.focus = pin.id; go("globe"); }
+    return;
+  }
+  if (w && w.offset && t !== null) {
+    const d = await api(`/api/tzcountries?offset=${enc(w.offset)}&at=${enc(w.utc)}`);
+    GL.clue = Object.assign(d, {label: name}); GL.clueMask = null;
+    gbSetWhen(t);
+    msg.className = "msg okmsg";
+    msg.textContent = `${name}: no GPS position. Its clock was on UTC${d.offset}, which ${d.count} countr${d.count === 1 ? "y" : "ies"} used at that moment.`;
+    if (here && GL.ready) gbClueApply(true); else { GL.clue.pending = true; go("globe"); }
+    return;
+  }
+  msg.className = "msg";
+  msg.textContent = `${name}: no GPS position and no time zone in the file` + (w && w.local ? " (only the camera's local time)" : "") +
+    ". Social networks remove them. Try a reverse image search on the picture itself (EXIF tool).";
+}
+async function gbPhotoFile(f) {
+  try { await photoToGlobe(f.name, parseExif(new Uint8Array(await f.slice(0, 64 * 1024 * 1024).arrayBuffer())), true); }
+  catch (e) { $("globe-msg").className = "msg"; $("globe-msg").textContent = e.message; }
 }
 function gbExport() {
   if (!GL.pins.length) { $("globe-msg").className = "msg"; $("globe-msg").textContent = "No pins to export yet."; return; }
@@ -13303,12 +14052,15 @@ async function gbLayer(k, on) {
     } finally { lab.classList.remove("loading"); }
   }
   if (!GL.show[k] && GL.sel && ({quakes: "quake", outages: "outage", claims: "claims", pins: "pin", lights: "city"})[k] === GL.sel.kind) { GL.sel = null; gbPanel(); }
+  if (k === "regions") { GL.hoverReg = null; if (GL.sel) gbPanel(); }
   gbAfter();
 }
 function gbAfter() {
   GL.claimsBy = {};
   if (GL.claims) GL.claims.claims.forEach((c) => { if (c.country) (GL.claimsBy[c.country] = GL.claimsBy[c.country] || []).push(c); });
   $("gl-pins-n").textContent = GL.pins.length || "";
+  const nr = Object.keys(GL.regions).length;
+  $("gl-regions-n").textContent = nr || ""; $("gl-regions-n").title = nr ? `Downloaded: ${Object.values(GL.regions).map((R) => R.country).join(", ")}` : "";
   $("gl-quakes-n").textContent = GL.quakes && GL.show.quakes ? GL.quakes.count : "";
   $("gl-outages-n").textContent = GL.outages && GL.show.outages ? GL.outages.count : "";
   const cn = $("gl-claims-n"), on = GL.claims && GL.show.claims;
@@ -13336,8 +14088,16 @@ function gbPanel() {
     const p = s.ref;
     set("Your pin", p.label || gbFmtLL(p.lat, p.lon), "var(--accent)");
     parts.push(el("span", "gp-status", p.exact === false ? "Country level" : "Exact position"));
-    parts.push(gbKv([["Position", `${p.lat}, ${p.lon}`], ["", gbFmtLL(p.lat, p.lon)], ["From", p.src], ["Added", p.t ? p.t.slice(0, 16).replace("T", " ") + " UTC" : ""]]));
+    const tw = p.when ? Date.parse(p.when) : NaN, exact = p.exact !== false;
+    parts.push(gbKv([["Position", `${p.lat}, ${p.lon}`], ["", gbFmtLL(p.lat, p.lon)], ["Nearest town", exact ? gbNearText(gbNearest(p.lat, p.lon)) : ""], ["From", p.src],
+                    ["Photo taken", isFinite(tw) ? gbUtc(tw) : ""], ["Sun then", isFinite(tw) && exact ? gbSunText(gbSunEl(p.lat, p.lon, tw)) : ""],
+                    ["Added", p.t ? p.t.slice(0, 16).replace("T", " ") + " UTC" : ""]]));
+    const prg = exact ? gbRegionAt(p.lat, p.lon) : null, pid = gbIdNear(p.lat, p.lon), pc = pid ? GL.countries[pid - 1] : null;
+    if (prg) parts[parts.length - 1].prepend(el("div", "k", prg.R.kind || "Region"), el("div", "v", `${prg.g.name}, ${prg.R.country}`));
+    if (isFinite(tw) && exact) parts.push(el("p", "", "Compare that with the light and the shadows in the photo: if they disagree, the time or the position is off."));
+    if (exact && pc && pc.a3 && !GL.regions[pc.a3]) acts.appendChild(gbRegionsBtn(pc));
     acts.append(copyBtn(`${p.lat}, ${p.lon}`), gbLinkBtn("OpenStreetMap", `https://www.openstreetmap.org/?mlat=${p.lat}&mlon=${p.lon}#map=${p.exact === false ? 5 : 15}/${p.lat}/${p.lon}`));
+    if (isFinite(tw)) { const b = el("button", "btn small", GL.when === tw ? "Back to now" : "Show the sun then"); b.type = "button"; b.addEventListener("click", () => gbSetWhen(GL.when === tw ? null : tw)); acts.appendChild(b); }
     const rm = el("button", "btn small", "Remove pin"); rm.type = "button";
     rm.addEventListener("click", () => { GL.pins = gbPinsLoad().filter((q) => q.id !== p.id); gbPinsSave(); GL.sel = null; gbPanel(); gbAfter(); });
     acts.appendChild(rm);
@@ -13371,7 +14131,7 @@ function gbPanel() {
     set(cap ? "Capital city" : "City", name, gbCss(P.city));
     parts.push(el("span", "gp-status", "Natural Earth · populated places"));
     parts.push(gbKv([["Country", c ? c.name : ""], ["Population", `${pop.toLocaleString("en")} (Natural Earth estimate)`], ["Position", gbFmtLL(la, lo)],
-                    ["Sun here now", gbSunText(gbSunEl(la, lo))]]));
+                    ["Sun here " + gbWhenTxt(), gbSunText(gbSunEl(la, lo))]]));
     const pinIt = el("button", "btn small", "Pin this city"); pinIt.type = "button";
     pinIt.addEventListener("click", () => { const pin = gbPinAdd({lat: Math.round(la * 100) / 100, lon: Math.round(lo * 100) / 100, label: name, src: "Globe"}); GL.sel = {kind: "pin", ref: pin}; gbAfter(); gbPanel(); });
     acts.append(pinIt, gbLinkBtn("OpenStreetMap", `https://www.openstreetmap.org/?mlat=${la}&mlon=${lo}#map=11/${la}/${lo}`));
@@ -13381,15 +14141,43 @@ function gbPanel() {
     const inC = (la, lo) => gbIdAt(la, lo) === s.id;
     const pins = GL.pins.filter((p) => inC(p.lat, p.lon)), qs = GL.quakes && GL.show.quakes ? GL.quakes.quakes.filter((q) => inC(q.lat, q.lon)) : [];
     const out = GL.outages && GL.show.outages ? GL.outages.outages.find((o) => o.country === c.iso) : null, cl = GL.show.claims ? (GL.claimsBy[c.iso] || []) : [];
-    parts.push(gbKv([["ISO code", c.iso || "–"], ["Clicked at", s.at ? gbFmtLL(s.at[0], s.at[1]) : ""], ["Sun there now", s.at ? gbSunText(gbSunEl(s.at[0], s.at[1])) : ""], ["Your pins here", pins.length || "0"],
+    const R = GL.regions[c.a3];
+    parts.push(gbKv([[(R && R.kind) || "Region", s.reg ? s.reg.name : ""], ["ISO code", c.iso || "–"], ["Clicked at", s.at ? gbFmtLL(s.at[0], s.at[1]) : ""], ["Sun there " + gbWhenTxt(), s.at ? gbSunText(gbSunEl(s.at[0], s.at[1])) : ""], ["Your pins here", pins.length || "0"],
                     ["Earthquakes (layer)", GL.quakes && GL.show.quakes ? qs.length : "layer off"], ["Internet outage", GL.outages && GL.show.outages ? (out ? "yes, score " + out.score.toLocaleString("en") : "none detected") : "layer off"],
                     ["Ransomware claims", GL.claims && GL.show.claims ? cl.length : "layer off"]]));
+    if (R) parts.push(el("p", "", `${R.regions.length} regions from geoBoundaries${R.source ? " (" + R.source + ")" : ""}${R.year ? ", " + R.year : ""}. License: ${R.license}. Kept on this computer.`));
+    else if (c.a3) parts.push(el("p", "", `Regions of ${c.name}: one download of this country's map from geoBoundaries (only its code, ${c.a3}, goes out), then kept on this computer.`));
     const add = el("button", "btn small", "Pin this country"); add.type = "button";
     add.addEventListener("click", () => { const pin = gbPinAdd({lat: c.ly, lon: c.lx, label: c.name, src: "Globe", exact: false}); GL.sel = {kind: "pin", ref: pin}; gbAfter(); gbPanel(); });
     acts.appendChild(add);
     if (s.at) { const here = el("button", "btn small", "Pin this spot"); here.type = "button";
       here.addEventListener("click", () => { const pin = gbPinAdd({lat: s.at[0], lon: s.at[1], label: `${c.name} · ${gbFmtLL(s.at[0], s.at[1])}`, src: "Globe"}); GL.sel = {kind: "pin", ref: pin}; gbAfter(); gbPanel(); });
       acts.appendChild(here); }
+    if (!R && c.a3) acts.appendChild(gbRegionsBtn(c));
+    if (R) { const rm = el("button", "btn small", "Hide its regions"); rm.type = "button";
+      rm.addEventListener("click", () => { delete GL.regions[c.a3]; gbRegionsSave(); GL.hoverReg = null; if (GL.sel) GL.sel.reg = null; gbAfter(); gbPanel(); });
+      acts.appendChild(rm); }
+  } else if (s.kind === "clue" && GL.clue) {
+    const C = GL.clue, t = Date.parse(C.at), nf = C.countries.filter((k) => k.all).length, np = C.count - nf;
+    set("Photo clue · time zone", `UTC${C.offset} · ${C.count} countr${C.count === 1 ? "y" : "ies"}`, gbCss(P.clue));
+    parts.push(el("span", "gp-status", "Narrows it down · not a location"));
+    const cn = (n) => `${n} countr${n === 1 ? "y" : "ies"}`;
+    parts.push(el("p", "", `${C.label}: the camera clock was set to UTC${C.offset}. At ${gbUtc(t)}, when it was taken, ` +
+      (nf ? `${cn(nf)} used that offset everywhere (shaded)` + (np ? ` and ${np} in part (pale; rings mark the matching zones)` : "")
+          : `only parts of ${cn(np)} used it (pale; rings mark the matching zones)`) + ". Day and night are drawn as they were then."));
+    const ul = el("ul", "gp-list");
+    C.countries.slice(0, 8).forEach((k) => {
+      const z = k.zones[0], li = el("li", "", k.name);
+      li.appendChild(el("span", "", (k.all ? "whole country" : "in part: " + k.zones.map(gbZoneName).join(", ")) + " · " + gbSunText(gbSunEl(z.lat, z.lon, t))));
+      ul.appendChild(li);
+    });
+    parts.push(ul);
+    if (C.count > 8) parts.push(el("p", "", `…and ${C.count - 8} more in the list under the globe.`));
+    parts.push(el("p", "", "Phones take the offset from the mobile network; a camera keeps whatever its owner set, often their home time zone. Is it day or night in the photo? Rule out the countries where it was not."));
+    const now = el("button", "btn small", GL.when === t ? "Back to now" : "Show the sun then"); now.type = "button";
+    now.addEventListener("click", () => gbSetWhen(GL.when === t ? null : t));
+    const clr = el("button", "btn small", "Clear the clue"); clr.type = "button"; clr.addEventListener("click", gbClueClear);
+    acts.append(now, clr);
   }
   parts.push(acts);
   pn.replaceChildren(...parts); pn.hidden = false; gbKick();
@@ -13410,6 +14198,17 @@ function gbTable(cols, rows, onRow, cls) {
 function gbLists() {
   const out = $("globe-lists"), P = GL.pal || gbPalette(); out.replaceChildren();
   const focus = (sel, lat, lon) => { GL.sel = sel; gbPanel(); gbFly(lat, lon); $("globe-stage").scrollIntoView({behavior: gbReduced() ? "auto" : "smooth", block: "center"}); };
+  if (GL.clue) {
+    const C = GL.clue, t = Date.parse(C.at), ks = C.countries;
+    out.appendChild(el("div", "cat", `Photo clue · UTC${C.offset} at ${gbUtc(t)} · ${C.count} countr${C.count === 1 ? "y" : "ies"}`));
+    const c = el("div", "card");
+    c.appendChild(gbTable(["Country", `On UTC${C.offset}`, "Sun then (main zone city)"], ks.map((k) => [k.name,
+      k.all ? "whole country" : "in part: " + k.zones.map((z) => gbZoneName(z) + (z.note ? ` (${z.note})` : "")).join(", "),
+      `${gbZoneName(k.zones[0])}: ${gbSunText(gbSunEl(k.zones[0].lat, k.zones[0].lon, t))}`]),
+      (i) => { const k = ks[i], b = GL.byIso[k.cc], z = k.zones[0]; focus({kind: "clue"}, k.all && b ? b.ly : z.lat, k.all && b ? b.lx : z.lon); }));
+    c.appendChild(el("p", "desc", `From the photo's own clock (read in your browser) and the IANA time-zone database ${C.tzdb} on this server: nothing was sent anywhere. A clue that narrows the place down, not a location.`));
+    out.appendChild(c);
+  }
   if (GL.pins.length) {
     out.appendChild(el("div", "cat", `Your pins (${GL.pins.length})`));
     const c = el("div", "card");
@@ -13479,6 +14278,13 @@ async function globeOpen() {
       }
     } catch (e) { GL.failed = true; $("globe-loading").hidden = true; $("globe-msg").className = "msg"; $("globe-msg").textContent = "The map could not be loaded: " + e.message; return; }
   }
+  if (GL.ready && !GL.regTried) {
+    GL.regTried = true;
+    let keep = []; try { keep = JSON.parse(localStorage.getItem(REG_KEY) || "[]"); } catch (_) {}
+    (Array.isArray(keep) ? keep : []).filter((k) => /^[A-Z]{3}$/.test(k)).slice(0, 30)
+      .forEach((k) => gbRegionsLoad(k, true).then(() => gbAfter()).catch(() => { delete GL.regions[k]; gbRegionsSave(); }));
+  }
+  if (GL.clue && GL.clue.pending && GL.ready) { GL.clue.pending = false; gbClueApply(true); }
   if (GL.focus) {
     const pin = GL.pins.find((p) => p.id === GL.focus); GL.focus = null;
     if (pin) { GL.sel = {kind: "pin", ref: pin}; gbPanel(); gbFly(pin.lat, pin.lon, pin.exact === false ? 1.6 : 2.6); }
@@ -13658,6 +14464,35 @@ function exifIfd(t, off, le) {
   return out;
 }
 const rat = (r) => (r[1] ? r[0] / r[1] : 0);
+const fmtOffset = (m) => (m < 0 ? "-" : "+") + String(Math.floor(Math.abs(m) / 60)).padStart(2, "0") + ":" + String(Math.abs(m) % 60).padStart(2, "0");
+// when the photo was taken: the camera clock (local) with the offset written beside it, and the GPS clock (UTC)
+function exifWhen(tags, gps) {
+  const txt = (m, k) => { const v = m.get(k); return v && v[0] === 2 && typeof v[1] === "string" ? v[1] : ""; };
+  let local = null, off = null, gpsUtc = null;
+  const m = /^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(txt(tags, 0x9003));
+  if (m) {
+    const [Y, Mo, D, h, mi, s] = m.slice(1).map(Number), t = Date.UTC(Y, Mo - 1, D, h, mi, s), d = new Date(t);
+    if (Y >= 1900 && Y <= 2100 && d.getUTCFullYear() === Y && d.getUTCMonth() === Mo - 1 && d.getUTCDate() === D &&
+        d.getUTCHours() === h && d.getUTCMinutes() === mi && d.getUTCSeconds() === s) local = t;
+  }
+  if (local !== null) for (const k of [0x9011, 0x9012, 0x9010]) {
+    const o = /^([+-])(\d{2}):(\d{2})$/.exec(txt(tags, k));
+    if (o && +o[3] < 60 && +o[2] * 60 + +o[3] <= 840) { off = (+o[2] * 60 + +o[3]) * (o[1] === "-" ? -1 : 1); break; }
+  }
+  const g7 = gps.get(7), dm = /^(\d{4})[:-](\d{2})[:-](\d{2})$/.exec(txt(gps, 29));
+  if (dm && g7 && g7[0] === 5 && g7[1].length >= 3) {
+    const [h, mi, s] = g7[1].slice(0, 3).map(rat), [Y, Mo, D] = dm.slice(1).map(Number), day = Date.UTC(Y, Mo - 1, D), dd = new Date(day);
+    if (Y >= 1900 && Y <= 2100 && dd.getUTCMonth() === Mo - 1 && dd.getUTCDate() === D && h >= 0 && h < 24 && mi >= 0 && mi < 60 && s >= 0 && s < 61)
+      gpsUtc = day + (Math.floor(h) * 3600 + Math.floor(mi) * 60 + Math.floor(s)) * 1000;
+  }
+  if (local === null && gpsUtc === null) return null;
+  let utc = null, source = null;
+  if (off !== null) { utc = local - off * 60000; source = "camera clock and its UTC offset"; }
+  else if (gpsUtc !== null) { utc = gpsUtc; source = "GPS clock (UTC)"; }
+  const iso = (t) => t === null ? null : new Date(t).toISOString().slice(0, 19) + "Z";
+  return {local: local === null ? null : iso(local).slice(0, 19).replace("T", " "), offset: off === null ? null : fmtOffset(off),
+          utc: iso(utc), source, gps_utc: iso(gpsUtc)};
+}
 function fmtG(x) {   // Python's format(x, "g")
   if (!isFinite(x)) return String(x);
   if (x === 0) return Object.is(x, -0) ? "-0" : "0";
@@ -13723,7 +14558,9 @@ function parseExif(data) {
       }
     }
   }
-  return {fields, gps: pos};
+  let when = null;
+  try { when = exifWhen(tags, gps); } catch (_) {}
+  return {fields, gps: pos, when};
 }
 function stripMeta(d) {
   const removed = [], note = (x) => { if (!removed.includes(x)) removed.push(x); };
@@ -13798,6 +14635,51 @@ function stripCard(f, bytes) {
   const acts = el("div", "acts"); acts.appendChild(a); card.appendChild(acts);
   return card;
 }
+// where you upload a local image yourself (the same list as IMAGE_UPLOAD_PAGES in dork.py); nothing is sent from here
+const IMG_UPLOAD = [["Google Lens", "https://images.google.com/"], ["Bing Visual Search", "https://www.bing.com/visualsearch"],
+  ["Yandex Images", "https://yandex.com/images/"], ["TinEye", "https://tineye.com/"]];
+function photoPlaceCard(f, ex) {
+  const card = el("div", "card photo-place"), w = ex && ex.when, rows = [], t = w && w.utc ? Date.parse(w.utc) : NaN;
+  const lead = el("p", "pp-lead"), acts = el("div", "acts"), extra = el("div");
+  if (w && w.local) rows.push(["Camera clock", w.local + (w.offset ? `  (UTC${w.offset})` : "  (no time zone in the file)")]);
+  if (isFinite(t)) rows.push(["Taken (UTC)", w.utc.slice(0, 19).replace("T", " ") + " UTC · from the " + w.source]);
+  if (w && w.gps_utc && isFinite(t) && w.source && !w.source.startsWith("GPS")) {
+    const dm = Math.round((Date.parse(w.gps_utc) - t) / 60000);
+    rows.push(["GPS clock", w.gps_utc.slice(0, 16).replace("T", " ") + " UTC · " + (Math.abs(dm) <= 2 ? "agrees with the camera"
+      : `${gbDur(Math.abs(dm))} ${dm > 0 ? "after" : "before"} the camera clock (a phone may stamp its last GPS fix, so a hint, not proof)`)]);
+  }
+  if (ex && ex.gps) {
+    const [la, lo] = ex.gps;
+    lead.textContent = "The device wrote its GPS position into the file. That is usually where it was taken, but a position can be stale, rounded or edited.";
+    if (isFinite(t)) rows.push(["Sun then", gbSunText(gbSunEl(la, lo, t)) + " at that spot: does it match the light in the photo?"]);
+    acts.appendChild(globeBtn({lat: la, lon: lo, label: "Photo GPS · " + f.name, src: "EXIF", when: w && w.utc}));
+  } else if (w && w.offset && isFinite(t)) {
+    lead.textContent = `No GPS position. The camera clock was set to UTC${w.offset}; looking up which countries used that offset when it was taken…`;
+    const tk = ticket("exif-tz");
+    api(`/api/tzcountries?offset=${enc(w.offset)}&at=${enc(w.utc)}`).then((d) => {
+      if (stale("exif-tz", tk)) return;
+      const np = d.countries.filter((k) => !k.all).length;
+      lead.textContent = `No GPS position. The camera clock was set to UTC${d.offset}, and when it was taken ${d.count} countr${d.count === 1 ? "y" : "ies"} used that offset` +
+        (np ? ` (${np} only in part):` : ":");
+      extra.append(el("p", "pp-list", d.countries.map((k) => k.all ? k.name : `${k.name} (${k.zones.map(gbZoneName).join(", ")})`).join(" · ")),
+                   el("p", "note", "A clue that narrows the place down, not a location: phones take the offset from the mobile network; a camera keeps whatever its owner set, often their home time zone."));
+      const b = el("button", "btn small"); b.type = "button"; b.append(icon("#i-globe"), document.createTextNode(" Show them on the globe"));
+      b.addEventListener("click", () => photoToGlobe(f.name, ex, false).catch((e) => { lead.textContent = e.message; }));
+      acts.prepend(b); acts.hidden = false;
+    }).catch((e) => { if (!stale("exif-tz", tk)) lead.textContent = `No GPS position. The camera clock was set to UTC${w.offset}, but the time-zone lookup failed: ${e.message}`; });
+  } else if (w && w.local) {
+    lead.textContent = "No GPS position and no time zone in the file: the camera's local time alone does not tell where it was taken.";
+  } else {
+    lead.textContent = "No GPS position and no capture time in the file. Social networks and messaging apps remove both: the picture itself is the clue.";
+  }
+  card.append(el("div", "cat", "Where was this photo taken?"), lead, extra);
+  if (rows.length) card.appendChild(kv(rows));
+  acts.hidden = !acts.childNodes.length; card.appendChild(acts);
+  card.appendChild(el("div", "cat", "Search for the picture itself"));
+  const ls = el("div", "acts"); IMG_UPLOAD.forEach(([n, u]) => ls.appendChild(gbLinkBtn(n, u)));
+  card.append(ls, el("p", "note", "These pages ask you to upload or drop the image yourself; this tool never sends it anywhere. Try more than one: they index different parts of the web, and an older copy often names the place."));
+  return card;
+}
 function fmtSize(b) { return b < 1024 ? b + " B" : b < 1048576 ? (b / 1024).toFixed(1) + " KB" : (b / 1048576).toFixed(2) + " MB"; }
 async function readExifFile() {
   const f = $("exif-file").files[0], out = $("exif-out"), msg = $("exif-msg");
@@ -13807,13 +14689,13 @@ async function readExifFile() {
   const ex = parseExif(bytes);
   if (!ex || !ex.fields.length) {
     msg.className = "msg"; msg.textContent = "No EXIF metadata in the file (or it's not JPEG/TIFF; social sites usually strip it).";
-    out.appendChild(stripCard(f, bytes));
+    out.append(photoPlaceCard(f, ex), stripCard(f, bytes));
     return;
   }
   msg.className = "msg okmsg"; msg.textContent = `${f.name}: ${ex.fields.length} fields`;
   const card = el("div", "card kv");
   for (const [k, v] of ex.fields) card.append(el("div", "k", k), el("div", "v", v));
-  out.appendChild(card);
+  out.append(card, photoPlaceCard(f, ex));
   if (ex.gps) {
     const [la, lo] = ex.gps;
     out.appendChild(el("div", "cat", "Map"));
@@ -13821,9 +14703,6 @@ async function readExifFile() {
      ["OpenStreetMap", `https://www.openstreetmap.org/?mlat=${la}&mlon=${lo}#map=17/${la}/${lo}`],
      ["Google Street View", `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${la},${lo}`]]
       .forEach(([name, url]) => out.appendChild(linkCard({name, url})));
-    const ga = el("div", "acts"); ga.appendChild(globeBtn({lat: la, lon: lo, label: "Photo GPS · " + f.name, src: "EXIF"})); out.appendChild(ga);
-  } else {
-    out.appendChild(el("p", "msg", "No GPS coordinates in the image."));
   }
   const a = el("div", "acts"), cp = copyBtn(ex.fields.map(([k, v]) => `${k}: ${v}`).join("\n"));
   a.append(cp, noteBtn(`EXIF ${f.name}: ` + ex.fields.map(([k, v]) => `${k}: ${v}`).join("; ")));
@@ -15467,7 +16346,7 @@ HEAVY_MAX, HEAVY_WINDOW = 40, 600                # lookups that reach other serv
 CONN_PER_IP, CONN_TOTAL = 32, 256                # open connections per IP / in total (connection floods, slowloris)
 _HEAVY_ROUTES = {"/api/webcheck", "/api/report", "/api/subdomains", "/api/wayback", "/api/robots", "/api/dns",
                  "/api/mailsec", "/api/whois", "/api/pwned", "/api/takeover", "/api/tls", "/api/favicon", "/api/emailcheck",
-                 "/api/health", "/api/screenshot", "/api/userscan", "/api/quakes", "/api/outages", "/api/claims"}
+                 "/api/health", "/api/screenshot", "/api/userscan", "/api/quakes", "/api/outages", "/api/claims", "/api/regions"}
 
 
 def _host_ok(host_header: str, allowed: Optional[set]) -> bool:
@@ -15533,6 +16412,17 @@ def web_route(path: str):
         finally:
             _EXT_SLOTS.release()
         if "error" in r: return bad(r["error"], 400 if r["error"].startswith("Unknown feed") else 502)
+        return js(r)
+    if route == "/api/regions":
+        cached = arg("cached") == "1"
+        if not cached and not _EXT_SLOTS.acquire(blocking=False):
+            return bad("Too many lookups are running at once; wait a few seconds.", 429)
+        try:
+            r = country_regions(arg("iso3"), cached_only=cached)
+        finally:
+            if not cached: _EXT_SLOTS.release()
+        if "error" in r: return bad(r["error"], 404 if r.get("missing") or "no region map" in r["error"] else
+                                    400 if r["error"].startswith("Choose") else 502)
         return js(r)
     if route == "/":
         return 200, "text/html; charset=utf-8", WEB_PAGE.encode("utf-8"), {}
@@ -15761,6 +16651,14 @@ def web_route(path: str):
         return js(r)
     if route == "/api/version":
         return js({"version": VERSION, "build": BUILD})
+    if route == "/api/tzcountries":
+        off, t = parse_utc_offset(arg("offset")), parse_time(arg("at") or "now")
+        if off is None: return bad("Give a UTC offset such as +02:00 or -05:30.")
+        if not t: return bad(f"Not recognised as a time: {short(arg('at'))}")
+        try:
+            return js(tz_countries(off, t["utc"]))
+        except LookupError as e:
+            return bad(str(e), 503)
     if route == "/api/time":
         t = parse_time(arg("q"))
         if not t: return bad("Not recognised: Unix time, FILETIME, WebKit, ISO 8601, YYYY-MM-DD HH:MM, an email date or \"now\".")
@@ -16749,10 +17647,14 @@ def cli_main():
             except OSError as e:
                 err(f"Error reading the file: {e}"); return 1
         if "error" in r: err(r["error"]); return 1
-        print(f"  Image search: {r['image_url']}")
+        if r["note"]: info(r["note"])
         for svc in r["services"]:
-            print(f"  → {svc['name']}: {svc['url'][:80]}...")
+            print(f"  → {svc['name']}: {svc['url']}")
         return 0
+
+    if cmd == "--tzcountries":
+        if len(args) < 2: err("Usage: --tzcountries <UTC offset> [time, default now]  e.g. --tzcountries +02:00 2024-07-01T10:00Z"); return 1
+        return action_tzcountries(args[1], " ".join(args[2:]) or "now")
 
     if cmd == "--screenshot":
         if len(args) < 2: err("--screenshot needs an address."); return 1
@@ -17087,1038 +17989,1771 @@ def main():
 # naturalearthdata.com), simplified and packed by tools/build_globe_data.py (see that file for the format). Rebuild:
 #   python3 tools/build_globe_data.py ne_50m_admin_0_countries.geojson ne_10m_populated_places_simple.geojson --python
 GLOBE_DATA = (
-    "{\"q\":20,\"c\":[[\"Afghanistan\",\"AF\",66.5,34.16,[83]],[\"Albania\",\"AL\",20.11,40.65,[25]],[\"Algeria\",\"DZ\",2."
-    "81,27.4,[76]],[\"American Samoa\",\"AS\",-170.75,-14.33,[5]],[\"Andorra\",\"AD\",1.54,42.55,[7]],[\"Angola\",\"AO\",17"
-    ".98,-12.18,[8,54]],[\"Anguilla\",\"AI\",-63.03,18.24,[5]],[\"Antarctica\",\"AQ\",35.89,-79.84,[6,876,31,20,61,22,11,16"
-    ",10,10,8,3,9,15,8,8,7,8,10,11,5,11,10,7,5,6,4,6,5,6,5,5,5,5,8,7,5,5,5,6,6,5,4,4,7,8,6,8,6,7,8,7,5,6,5,7,7,5,10,5,5,4,6"
-    ",5,9,5,6,5,4,4,3,5,4,4,4,4,5,3,3,3,3]],[\"Antigua and Barb.\",\"AG\",-61.79,17.35,[6]],[\"Argentina\",\"AR\",-64.17,-3"
-    "3.5,[222,13,4]],[\"Armenia\",\"AM\",44.8,40.46,[27]],[\"Aruba\",\"AW\",-69.97,12.52,[6]],[\"Ashmore and Cartier Is.\","
-    "\"AU\",123.59,-12.43,[3]],[\"Australia\",\"AU\",134.05,-24.13,[348,7,7,12,7,7,5,11,7,42,6,9,7]],[\"Austria\",\"AT\",14"
-    ".13,47.52,[51]],[\"Azerbaijan\",\"AZ\",47.21,40.4,[8,46]],[\"Bahamas\",\"BS\",-77.15,26.4,[11,10,7,9,6,9,9,5]],[\"Bahr"
-    "ain\",\"BH\",50.55,26.06,[5]],[\"Bangladesh\",\"BD\",89.68,24.21,[74,6]],[\"Barbados\",\"BB\",-59.57,13.16,[7]],[\"Bel"
-    "arus\",\"BY\",28.42,53.82,[67]],[\"Belgium\",\"BE\",4.8,50.79,[29]],[\"Belize\",\"BZ\",-88.71,17.2,[13]],[\"Benin\",\""
-    "BJ\",2.35,10.32,[28]],[\"Bermuda\",\"BM\",-64.76,32.3,[6]],[\"Bhutan\",\"BT\",90.04,27.54,[18]],[\"Bolivia\",\"BO\",-6"
-    "4.59,-16.67,[83]],[\"Bosnia and Herz.\",\"BA\",18.07,44.09,[27]],[\"Botswana\",\"BW\",24.18,-22.1,[43]],[\"Br. Indian "
-    "Ocean Ter.\",\"IO\",71.35,-6.19,[9]],[\"Brazil\",\"BR\",-49.56,-12.1,[341,18,5,7,6,6,7,6,8]],[\"British Virgin Is.\","
-    "\"VG\",-64.64,18.43,[4]],[\"Brunei\",\"BN\",114.55,4.45,[6,7]],[\"Bulgaria\",\"BG\",25.16,42.51,[34]],[\"Burkina Faso"
-    "\",\"BF\",-1.36,12.67,[53]],[\"Burundi\",\"BI\",29.92,-3.33,[18]],[\"Cabo Verde\",\"CV\",-23.64,15.07,[6,5,7]],[\"Camb"
-    "odia\",\"KH\",104.5,12.65,[50]],[\"Cameroon\",\"CM\",12.47,4.59,[78]],[\"Canada\",\"CA\",-101.91,60.32,[15,13,35,756,6"
-    ",13,34,72,97,31,207,7,9,50,36,44,38,79,83,15,19,19,21,95,95,362,7,18,7,7,11,12,5,6,15,5,9,7,8,7,10,7,6,5,6,5,8,8,7,8,6"
-    ",6,7,3,7,7,5,5,8,6,4,5,6,4,5,7,6,6,7,5,7,5,6,4,5,7,7,7,4,4,5,6,5,4,4,6,8,5,10,5,4,8]],[\"Cayman Is.\",\"KY\",-81.24,19"
-    ".32,[5]],[\"Central African Rep.\",\"CF\",20.91,6.99,[60]],[\"Chad\",\"TD\",18.65,15.14,[56]],[\"Chile\",\"CL\",-72.32"
-    ",-38.15,[310,37,6,12,18,8,7,6,15,8,18,8,12,7,7,9,7,6,9,8]],[\"China\",\"CN\",106.34,32.5,[4,5,536,14]],[\"Colombia\","
-    "\"CO\",-73.17,3.37,[118]],[\"Comoros\",\"KM\",43.32,-11.73,[5]],[\"Congo\",\"CG\",15.9,0.14,[66]],[\"Cook Is.\",\"CK\""
-    ",-159.79,-21.22,[5]],[\"Costa Rica\",\"CR\",-84.08,10.07,[39]],[\"Croatia\",\"HR\",16.37,45.81,[52,6,4,8,5]],[\"Cuba\""
-    ",\"CU\",-77.98,21.33,[56,7]],[\"Curaçao\",\"CW\",-68.92,12.15,[8]],[\"Cyprus\",\"CY\",33.08,34.91,[11]],[\"Czechia\","
-    "\"CZ\",15.38,49.88,[39]],[\"Côte d'Ivoire\",\"CI\",-5.57,7.49,[63]],[\"Dem. Rep. Congo\",\"CD\",23.46,-1.86,[115]],[\""
-    "Denmark\",\"DK\",9.02,55.97,[19,35,7,6,4,5]],[\"Djibouti\",\"DJ\",42.5,11.98,[13]],[\"Dominica\",\"DM\",-61.34,15.46,["
-    "5]],[\"Dominican Rep.\",\"DO\",-70.65,19.1,[25]],[\"Ecuador\",\"EC\",-78.19,-1.26,[47,7,7,6,7,11,7]],[\"Egypt\",\"EG\""
-    ",29.45,26.19,[58]],[\"El Salvador\",\"SV\",-88.89,13.69,[15]],[\"Eq. Guinea\",\"GQ\",8.99,2.33,[8,7]],[\"Eritrea\",\"E"
-    "R\",38.29,15.79,[36,12]],[\"Estonia\",\"EE\",25.87,58.72,[27,9,7]],[\"Ethiopia\",\"ET\",39.09,8.03,[57]],[\"Faeroe Is."
-    "\",\"FO\",-7.06,62.19,[7]],[\"Falkland Is.\",\"FK\",-58.74,-51.61,[21,11]],[\"Fiji\",\"FJ\",177.98,-17.83,[13,8]],[\"F"
-    "inland\",\"FI\",27.28,63.25,[93]],[\"Fr. Polynesia\",\"PF\",-149.46,-17.63,[9]],[\"Fr. S. Antarctic Lands\",\"TF\",69."
-    "12,-49.3,[25]],[\"France\",\"FR\",2.55,46.7,[15,113,7,10,7,6,24]],[\"Gabon\",\"GA\",11.84,-0.44,[62]],[\"Gambia\",\"GM"
-    "\",-15.0,13.64,[20]],[\"Georgia\",\"GE\",43.74,41.87,[28]],[\"Germany\",\"DE\",9.68,50.96,[109,10,6]],[\"Ghana\",\"GH"
-    "\",-1.04,7.72,[36]],[\"Greece\",\"GR\",21.73,39.49,[10,7,8,12,7,6,9,10,10,10,15,94]],[\"Greenland\",\"GL\",-39.34,74.3"
-    "2,[516,15,6,4,3,4,6,10,5,7,8,5,6,8,6,4,5]],[\"Grenada\",\"GD\",-61.68,12.11,[6]],[\"Guam\",\"GU\",144.7,13.35,[8]],[\""
-    "Guatemala\",\"GT\",-90.5,14.98,[23]],[\"Guernsey\",\"GG\",-2.56,49.46,[4]],[\"Guinea\",\"GN\",-10.02,10.62,[72]],[\"Gu"
-    "inea-Bissau\",\"GW\",-14.52,12.16,[28]],[\"Guyana\",\"GY\",-58.94,5.12,[51]],[\"Haiti\",\"HT\",-72.22,19.26,[23,6]],["
-    "\"Heard I. and McDonald Is.\",\"HM\",73.51,-53.1,[4]],[\"Honduras\",\"HN\",-86.89,14.79,[43]],[\"Hong Kong\",\"HK\",11"
-    "4.1,22.45,[7]],[\"Hungary\",\"HU\",19.45,47.09,[29]],[\"Iceland\",\"IS\",-18.67,64.78,[105]],[\"India\",\"IN\",79.36,2"
-    "2.69,[318,7,6,11]],[\"Indian Ocean Ter.\",\"AU\",105.67,-10.49,[6]],[\"Indonesia\",\"ID\",101.89,-0.95,[8,7,9,8,13,12,"
-    "8,9,9,7,3,13,7,4,6,5,6,7,7,7,7,60,19,11,20,80,38,98,27,17,7,16,9,8,7,88,5,8,6,5,6,6,9,8,9,7,6,13,5,8,8,6,5,7,7,5,7,6,6"
-    ",12,5,5,6,9,8,8]],[\"Iran\",\"IR\",54.93,32.17,[7,135]],[\"Iraq\",\"IQ\",43.26,33.09,[49]],[\"Ireland\",\"IE\",-7.8,53"
-    ".08,[67]],[\"Isle of Man\",\"IM\",-4.53,54.22,[6]],[\"Israel\",\"IL\",34.85,30.91,[18]],[\"Italy\",\"IT\",11.08,44.73,"
-    "[96,14,19]],[\"Jamaica\",\"JM\",-77.32,18.14,[14]],[\"Japan\",\"JP\",138.44,36.14,[9,7,7,8,7,37,45,23,99,12,6]],[\"Jer"
-    "sey\",\"JE\",-2.09,49.22,[4]],[\"Jordan\",\"JO\",36.38,30.81,[19]],[\"Kazakhstan\",\"KZ\",68.69,49.05,[206]],[\"Kenya"
-    "\",\"KE\",37.91,0.55,[36]],[\"Kiribati\",\"KI\",-157.38,1.82,[11]],[\"Kosovo\",\"XK\",20.86,42.59,[16]],[\"Kuwait\",\""
-    "KW\",47.31,29.41,[6,11]],[\"Kyrgyzstan\",\"KG\",74.53,41.67,[63,8]],[\"Laos\",\"LA\",102.53,19.43,[78]],[\"Latvia\",\""
-    "LV\",25.46,57.07,[31]],[\"Lebanon\",\"LB\",35.99,34.13,[14]],[\"Lesotho\",\"LS\",28.25,-29.48,[12]],[\"Liberia\",\"LR"
-    "\",-9.46,6.45,[27]],[\"Libya\",\"LY\",18.01,26.64,[58]],[\"Liechtenstein\",\"LI\",9.56,47.11,[5]],[\"Lithuania\",\"LT"
-    "\",24.09,55.1,[28]],[\"Luxembourg\",\"LU\",6.08,49.73,[10]],[\"Macao\",\"MO\",113.56,22.13,[4]],[\"Madagascar\",\"MG\""
-    ",46.7,-18.63,[61]],[\"Malawi\",\"MW\",33.61,-13.39,[44]],[\"Malaysia\",\"MY\",113.84,2.53,[31,73]],[\"Maldives\",\"MV"
-    "\",73.51,4.17,[4]],[\"Mali\",\"ML\",-2.04,18.69,[94]],[\"Malta\",\"MT\",14.43,35.89,[6]],[\"Marshall Is.\",\"MH\",171."
-    "19,7.08,[6]],[\"Mauritania\",\"MR\",-9.74,19.59,[47]],[\"Mauritius\",\"MU\",57.57,-20.3,[8]],[\"Mexico\",\"MX\",-102.2"
-    "9,23.92,[214,7,6]],[\"Micronesia\",\"FM\",158.23,6.89,[9]],[\"Moldova\",\"MD\",28.49,47.43,[31]],[\"Monaco\",\"MC\",7."
-    "4,43.74,[2]],[\"Mongolia\",\"MN\",104.15,46.0,[123]],[\"Montenegro\",\"ME\",19.14,42.8,[18]],[\"Montserrat\",\"MS\",-6"
-    "2.19,16.74,[5]],[\"Morocco\",\"MA\",-7.19,31.65,[69]],[\"Mozambique\",\"MZ\",37.84,-13.94,[98]],[\"Myanmar\",\"MM\",95"
-    ".8,21.57,[149,7]],[\"N. Cyprus\",\"\",33.69,35.22,[10]],[\"N. Mariana Is.\",\"MP\",145.73,15.19,[5]],[\"Namibia\",\"NA"
-    "\",17.11,-20.58,[45]],[\"Nauru\",\"NR\",166.93,-0.52,[4]],[\"Nepal\",\"NP\",83.64,28.3,[49]],[\"Netherlands\",\"NL\",5"
-    ".61,52.42,[31,4]],[\"New Caledonia\",\"NC\",165.08,-21.06,[11,7,10]],[\"New Zealand\",\"NZ\",172.79,-39.76,[93,8,65,9,"
-    "10]],[\"Nicaragua\",\"NI\",-85.07,12.67,[43]],[\"Niger\",\"NE\",9.5,17.45,[55]],[\"Nigeria\",\"NG\",7.5,9.44,[83]],[\""
-    "Niue\",\"NU\",-169.86,-19.05,[6]],[\"Norfolk Island\",\"NF\",167.95,-29.03,[7]],[\"North Korea\",\"KP\",126.44,39.89,["
-    "46]],[\"North Macedonia\",\"MK\",21.56,41.56,[15]],[\"Norway\",\"NO\",9.68,61.36,[280,4,4,6,7,5,9,4,6,9,5,12,17,4,5,5,"
-    "3,22,35,89,7,5]],[\"Oman\",\"OM\",57.34,22.12,[6,38,6]],[\"Pakistan\",\"PK\",68.55,29.33,[123]],[\"Palau\",\"PW\",134."
-    "58,7.52,[4]],[\"Palestine\",\"PS\",35.29,32.05,[9]],[\"Panama\",\"PA\",-80.35,8.72,[55]],[\"Papua New Guinea\",\"PG\","
-    "143.91,-5.7,[11,27,59,8,6,7,5,5,10,8,8,9,5]],[\"Paraguay\",\"PY\",-60.15,-21.67,[41]],[\"Peru\",\"PE\",-72.9,-12.98,[1"
-    "11]],[\"Philippines\",\"PH\",122.47,11.2,[56,13,11,15,13,12,10,47,5,9,8,5,8,8,7,4,8,5,6,8,10]],[\"Pitcairn Is.\",\"PN"
-    "\",-128.32,-24.36,[4]],[\"Poland\",\"PL\",19.49,51.99,[64]],[\"Portugal\",\"PT\",-8.27,39.61,[5,45,6,6,6]],[\"Puerto R"
-    "ico\",\"PR\",-66.48,18.23,[7]],[\"Qatar\",\"QA\",51.14,25.24,[10]],[\"Romania\",\"RO\",24.97,45.73,[44]],[\"Russia\","
-    "\"RU\",44.69,58.25,[4,4,5,6,3,93,1201,9,15,46,37,13,21,23,36,10,5,43,7,8,7,11,3,4,3,4,5,4,5,5,5,3,5,4,3,5,6,4,6,9,8,5,"
-    "7,4,4,6,10,7,4,4,5,3,6,9,6,4,6,5,7,5,7,7,8,5,11,8,5,5,5,6,4,4,10,7,14,20]],[\"Rwanda\",\"RW\",30.1,-1.9,[21]],[\"S. Ge"
-    "o. and the Is.\",\"GS\",-31.06,-55.68,[13]],[\"S. Sudan\",\"SS\",30.39,7.23,[62]],[\"Saint Helena\",\"SH\",-5.71,-15.9"
-    "5,[6]],[\"Saint Lucia\",\"LC\",-60.98,13.89,[5]],[\"Samoa\",\"WS\",-172.44,-13.64,[5,5]],[\"San Marino\",\"SM\",12.44,"
-    "43.93,[6]],[\"Saudi Arabia\",\"SA\",44.7,23.81,[13,73]],[\"Senegal\",\"SN\",-14.78,15.14,[52]],[\"Serbia\",\"RS\",20.7"
-    "9,44.19,[44]],[\"Seychelles\",\"SC\",55.48,-4.68,[4]],[\"Siachen Glacier\",\"\",77.13,35.34,[4]],[\"Sierra Leone\",\"S"
-    "L\",-11.76,8.62,[26,4]],[\"Singapore\",\"SG\",103.82,1.37,[6]],[\"Sint Maarten\",\"SX\",-63.07,18.04,[3]],[\"Slovakia"
-    "\",\"SK\",19.05,48.73,[26]],[\"Slovenia\",\"SI\",14.92,46.06,[24]],[\"Solomon Is.\",\"SB\",159.17,-8.03,[6,10,9,5,8,8,"
-    "5,6,7,8]],[\"Somalia\",\"SO\",45.19,3.57,[31]],[\"Somaliland\",\"\",46.73,9.44,[16]],[\"South Africa\",\"ZA\",23.67,-2"
-    "9.71,[83,12]],[\"South Korea\",\"KR\",128.13,36.38,[43,5,5]],[\"Spain\",\"ES\",-3.46,40.09,[9,5,7,89,5,8,8,8,6]],[\"Sr"
-    "i Lanka\",\"LK\",80.7,7.58,[20]],[\"St-Barthélemy\",\"BL\",-62.83,17.9,[2]],[\"St-Martin\",\"MF\",-63.05,18.08,[5]],["
-    "\"St. Kitts and Nevis\",\"KN\",-62.76,17.34,[7]],[\"St. Pierre and Miquelon\",\"PM\",-56.33,47.04,[8]],[\"St. Vin. and"
-    " Gren.\",\"VC\",-61.34,13.09,[7]],[\"Sudan\",\"SD\",29.26,16.33,[79]],[\"Suriname\",\"SR\",-55.91,4.14,[31]],[\"Sweden"
-    "\",\"SE\",19.02,65.86,[10,5,137]],[\"Switzerland\",\"CH\",7.46,46.72,[40]],[\"Syria\",\"SY\",38.28,35.01,[38]],[\"São "
-    "Tomé and Principe\",\"ST\",7.02,0.97,[8]],[\"Taiwan\",\"TW\",120.87,23.65,[11]],[\"Tajikistan\",\"TJ\",72.59,38.2,[70]"
-    "],[\"Tanzania\",\"TZ\",34.96,-6.05,[6,6,57]],[\"Thailand\",\"TH\",101.07,15.46,[7,115]],[\"Timor-Leste\",\"TL\",125.85"
-    ",-8.8,[13,5]],[\"Togo\",\"TG\",1.06,8.81,[25]],[\"Tonga\",\"TO\",-175.16,-21.21,[9]],[\"Trinidad and Tobago\",\"TT\",-"
-    "60.92,11.0,[8]],[\"Tunisia\",\"TN\",9.01,33.69,[42,7]],[\"Turkey\",\"TR\",34.51,39.35,[118,22]],[\"Turkmenistan\",\"TM"
-    "\",58.68,39.86,[86]],[\"Turks and Caicos Is.\",\"TC\",-71.75,21.82,[6]],[\"Tuvalu\",\"TV\",179.21,-8.51,[3]],[\"U.S. V"
-    "irgin Is.\",\"VI\",-64.78,17.75,[6]],[\"Uganda\",\"UG\",32.95,1.97,[33]],[\"Ukraine\",\"UA\",32.14,49.72,[126]],[\"Uni"
-    "ted Arab Emirates\",\"AE\",54.55,23.47,[23]],[\"United Kingdom\",\"GB\",-2.12,54.4,[138,7,11,8,7,7,8,7,13,8,5,5,20,4]]"
-    ",[\"United States of America\",\"US\",-97.48,39.54,[6,6,13,8,28,416,10,5,9,8,11,10,6,5,5,11,6,8,7,5,4,5,5,11,11,19,24,"
-    "10,11,6,14,4,9,10,6,7,4,7,4,8,10,7,454,9,3,11]],[\"Uruguay\",\"UY\",-55.97,-32.96,[32]],[\"Uzbekistan\",\"UZ\",64.01,4"
-    "1.69,[93,8]],[\"Vanuatu\",\"VU\",166.91,-15.37,[9,6,5,8,7,8]],[\"Vatican\",\"VA\",12.45,41.9,[1]],[\"Venezuela\",\"VE"
-    "\",-64.6,7.18,[7,117]],[\"Vietnam\",\"VN\",105.39,21.72,[6,126]],[\"W. Sahara\",\"EH\",-12.63,23.97,[26]],[\"Wallis an"
-    "d Futuna Is.\",\"WF\",-178.14,-14.29,[5]],[\"Yemen\",\"YE\",45.87,15.33,[40,7]],[\"Zambia\",\"ZM\",26.4,-14.66,[67]],["
-    "\"Zimbabwe\",\"ZW\",29.93,-18.91,[36]],[\"eSwatini\",\"SZ\",31.47,-26.53,[11]],[\"Åland\",\"AX\",19.87,60.16,[11]]],\""
-    "p\":\"5BTWCzADDgsiEBAJCBIcAgAMHBYOBQIPDAAFHQgRKA4KCBQIDAEBBRwGDAAKBQUCDwUIBRMFJQAhAycZAQEOEwINGRkGBwELDwMdAg4bHQsJFQIT"
-    "EQsJBhEAFQsGBQsDFwATEQMbAgUDAysLGwALBRUEKQNBEiYqBRQhBAIeCyAOEg8GABIGCAoABQgODgAQBg4OBRAADAsQBA4IBBAiBhQODCAeBAgMhgaKDQ"
-    "EMEBQEBQoCEg8AIwgLCgEECwkFBQ0NAwQHBwUHAgUODQYHCAYAAwoEDAASBgoABtgCxgsAAw8NBgUDFQYXBREdGQAJChcOBwoTHBMSRwcFFCMENwURBhsP"
-    "CwMHGB8KHQYDDAIgCRIfsQFpQTVnEwUGBgoDEh0IBwgRBAUIEQoADOEBlAGnAWQAOBIMLBgUAQYKKgYUFDQUAgQJBgQUHgYGCEACAAoIBA8OCRQDOg8OFg"
-    "QwGhAADgwmDjYEDggiBCYAFgkwEhIHDAIBBhwJrTW9BAECBAIGAAMBRKQNCQEBBAICBAIGAQIBigS5ARcPAhkLAQASBwwQEBAGvgexAwQVBTcCB00AAoEB"
-    "BA0yKU8NGQANBDkEFRCvAQATDg8EFQkfAQIWASIKDhZSEhoQDAgICBQCHiFQDg4CDhc4Cw4HFCQKggEBCgkCEQoZGCEQABYGIAAIIA4GHAQADzAABDcDHR"
-    "IfACECAwoGNALXE9gFBQEAAgQCAgCjDvMSEgUEAxkGBQAAAucR5RMIBwEDCQABBgsAHwkXEQUACAMDAQQFHQYDCQsGKxUZAAQHDQAHBRAHCQELCxIHMgYC"
-    "AQcDCQAEAwUFDwgJAwEHDQoXAQEBCAsDAxcSEwEEAxEJDgcLAxkGBwcEAwkDCgMbAwQJBwkGAwcFHgQCAxcHEgEJBwQAKgUBBgoEJgIdBQEDEAMDCSIRBg"
-    "MCCRIJAQcHAgcDEAUUAAcHCwECBRoCDg8nDx4ECAMBBS8HPgEBDxUAAAUeAQYNEAICAwUJEQQNAysGCAMGCRYBDAULCRECCwUgAR8HKgIEAQsHMQIQDRMF"
-    "DQgTAgAHGwMWAQQDKQUoAQEDdxV1DSMLPwOJAQZNAQMBBgUkDxQFdAcBAxcJMwnnARInA6YBFwMHCwNhAVsQLxAEBRIJEQABAQYFDgVADR4PDgACCA4Cng"
-    "EFBgkTCS0DTQA6BUgCHAsYES4CJANeCiYLLgASB2gLgAEFCAEPAXkBOgNPAwwBAgEDBQgDIAGuAQZXDSIRHAAAAw8JBgFOAZQBJkgMhgEIsAECCAcRCzoA"
-    "OAhkKmAMPgUyBhgKogEIDAY6BNQBBhwEBgQjBOEBBgkEAAgDBg0CXQUvBlEOAgwcECYMEgw8DBYAfCC8ARhwAiYIKAEwBBEINCIoBCADLBIBBD8BAwIOBB"
-    "UEAggiDjoABgQLCiwBRBAWFAEGLQYHCBAELAkOChIGCwYEAigHGBMmBAQOCQoEBEgGDgUTCwAHjAECGAUmCAYDBgsIASwSNgrcARQMBiADGgpIEx4BMhYL"
-    "BhAACgcUA1ACGAYIAQQHOAUOChYECAMFDQ4JQgIMDg4KGgkBBxwDEAQQDAgAEAUABQ4HRgOMARw4AjAKCAQIDAMIDQ4ECCAIHgEAAxEHAgMgAB4XMgIUBR"
-    "wCLA8BBiIWBhQOBlgSFgqKARQDCAoGIAMJBxAHHAIGCwwIAAwWChMCCQYgBB4JFgABEAcCAQYEBj4SRgZCAyoPGgMIBQcDIQIOBxsNDgEYCCQCLAkUCTIE"
-    "WAkoBroBDzAGBAMBBxAPEQsEBwMBBAkdAwADDAcDByMAJQ8cBSoCCgMBCQ0NHw0XFxUlDwcgBRoIAA4SCi4GRh4GEgwOKBACDBQKGgQYBSwCEg5EEhwQAg"
-    "oUCHYUNAQIBigOMAFcDkQAXgxSBx4IHAU+BhgDFgYYBxQAPgwUEDIEtAEXGgcOAAoDKgUuEAAIDAhYDBgFGg8mBw4HDwsxBQMFBgNqEFADPAgzDQoBXgoc"
-    "CkYKIgMYDBICIAUICRwLJAEgAhQYIgoyAUAGHgcEBwQAJg4wCyAEJAeUAQkeByoEBgcSBAoFGRkCAQgBJgoiAiINAgUDBQwDNgNkBAQBBA0GAQoEPgUYBA"
-    "QQBAJAG1ALEgRKCw4JAgcSBRAHDhUgBwQECxQaBhwLGgEQBn4LGA9QEQYIBgIQEQUDEwAFBQMLDAIBB0UGDgUqBwsLEwUZBjEDGwgQCSIHGwUtAQoFHQUH"
-    "FA0AAQUKDwcDGBNBAA0GCQcVBwENBQM7AzQDAgUWCQ0LDAMCBwUDBAcLBxoDFA0ABwYDDAEAAw4BAgURBRoDHgoKCTgHBAMDAxUADwY5AU8LJw4FAAAFEg"
-    "0rAA0FBgkZBQ4DEwMCARQBBgNHCwcDVAEFBQ4FFwESAwALCQV+HQQDZQcGA0QBRgheEQgHDAEUBBQDDQcXABIDdgMiB6wCFRgFAOEBv3AAAOIBzAIHqAEL"
-    "tgEBhAILJwwiAtUCEjgEJQYcBgMCOQhZATUOwwEWBwQwAzICiAEPcAIcAxIFNgQkBW4BUAgQBBkEWgZiFkMUHgolCFUIFAbSAgoEAi0GAQQlBBEGEAhMBA"
-    "UEDAIBBHEOKQgBBl0CPwwNBAoEPAYQBnUCKQoHBgoMAg4IAiIFJgY4ASQDEgVGAVANPg4XBAMCAggyCRgEJAkSAgcIDAIRBgwEAwgpCkcAKQY2CnILJQwE"
-    "BAwENAIuDDACPAkNCDwOVAQmARAMJAY+BUYEWgVwCNoBAUoENgp+AxgYLAcJCRADFQcHDWAIBAIHCAQCAwoYAiQFAgcBBQkFIwsEAVQAagVECkgAOAEaCV"
-    "wECAQHAkMMEggDBi0AERQpBAMEAgYQAkQFSAY9CmECExQMBB4BBAMJAwQBqAEASAsuBCgDOAZOBRICCAYBBBQGEgEICA4AGAMNCwYFKAIYBSgGIAtwDSQE"
-    "BgQDDgICIgUJDAYGJgUWBwYHTgIEAw8JBAFGCDQBKgqSAQxCDA4KEhQXFgEUBw4bHAEOCQgWBCABEAoBBA8ICgQEDAoIDQoKDAgGIQACEhIGBgsMAgQDAB"
-    "gIBBYAAggBBAYGEgIDBB4CBQgIAQAGGgQJBgAEDAocAwEIFgQCCAoDGAYWDAoKNgoaCjoMDACPDs8YPAAGAxgbAwsbAwoDAQPhAREVBa8BAQcEAAgmEiwB"
-    "TBoEAgMEDQIKCAAGCgQFAggILBZaCloJIAkBCTUFBQPVEo0ZAw8dB1EEEworBWMSDgQQB64BAhIEDwIDCBAAAQQeBh4BBgMDBxQD8RXPFQEDEAAMCwwTIB"
-    "8CIwsNGQ81A0cAEQILCA4ETAEaBDkACQYiAgoGJwQVBhcJIQIKBREFHwQXCAIICgQcAwEICAIeBwQCBwYGBDIBHwYBAg4EKAMUBiACFgcBCicECwYGBBwI"
-    "HgEdCh0BGQYFBgYUDwgECAgCOgYMBdMeuxYBBwoABAgIAAYDBQMKAxQOHgEHBRsFOAYADRMBAgVdApsBEgYETgYQBzAM1SWFFwwJHQUABzMBGQQIBAUEDA"
-    "YdBA4IvSfzFhgDFAkXBSIBEgQUBQMBDgUBBTECLQwNChcBCQoIBtkx9xgxAT0GSQoXCAYKJAwiAWwZGgucNJMYWgchBysCGQcVDhIECQYEAhQA2wn3GAoC"
-    "AgQwCR8DNwYHBAwEzQrjGGkAKgj9FfMYNQYDBA4MngEgHgFjHxEJAQWJEoEUDgQMCQcDBAEPAgcDAQQJAQMCDAIFBgsACAgQBK0R3RMQAQIDAQEbAhUFAw"
-    "QSCI8SqxMOAxMBAQMJAAMDEQIMCN8TkRQDAxIAIwsTBh4SCgG9E48UCQMHAAwKAwYGBBAFBQefFYkVHwsNCh4aFgoGAwkFAAcKAxUHgxeJFgYBBQMrBzkF"
-    "CQYKBiwECAYOBwgItxflFRYHBwctBAQGnRfrFgsHDAUHBTUKBwggBBEGDgQqAwYDvRzvFg0ABgwLDA4CFAEABQMBBAEABbI0tRgJAysBBwIDBiIDGgjIH8"
-    "MUHQQMCA4ADgWyCP8VEwENBAEEDggMAesBhRYJAQsGFAKDAYUWBwIOCA4ABAMBA9UUgxlBFkgBEAUEB4EV6RgzAAoGGAQaAQcDnRGPEwUBBQYCAh4BuRHt"
-    "EwMBCwYUAgID8RGVFAcAAAQWBAMDwRHbEwsBCQQEAhIArxPjFQMBAwoNDAwAEgcAAwMB9xLFEx4BDQUHBhkDAwQOBL8W4xUfAgUEBAQQANkd2RYFAAACGg"
-    "YEBdUg7RYNAQUCAwYIAq0lkxcNAAoEBQgYAAwD5SenFxUCBwQBBCQDBAHPMvsZKQAdCjgBHgWRMr8ZiwEIHgQeAKAzsRcJAgAEEgSKNf8WBQEHBAYGAAIG"
-    "AgYHwjONFQUAAQICBAAGBAMEAQABmB7RFA4AAgMXAQMABASoILkUBwADBgsCAQQGAAoBAgXoGvUUBQENCAIEEgEGBbIVyxYBAAICCAYEAAQBAQPAFokWBQ"
-    "IHBAAGBgQEBQYDAgOWD+8UCQAAAgICDAAGAQEBiAXvFQEBFwgOBBoCeocWDQADAhgGAgEBAXWfFg0AAwQAAgYANPkVAwUBAAUIAQQSAgIDZY0WEgEJCRED"
-    "AAYHBhUGtgGDFg0CBQYSAgQDtwaLFwEJCgUDBwsCDQwjAiQGEgwIAYMF2xYHAAUCAQQGBPMDxRYHAQkGAgIEAI0K8RgJAAgEEgD9EosWBQADBAICFAABA/"
-    "USmRYJAAUEDgIEA8kUyRQNAAIEBAAABAQEDAAAAwUBhRWVFQ0AAQQUAgQBsxb5FQoABAEHBQUAAwaLF/UWBQADAgwIDAC9JJUXGQIoCgoB+SinFysGEAYe"
-    "A7Et0xcjBhAC5y2FGBMBAAYiAQQBty6HGBkAAQQgAdUu+xcqARsDEQT5Lv8XFwIaAgQB6y3pFwcAEwgSAe8t+RcDAREECAIKAP8ulRgrBBQCjTCBGUcIBA"
-    "TRLosYPQQmBK8x0xknDC4JoxOqBQEBAwABBAQCBAH/EbcJCQ8CCQkZAgMHCwIpCQUFFQYVBQMKDx4LEA0JFQwPEAMBFRkfBQ0ZDUEPMQUdAhMGAhEKAwUB"
-    "BAEBDwUBAwsACQYHBQkVBxkBMRAHAQMLBicSBQAFBgEMAgIGBwISBAYHAg8RBxEQEQUDAx4HFQkPDQAdAwcLBQANFQIdCxkfBA8cFSYFBAcBBxELDAAGA0"
-    "EnCQsDFwMFDQMPDgAHDQEQAAgFFQkHEQcHBgIGFQ8BFAMWFz0MTwIAAhEOBAoBGAUEGQUNGAIOBQgGDAwABAwSCAAMDAoHDgYQEgwBDgoIBxQKCAMEAAoK"
-    "BAYKCQoRBAAGIAAECAEEFwIADAQGBxgGBA8KAh4OCAUQASYKDAMIBggBDgYCBhoWDgsiASQGDgwEDg4AFgUKBgQOIggEAiQLBAQMDRwECgcEBQwCCgIGCA"
-    "YGGAgCBAYDBAMgCAgIHBQUDB4WCAsUCAwHGggQBQoCCAoKJA4OKgcIFBgOBAYMEgseABAFChcSICoCGhcKESQbLg0cETITDAsEBxUZAxEPEwAFEgJECwwK"
-    "EgMKEAwCDAwGDgQcGAAOGQEZBQcTCxMFCQsZDQIHBwIpMbkVkREAWBARBwIBBw4BBgkcEyoTKgUJBykFGQaVFIsRHgEhBQMC/g20DBEOGQQDDgYICRA+CA"
-    "gFBQEWCQcHFhMBBQsAGA8MAQUFCgcHAAQLDwADDgkGAAYLAQsEAwbrFfIDAAEBAgMEAAIEAdAm8QMBAAAC4CzdAwMNDA0IHwELCBcIAxQICAkaEQY5DBMG"
-    "AAodAxcMCwIRHg8KAA4NKBUGBwUCAQUUFQoRCiEEAgYFAhAWDwIIBgkEIQwNHAsMEwwHCA8KCQAJCgkBMRQpAA8JGQMXBxkDIw8XAw8LCQABDQUNFwUDAA"
-    "0HAQYBDxEBEwkHDRkJJwAbEQc/BykbGQMGBQQCAQsJDAcBBQoPBAYGAQYHAA0JCQYIAAgKBwgTCQoBKxcrEB0GAwUHAg8KFwgXGgIYAwwfHgoEBAMACB8J"
-    "CwIMGAAKDxgPJx8DBA4QAAQeEhYDEAYEBxQABw0PBxEfDxUXAg0FBgUDFQ4EBAoDCRoLDAcQDwQHEAYAAAgXDhEAEQoVASkUDQNJA0EVNwEtFxMDDxcNCz"
-    "UDAwYZAD0DDw8VBR0TCwE1AhMIEQ4VCAAeDgUOEgA8Fy4JOBsqAx4hLgQBAgYKEQoCAAYJCgcQAgQKCQALBgYGCwQDBAQAEh84BBgKEgIUAwoMHgQCAgEA"
-    "FwoGDBYeDBYSHBAcASAMFgYOChQBOBIODBQgFBAHFgQQEg4KDhgpAhIKAQAIDRAGBAEIBgAEBwgGCgUSAA0EAAYIAgIKBQMDCAIKBAAGCg4HAAYFAAEGCA"
-    "YMAwUQEAgCCgIBAQkGBAQFBAQCFAgFBgYGBQoIAAYEAhYLHhsFFwQEBAEBChAMEgUGCQIMEAsADAgACQgEBAsGDBAGEhAKAwYACAoKCAIACAoDAAgSDAYJ"
-    "GAAIBAYDBAYIAgECABAFBhECCQYGBAgDCAQOCwoECgscBRQHDgIMBwYAHA4HDQwABAcGAQAMDAgCBw4HDxECBwUJBQQNBQAZFR8CBR4TBAUQBQQHCAAcDR"
-    "YRHgcKESANEgQOCBY2CigFGAQMBQ4IFgEMCAYEAAEIBQQABgYOBAEILAwKBgEBAwwRABPsL4UIAwgCDggIAwgEAgQLzCuVBQEDCwMABAYIDAIEA9wqpwQE"
-    "AQIEAgEFCQIDBgEBAxUEBAIBDAoG4ijTAwYDFQAABAYCAQYGBugoxwMQAgoGDAkXExEOBRCwI5EIAQEHDAEKAgCAK5ULDgAGAxEBBwUJAhEBBwYEBhwGCg"
-    "CeL6sHBAEAAQIDAQMHCgAEqi3fDAoCKA8QAgYBBgYSAAYGCgAEAgoBBjUFBgAEBwsDDwQTBwEFCAYCCQQDBwUKAQ8JAgQFCQsLBBMBAQYIBA0ADQ4LHAoJ"
-    "AgYFCAMBAAgTGAMQAg7+LMMMAwgCCAQEBAECC6AutQwMCQEDAgEHAwcKAAQFAggEri7LDAQFAQEBAAECBwADAv4C4g4ECAUCCgQSCQABBgIECBABCAMuCA"
-    "AEFAEMBQIGBQICCAcIAgIWCAYKCAEECAoFGgAIBgQKKgkUAg4DAgMDBwwPAwsZAQwDCQUADw8FAwUpAw0HUQoNDAAGIwMLCRMEAwYHBRUIgA6yDAoEBAca"
-    "AAEFCgUEDRcEog+CDAkBFxIMBgcKCAYLDBMHJxcDDAgACQgGBgsCFxAMAAIKEwwBBAgIFQoGAgcGDAYYCRoDBAgRDgoKDAMWExQDGBAGCgQBICcOBxADBg"
-    "cRAA0DCRcCCQcLBQQFC6EYygcDAwIBBAQCAQILAQMHAAMMBQYMBJEYjAgFBAYGABAJDBECEAAUDQAHAwPpFtAGAwcVAAAECAQKAQgGpRjcBwAJCwUDCAsG"
-    "CAABBAYSBgPDGK4IGAEhBwkICAMICJcX+AYDAAICDgwDBAICBAIABwMH+Rf8BxQNABMFBgQAAgwHCBEGBASxF5QHAwYJBAIEBRDoD4wIAQMDBgAMBgDqG/"
-    "QGByYEBgkCAggHCAYYFQoFBgYKBgAGDBQCBwoJAg8ODhIDBgICEgsEAAEGBAAICwYDCAAECAYJAhkYBUAAEgkJAAUTBwcVAwcRBhUGBAYHBgIIGgwACicG"
-    "NwsGBQMEFQkOBzABAQsYCwkJAQsSARYBBwsCDgcFEwYPDRMHAgYKCQUBBAQOAwEDDwkJARYADwUHCQawHPQGCwEIDAcUBAAKDcsSjAQAAQMCAQIABgIABg"
-    "X2CaQQGQANBwcLBAkDAw8KHwMJCg0HFQYTAwACDwIFBjUGOQENCQsCAwUBCAQOEQocEg8wIAESAgQIGAYCBQoAAAQHBAwWEgoMAAgEDQQGDBIIFgEUDhIB"
-    "CgUKAg4BAQUGAx4GGgsDCQgJBwkOBQMFDgsSBQMJHAMABQoFAAEVCR0EBQcMCQIRqgGIECACBgUaBQcLGAkBAwYBAAUJBwMCCQkGCQMDCwEZDAEOCQcNAA"
-    "EMEQIDCA0CBQoJAwkIAwgeChoF7RvIBQAGDgAOFgYBAQMIAAIDBRkCAwMhFx0NAED4AQgECRwCAABSBwwBGhUOAA4EDBYSFgEOEgAOEgggGwMLCAsGEwMH"
-    "BQMCBQMJBwMHDQMNCwEBa50UjAoBAQEABAICBAIA0hzWCAEHBgMKAAQFAxExAw8GFwcbBgsOHiIUCg4BAAUaBQoGEAfbFbsFAwwYFgEGCAYNCAcUChAHDA"
-    "AGFBoHEgIgDBAjPigFDAQKDA4ADAwgFDAIBBEFDQYTAwkQHRQJBAccAQ4HDAIMDRoFDA8cAhgLCjMNAA4PAh1KAQUPBBUQCQYADhsLGwQFERsMCQkFAw4j"
-    "FCMARQ0VIwATDS8HCikBER8JGA8GHQARDAULDQMTFxMDBwQLPA0QAgoJCgIEAQgIBgUKCgwTEgUkBwSGBoQOCRUUCw0DCg0VAQQJBwIHAwEHBQMECwMDIR"
-    "ACAg0MAQYlGgcQDQoCEhQHCggOBCQHIgAIB/IHxwUABRwnCBcqFQQPEAEBEw4TKgkABwwHBwALCxkHERMZDwkZEQ0TBQshBQMbAw8CJRIJAAkFCxsjGycC"
-    "AQ4GDAAKDR4RDgBwJgAAlAFaDBARGhIMAQ4K1BanAgEBAQQBBAQBAAMABAAEAgHzFDAWEQwCDggKCw4QJBIIEBYIAgoZBAUsERAFDAgFEAAIBxoAFA0GEA"
-    "wGCgEOBBQMDAIODgMMBAAUAgYFBRUSBQEFCAsLDQUjBA0GAwQTIBUOBAAGBgYMAwIGEAIKCgoCCgMOAhYDAggJCAgKCAMeCA4JFAkQCgoDBgQEBQwADAoM"
-    "HiQsCgcUTQoLFAcCEw8LERkVCxsxGQccASoaCB8MCRAGDAMQCA0jCAYKGAgCDA4KAwQEAwQACg4QFgQGAwEECABIGwQNCgoQCwMBBgIECwcHBAMICAIHBw"
-    "cDGQoKCBQGAQMLCggUBAIELg8OAhAFKgQUATohEhMQDw4DBgcWByoBDA8SRQUrBxURFwUFBQAABRMZFQsNFwEGDSEVHQkDAAgHBgUHBAMNGwQAAREEAAMX"
-    "Bi8LNQITExUFMwcHDx8PDQUNAwkCExsLCwsCBwMFIwAHCAEJGwMIBAUEHwUABQQBHw0DBxMAIxEtHwIDCQkABAcCAwcJBAIFDAMJCQIDAAkFAQglASMHEx"
-    "EJExMVKxcfLSEACg4EEgoEEAYAAggKCAAKBAACCBEDCwwGCwUPAQQFERELCRMCCRMnGxcHBAAUEBARDgUOEQgPDhUIERIPCQEMHxwJAQMFDwQaGCoyCAEB"
-    "CBoOCgwUBhQMBggCGg0aFwAOPg8KFQcHAgc0BwwRBAcGBwULACkIBioLIgwGCwoSHAMGDBwNHAUADwoDFgYQSQIBHg0QDgAJNBcMGwELEBkGCw4LAQ0IGw"
-    "IDCBMKDx4ECgUUBg4DEi8HHxMLCw0ACQsLAxkGNwEAMAQOGxMlAQcUHwQKEBcaCRAEBgsKAgYKBAEQGBIDDgoSBBYqGCQGBggQAAYFDAAWfAkcDw4AHhgG"
-    "DAMFEBUAABpCAAEGAgYKCRYODA8AE8EPCRYEHAURKwcDAwQDBwkEAwcHAwkEEQMJFgAEBgIHCAYaEAbFDwoCAQcHEQIECNsPTgMBAQABBgAEBAACAOkPBQ"
-    "sHAwQCBgYCCAC5DwMJAQUCBgQIBAYD4Q8GAAUFAgAGBgYECgAN1Q8QAwEBBgIECAIABZkQOQMACg4ACgYIDAQEAwUNlxTgBQMAAgIEAP4jxAEECQILBwIB"
-    "CAAM+iPEAQsHBAsHDRcWDgIYDuAIjg0RAQsIGQULCQcCAg0JAxkBEwQJCD8HBBAFChMMBgYBEAoCDAwTDAMSDAwOBQcFAgNoBxwOJAY8DwUNCwAHBwERDw"
-    "skuAMPAR8IDQdXAgEPBAcEIwEDERQXABUJCwILCgUMDwgAGAoOARIYCgoKAQwKBgMMCAgIBBAHCgQCDgwABAwKDBQDBgwKAioWIgUBDwoJAgsGCRgNBwAA"
-    "CxYPFAIGBQADBQMOEQMHCwsVAsYJXwMRDgUACQ8NERsJBQsABxgAIAcKAggOBwwABgQEDgYBDATtB6YFBQABBgoEAgACA6kH2AQBAwcCAwYCCpMHigUGAQ"
-    "IBAAMDAQUCAgTMIcwEBRUKGwMPAhcFBwcCCQcVBQAJDwIFAwANDAkACQsCAwYNAQMDCQIABwcFDwUXCgkDAQQGCgUKBwkHAAAWDxoADgkIByQKAhQaFAYy"
-    "AgoHBgQGCQgCFAkCBgMMCgYKBAwJBgDWAr4BChIIHCAiDgoCAwwABAYQCwQLBgAKBgQMCggDBgoOChwGDBAIBhoKBAIUEiAMDhYMAhoDBgsEBRwQAxATCh"
-    "kBHQQRBgsODTcACQsOEx4ZEh8fOQsJBgcBFQYZDg0ECQMDKCkGGQUJBAsDABEKGwILCDMBAwRBAgcAAAU1AAcGBCYJDAQCAwADCAgCAQgHAAEFEQgDEgkE"
-    "AgMFALkp9hAOAQYFAQMNBw4CAg4UBA0jEwEJBAwCDwYJFAIGlSnQEAQLCwAUBwUDDgcBAwYAAQUlGgMGBAIPBt8n6g9EDRodIg0UFwQEBAkJBTMOCwYMCg"
-    "IGBQcVAQ0GCAQLAgAGFwAACBACDwINCgcBBQoDAwMEDwABDBABAggXAwsIAgQQAtEovBEBCAsADQohCgcAAQgJAgIICwIEBC0wIxQFCBMIAwwRCB8HAgEH"
-    "AwULIQkFDj8iBAoXAAkFKQQA9gJIBTYPaA8HBhEEAAIMAgsCCAgQAAYGHAICCBQHCQkoCAoIFAAFAgICDgEoCBQKHAEKBAYDAwMvDSsDDwkNARsNAgMGAQ"
-    "MEHAAFAgIIIAgEBhIAAgMKBAQJEg4QBjAKCQUEAwgCFg4YBhEGBgYeCRYTEgkeBw4EBwgGCBIGCQISBAQBAg0MAQ8JBgMgAg4GBgooACwFIAk0BUANMAEH"
-    "BBICIAUqEQUFGQAPAwsJDANqAzwEJggQCRgBCAsKCBgNBAMDARMAMhsRDgEIGAEHBgICCQYDCgsIAAQIBAEGOAYABBoMGwMFBScABQEABRMAEQYQDFYMEg"
-    "EMER4FBgcqAi4NHgEsBj4DFAILBgIEHA0UAwwGAQQVBhEDCwgEAgkIEgEQBAUEFgAQCRYCCQkeCA8dCAkSAgMDEAEABScCGBECBAsKGgAGDA8UCAocAjQW"
-    "BwIBCgUEBwcVAAIEEggFAgAGGgQHBQIADAYDAAAEGwEPCAUBLQgXEAAGCgYQAgMCBAQNAQsGBBIQBhQBBgYRBBoMGAQMCRYAAAMcCwYLAwcaBwwNDAIIBR"
-    "0CBwUUASMPGAAQAxwECQMqAwsABwcNAhQHCgcBEQwHDgoKFA4KCgAoEQgTEwACDSYdIAwGDBIKChgIBBoACQQKCBUIAxgwABoFNAEPBRIDAgUiAQIDFwcW"
-    "AQYDGQsZAA4LCAIBCR4RBRFNGwcCDw4LAgICCwQLBAkFDgIWCQ4PAAMRBA0DJQ4rAQAFHgktGQ0DEwAfDicKQQAOAwICLAMmEUwFAAUJBx8ZGwcPBAIFEQ"
-    "QHBgkBCAcLAgYHBQMZAy8IDQA1DgYLDAAFBDIJCwUYBi4PAw0ZBSMAEAcXAQcFCAkZCAwFBQULAAADCQAMBxcJAAUHAQIFERUJAwQDBREAGwUHGg0BDwoS"
-    "JAAeOQ0PRA4UAUYPHg0YEUgPFAkFCQwILgA8CQgJBxUKEQAVBQccFwAFCQMQACARCA0PCw4IEAAeFQ0OAAoICAgCCgUGCQYMCQoWFAsQAggHCAcYBggFBA"
-    "QCCQQEAhUUTBoqHAgUABwNFhkUJRACChwUAwQECBADBQQGBAIICwQGAgkMCAQLBAgIFwESDgAMCgQTDAUSIAo+CQQBAwESBBwHAAQmCigNAgEDBwoCCgEI"
-    "BQUDDgQIAwcFCAEDAQ4HLAMMBwwCBAYGAQIFDQ0EDycBJAUGBwMNDgEHEQMBBQYNBw4BFggWAAwFBgkDDRsJGgYQEgQHBQUMCgIPBggiDA4MCgUEBwQEBQ"
-    "oIAgECCAQMAgsGDAQDBhIBDQYBChABAwYOEgwDBAMNBRICBAMBBwgCDAsHAwYDCgIGBRUFHAABBwoCCAkbCw4EGAAHCREHHgYIBw4BAAsVAxgDAgEFAxoJ"
-    "AAstBB4JBwUUAQkDDgECBQUBDgUOBAgHCAIBBQgFDxEiCgIDCgAPDxgQCgEICxADEgYEBxIDCwcdBQcHLQcNCQkCDAUJCUQeHAQNAAAEJAEKDQ0HBgUUDA"
-    "4AFgsGCQMHBA0TAxYDAQMHAg4HNR07BT8pPwUHBh8CZQAxAxEHDxklBQQBHQsbGTUKMA0HDTElJQkfDRMRFQkJAg4HORcpGw0PUQELBQoVBQMvESkFLRUJ"
-    "Ag0GAwwEBhQMECYPSCkSBggFBA8ABRIPAwkIAwqLATgpCzMEBQQXBRMKDwADBhMGGwEjCAkWCwIADdEIAAMCBwEFCgwCAgQPAQQOBQkHARMIAgYIBQgECQ"
-    "IAEAMCBAUFBQsFEwoJEAgKAAgHDREAAQYDBxECDQQWBBcABgYFAAAIBQUPARkMAAgMChwEGQANBwUMBAgDAAIIFggWDRMQCgoBBgEHHw8JEQkODAYECgsH"
-    "CBYLAQUMFwgBCAwGAQUOBRAACAUJChMCAQgIBA8ACQcBCQsFDQwRBgwSEAQRAQ0IBAogIAUAAwQBCQcJpyLKGBIFAAUFAZcBAmAQwSK0GCIBBQMrAx4FAw"
-    "cTAUEDHwgCBAcGBAQkBI0klhgCASEFFgcRAQwHKQUBBwcBHQQIEAMAIwsIBQ8HFwgFCQgDDQUTABEODQcbAhMDCQICBgsAFAoiAmIiWgIGAg0CFgTrIeIX"
-    "GAELByAEDAcABAgABQYGAioBBgkRFSsHNwAPBJEBGS0CFwYFAgQCOgwwABYKZwcFAgAGEAYVAgUHDQIGBQMBFQMPBA0FHQgrBA4ILgImCDMDGwIOBEgGQQ"
-    "IEAgEEEAQ4AScECAgYAiABEAksACIJBwMUARQJTgEIBAEEIwoQAgAEIQwmDhQCEAEHBRYNCwXjI9gWJAIMDBYCPAsDBRUHCAE8DgAEDQQDBhoAMhEWIRAB"
-    "FAoPChUoDAIFBAICPgUsDxQfFA8CBwcJAgMkDxQFAgYqDQwABgUSAAgNBQULAgUGBQUXBg0FAgMBASEEEAcBCRoMDAAGAQEHCgEBBykHVwQBAgYGLQIHAg"
-    "EICQIfESMBKwmTAQcRDgMObwgXEAMKaApOASgCUxCZAQEZCgUCBgReDgUAAgIcAmkDCwIUCCEADwQCCh4KCwgGBEgUTAwOAAYDBAu1JZQXFgQEBxYKKgBK"
-    "FwoFkwEhDw0bAwkVBQUhAwsCDwclBSMYMwoVAgQGBgIBAhoOAgoQBAkIKBgPBhMSgAEITgvbFfgZfAFRC34GDAQUAyIACAEHARYFBQM+AhADBAEBAV0ReQ"
-    "kJA0cHdggkAZcBHSMLLQYSC0cFPAAfBwoBCwMpAU0GBQEsAQoFBQNVAzcENAksAAEHoQECHAVCAkgLEQU7ATAFHQ1RAQMRDwVRASsKDgcdAQgDXgAGAQYH"
-    "EAEUBAwFAAMLB18NCwAGBgMEHQIhCAwJQQALCgMNIQElBg0GCQcZAgUGAAcjAAMOAwMCCScEAg4sCkAEHwgNCAUEDgYeAhgDIA0iAy4EJhICBAMBKw8pAR"
-    "ECAAgJCCYKEAAbAgQMBwkXBxcADAonBxkCAggcDkgGRgU8ChsDTQQFAgYCIAFBGC0IBwoEBnAAUBUwAxACIwJPGPYBFkkEEAg4DFsNFQkxB0sBHAZ1CTcE"
-    "AQIGBDAKTgZjA0sPNQgHAgQCagQ+Cl0HWwENBB4EEQQqBigCIwBHBQkCHghLAB4IdAoqBQ4EQAE9CEQKNAMmCQwADwQIAn4PeRYeBA8GMgMNCAgCWgMrBA"
-    "sECgJgATwNDgQ5DmwARgsfCBoIIAAqBxEEDAQuAOsdqBhMARIDDwdhAgkEAgSdHboXBAcDBycAURAaECoIKAkQCZ8fjhciBzwGFgMEBRkFEAMVAxkNIAQW"
-    "CwEDGAIECQ0FCAMFBQYHJwcXAAMIBQMKCxEFEwI5IBcGEwAlEAEEBggOBAwBGg0eAgQKCgMDCAsEHAATBhUBFwgUBBQFEQoABCYABAINAsMashQQCBAJGA"
-    "EMBy4LDhEHByoEDAUDARADHw01CgEKFwIABgkACwMFCRUHDQsdBwMCCRY3AwECCgocCgMQDCgKDAoCDAMGBwUDwx7yFwEDCAkDAwIFCwMUAwIJCwQJAwIF"
-    "CAMPAgIFWwAHBg4CFQY8DIUBBwkEGgwwAw0ABwQCBA0CAQIMBhcCDgYSATwTBgIPBhYCIQQQAh8GAQIqBiQHAwYMBKkg5BgWAQoFAwUGAQgEHAQaBQMFLg"
-    "EQBwkDBAUeCwUFHwEZBBEMPQIFAgACLwMfBAkEBAQ2AAICAwAPAhoEIQIMBAkEHQcBAggIHwAECtscrhkwEQIDOAMEAQEHDgMaAQ8GAQYGACABAgUJAxwB"
-    "CAULCyYCDgUOBBgLSw0ZCQsCAQYGBgkBBw0KAwUBFwQGBwcHMRAUER0IDQEMAwkBUwoFAgQCJAI3Ag8GFAInCDQGDAYyAjsELQUFAAYEBQAnAxkEBAYyCD"
-    "kDFwgLDFQDEAYtAScGIgIXCAAGCABQBT0MFAhEAgICBQIfAgAELgC7HYQYKgUCAw0HFgZEBB4HIQFUBQIBBQFPAFQPAgMPBR4DBAIBBAgCEgUSBAgDDAQ0"
-    "BwMEBAJQChwBLARKBwgDBQEYAQYHIwceAQoDFQEPAggDBQdBBScEBQYABA8EBgUHBSMDFwQDAwsEDQNnAAUCCAoHAgsFAwQJAQADDQMnAg8EAgQJBQ8ADw"
-    "YHCgICCwgABA4KBQgjFFUDHwoQBDEGFAINBAACJASHHsYYNAURBRAFCQVHBQAEGQgcAisICQYKAgsIJgIkBY0dlhcmBywCHAchEwsBBAMZD1MAEgMIBRMR"
-    "LQABEg0QASAmAREKCAa5HuIVCAAmCxYRFAE1DyEEIQwtAgMGBAQWABIIAwgUAwkIBAYQAhADixOuDgoCBwMEAQMFDAIMCAsAEg4CAxABAwUEAR8NGQEFBg"
-    "ISFhoOCAYJBRP7FI4OCQADBgAMDQYANhEKGwUDCgcAHR0BCQcHAQ0VGRMCBQt/AC4SEBYqFkAUKiQaEFggLAQaARgLAgMLAgoFAwsjDxsIHQcOAhQFCgkY"
-    "CAwFBw0PCRIBAQUOGRoDAgEHAw4FKAMBAwoBFgoGBwwCBgUCAwUDEAFZGQsCAAcPBgMFAQQFAQAHLyEJAgUKCQABDg4QCQFCHgAEBAEABQgFAQYEAh4GOw"
-    "AWFAcBBQYCBQcFKxEHBAIEBQECAwsFDwGpEY4QBQURAQIFCAAABSUpAQ8YFAIFGgIZDwwCCQccAgIFBAYDDyISAgcUBA4FAgUXDQwAAwMKAQ8JKgoDCREH"
-    "AgMLAwgABwcIBQ4OEgQLDQAJCAIGCAYHDyEVAQAUDwsFAgwWBQwHBAsRAQAEBg8FERMTAQUEAgIQBhwUFQADBQUBFQIMBAAIIwk/CBcFCwIDDCgWHwIMCA"
-    "EDCAEMFBADAwQEBgcAAAYIBggBBQgUIAoEAwQKBgAGDg4aCA4DAgaHG5gWJgYWAAwDBBgZAhUMGAooBxUKCgQdAAsMBAYMBCgFLwwSChgEGAEDBhQEHgQq"
-    "AQoDCAsWBwAFDAclERoGDQkKAwcBAQUeDAwABwYKBAoFDAQMBQAHEAUJCAYKMAUfBgcEBAQaBiIAMAUYBQIFIRUeDiQAAgMDAyMFFAALExQSGgQGARMLFA"
-    "gUCwMKEAYyBxAFAgM5Dw4AFggQARQECAEABQMDLQ0YAgUNEhISBhgEIAMcBQQDQxEyBgQBCwUKARQGAwQMBBwJCAkDAx0CMQkeBDIFFgUDBS0EKwUaAhYD"
-    "BAMFBTcCLAUKBzABCwMIBQEFBgQEAwAGEgQBCQsHBAAUCAADBAEOAgEHBgMAChQGAgEHAwIDDgIgCwkBBAUbACIDCgYWBRkRHgYWAQwGIA8JAxUEFAkJAx"
-    "sEBgMFARYHFwEIBQkHEwALCAIFCQEMAQANCQsLBgkBBwQECgsLIRomFhUHIQMABAgEDwElFAMDBwACCRkGCAcUBwUDEwAXDAsBFgMACQ4DAwcQBBIHCQMU"
-    "CwYJAggSBQMBBAMKCBQFCAMLBRQBBQUPAAoBCAcSAAMFCAAIBwUAAhEFABUUCA8BAxANEwIECQEBKxIBAwUCCQgBBy8cBg0dDg8BHhUSAQEDLA8OCwwDBQ"
-    "MEBwkBLQwvBhMEEQ4ZACEKBgQPARkOEAIIBiMGBgYNAwcIHRAICBkABQcDCAsCCQgHAwoHAQEnAAEDKwUjBAsGBQYEDB4KAwYEBDwHDgcDBQYBBAYRDFoI"
-    "BwoZEDYYCgwYCBUWFxICBBMAAA4LAAQFCQARCgcABgQHAgoESw0CDBgCDAYfCgEGCgITAw0ECgYdAgUQFQAdDg0HEgMIBwEDGwNRCBoJAgMBABkIHQMhBh"
-    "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"
-    "MPBRICAgwGAgIJCRMEAAgKAhAABAUEAAgUBgwDEwgCBgIEGAoCBgIGFwwCCgYCAggDDggKBgADEAQGBAADCgQCCgcDEAsEEgoCBgkHDwgLCxMCBgYJBgUU"
-    "DigKBgYYCRwCEgcOAA4CBhACBBIEAggaCAoABhAUCCYOFAMWDBIJUAIMCggEFAccDBYWUgEWChYDGAYsBwwCCAgICjYDHgIquRW5EABXIQAHBh8DNwgEBh"
-    "wADAQEAAAFEAEVEgAICAQBAgYEBg0JAAQFEAkQBBQJCAYlDAUIAggeDAsCGwEDDAwGCQgSARYMCgUOAvsUnREJBQUEFQAJCCoAhRfFDQ0ACwQIDgYsFAMG"
-    "CwUDBAUNBQ4NCwejF60PAhUFCwUABQoIDgkFAwsTAgIIBgECBgUGDgQDBAoIAggOAMsXnQ8DAAEGBgoBDAYCChEABZ8XwxAeBRQLDwILCA8AEQ6lF5cPDQ"
-    "ENGBAIAAUKDeMW2xAAAxAADAcHBxEFAwQICAsAAQUDAAMCAAgVCBAGrxeREAAFCgUFDQUCCRIIAgAE4xWTESADEgICAwcDDAMBAwoFAgUfCAEICwQFBQYF"
-    "BwAJCA0EBAqnFvEQEAEABQUDCwQTAQkKCAaFF+8NCQcGCQQPDQMABhMWBAIABhACBAoMA+cW/w0JAQUEAQQGBgIGEgXDF+sPAQEDAAEEAgYOAAcDuxehDw"
-    "ABCwkDAwUCBgQFBgIEFASlF4MQAQMRAAkJBg4EABIEuRfbDwcDBwIEDhIDAgObF6MOBQEJAAAECAgABggGAAsCBZcWkREIAxACBAcHAxsMBwEABIom7AkN"
-    "AgsKCgGcJq4JCwIBBgYACAPeIdwGBwYPAQ8MCwQDFAoMGQYLARUSEQcFDQ0DBwQHCQ0KAwcHBgsLFQwLDREEBwkKDwIXAQMTAgUWEwsRAgcKAQwdBA4gAw"
-    "QVBgAQBQwGCBkAGQcGDgUQCAgCEAgCBgoIAgwKAwgGBgIUAyIHBAUDBxgRDgMACQsbCgsBDA4FDAsFAQgKBgsIFQkDBRkGBQQhFRMDBQkRCwAFGQcNAAAG"
-    "DwgJBRkGAAYRAg8JFx0FCAIUBwQTCRMBEQIVCgcFCQYFBwsQFwACDA0BFQ4FDAUEDQMRECUSBQwZAAsLDw4TBgEKHQoLDg0DABoNFgwECAkMBgEaDQ4BFA"
-    "gMGQ4LGAIKJQIRCAMGDQMLCgIOAwoRBAEGHwQFBg4GBgEIBgcIAgYFEgIIFQoJAwkCAwoEBAcMAggKBgEIBgoiDAAGCgESCAYNFgYCAxgaMAQKChAILBIQ"
-    "AgMYBAYMAgUIEAQRJgASBgYZCAgEQg4KBwwCCgEECgsIHkAmCRoABgMcCAYIAxoGECIKBgYCDAwEHgICBQMDDAcBBRQFBAcSBxICDAcKAgoHCA8ODQgPBQ"
-    "sEBwsLAQcKDWgJMBcaAQAJCAMMGRINBAkgBFoJFgY8BRoPJAUaCSAGAAkUAUYcOAY0ACYMGBgmDhUaCBQMCBQADAUkBRQIEhIuAhQMDhYMBBQBBAoMAwwG"
-    "IAQUBRQCAggHDC8iHQAPDRcIEwANBQsGAQwKBAAOJDAuCxgOIAgECgcEJDAcFAMSFwQCBiQUXAoSASoNDAIWBRwbFjEQDwINCgUDBwIHEgkcAg4JEgIcEw"
-    "4BAAkKCQENCAs+AAgKDAQSAiIKDgMDCQgLFw8CBQ0ZAAkNDQELCQMDDQUDKwwPDREFCh8DDQQLBxMZBQgFAQELCAAGDQQHFQ8BDw0hAQoPBQclBgkICQEb"
-    "HysRGRUFARECHwsTCQ0LCwEBBRMDAQYYCAEEBggTAAEGCgQACAwEEhYPDgAEAwMXAhkZKxMPFRsFCQgJAwkRBAsOByYFBg0DAQELDgcSAAYIEAoBBBQGJA"
-    "8QBBgFBw0CAwUDDwQjDQkCBAcHAQEJCQMBCAUBAwMIAyEbCxECAyoTGDEADRQHBAsQCQAHAwAfBhEKEQUaAgQHIhMICQIFEwMPCQMFEQAJBQwCBgUYBhIL"
-    "EAUXDRAGAgUBDQcECQMKBwUABAMFBwQNDQMDBgcLBwEEAwkLAAcLCwkRBQEDCgMDAwIMERELCwIIBQoCAQ8CBw8CBAcLAQMJCQMCAwEFFQIDBQUBCAcPDw"
-    "cAAwkBBAcDBwIBBwcDAgEFAwMJBwIPBwcCBQULBA0HBwYDBwcCDQMPDgAMAwEFBwgLAA0PBQEEBQsFAgcFCQgBCQ0EDQsXARELBQYJDwgDAQcIBQUHEQIC"
-    "BAsSAgoKDgkABQgABQ8DAQYNAgUKAwAACQcCAQXUIqAGBA0NDQcVDwsVCR8OAR4aEgMAAgYkBhIBAgajFtoDGQcLERENBQ0FGw0XDAIKBQYRCg0BHwoFCA"
-    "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"
-    "0GAAQJABsKAwUbADEQBQECCA8GDAYKKAYGAQIDAwYkCgUMDwkSDwoGAgMWGQgJDAIKBwQGBAwBHQQCBgsCAQY7Bg8KDgQJBg4AEQIBBAgGNAoWCwoEEgEE"
-    "BBQBBQYBEAkUGAAECygDFgYJAgIIKgwOCgAUAgYiCAoNDgIGCQ4BBAcSAQILDgAKCAINGgseAAwDCAkcABwHFR8BE7gR1QYJAAcEAwgCBg4ACAmBE8QEAA"
-    "EBAAUAAQQEAgUCAQgCAggFlROKBQUAAQgEAgIBAgMIA58TgAUBAQMEAQoCAggDhxFeCAQIDgAOCBINEgMiFiIoCxgTAAcEBAYFAg0GDAgXGyENIQsFCQAD"
-    "BgUDCQQPCZQEVgUNAhUaBg4BChEFCw0JAxUYDQE1CQsCBQcFAwIFDAsJEQQHDgcEBQMADw8BEQIBEwgFAQcKAwENBwEHCAkHAwcfJBcUDAERCAsSCAAJAg"
-    "cWCg0IBAcCAggFAwUEDRwKAw4OAhwEBw4DCAYRBAkKCAQEAQASRgEANEoBlQWgBCoAAgYOAhwLEAIGBQ8FIwwFBRMBAQcfAAMDAQwGBgoJJggbAAcDyg3s"
-    "DBsUCwUlAggIAgoJHDseBgYUACYNLgEqDwEFBAEaCAoFBAYUBw4BAQsgCwkJEg0DBxkEFwoRCfwC7A4lDAUDBgEDASMAAhYWIBsIGwAPDAYOCQIFCgoIAA"
-    "YFAgIECQYCBgcGDAQCDAkOIAQBCAwGAAYLBgIECgAIDAAOBQQGCiACBgUBAwYABAYGAwADBBQYARgLEwwLBAMMCQIABAwGCw4mARAHBQckBQoEAAcHAwQD"
-    "FAEQCAwAFAwSARAJCgAGCxADBhUJCxINAQcICQUJBA0KAQANBwsRCgEBBAMfBxcLDwAJBwcCEA0DBQoLLBkCBwsABQkXCQgHAQcGAQEFCwYTAgADLQcHBA"
-    "8CAwcFAQACCQakBIARAAMHAgUDBwQCCAIEBgIKBQEDuATuEAADCQIBBAECAAQBvAMCAwMNFA0FGQQBAwUMAQEVBQMODwcfBgcDEwgPEg0JCxsBWScrDgwC"
-    "AgwBBgcECSwKEAgeDAoDGAUKBAoDJgUOAhBYAQ4IuAaADAAFCAMBAwkCAQYDAQIGBAACBMQG6AsEAwMCAwMHCAQEAgOkBqoMAAEHAgkMCAIEAQMDBAeoB5"
-    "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"
-    "ECEBAOBgIJBgoMBCEFJxsCEhQADwQFChQKDwUFBAMQSAQKBwAGFgQJBAQGCwsVBgcFJQENBAMKDgIPCAAIKgMeAjsEBQQCBAgAFgocABEACAgwAQYCBQIW"
-    "BDUBCAoYBhYAFAkRDAQGEAILBgoEFgABAwIBFgYMBx4CAAYYCAUECgQNAAcDBgEDAyMJCwgFAAAEJhgmDgICCQEIChoIBgMSBAYGEwULBhgWDgIJBjIIJQ"
-    "EBCAYIHgYLBBIINAQlAhQMGgcEBhEEAgYRAwEGDgYSAAsEHAgMDQEEBgQHCDYGKQQkCgwMEAIACAYEGAUJCBACCAgUAgEPDBAOBgINCQkQCAoBBwgCCBYA"
-    "DAQUBQUIEQgmABAEGg0BBAQGKBIFBhAGGAUUABMLCQ0CAwYCNB4KAQcHBAABCRAECAoOAgsGDgYgAwEFEQUOAQEPEBQKBCQHDAIIAwEBHgUABRsFOQIgBQ"
-    "QJEAEGBggFEAQACRkEAwcbBQcHCQMDCBQKBwg3EBcFFwATBwsPAAsfDysIFQUjAh8WFQEABaoHkBYXCRMBDQaACJ4WFgMVAwsEsAeGFgIDDwUNBAQEFgTA"
-    "B4YWBQAHAgAEBgIGAQYBqgSqFQoAAQEfBwIG4ATGFQgFBwchBAgECgACBAgAAASWBvgVDgMLAAcGwAb0FQUBCQIEBAYCBgGCBvIVDgMfDR0ADAYMAgIEDg"
-    "YECMIDohQTAAoGBgAEA7wF4BUUAwQDBQEABREADwcLAgYEAggOAgME9gS2FQwGBAYOAQAFEwlFBw4IFAIMBgYKAwICBhIKBgMLBwYJ5QKSFgUAHgwOAYAG"
-    "oBcDAQsGEAACAbQIyhgRAgEECAAQA5YKhBkpAFYE4AbIGBIACg0cABIDCwEBA0gJHQMPByUFDQAABgoERQMDBA4CEgwXBhMMAAILBMQGihkaAB4HBgYACB"
-    "YCDAAHCTQGYgcMAwIFLwsNByMBHwUpAgcEBgJPACUGBQIeAgwESQAZBAEEGAQlBDoBCAINCBYDAgQHBKAF/BgQAhoFBAMJBQEFHggQBQAFAwEwBwoEEgEG"
-    "AQkBJAlDBRUHBQUABRUBBxUZAxENBAMJBQIFDQFdGg0KHAIIBlYEBQRvBQsEAwgYAQECOggBAgYCMAAGAhsEDgY3BwUGBgYPAwsCCQAABwgDFQUlADcSAA"
-    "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"
-    "InEAceVxAnDgkLCwMFBwUBBw8IDwoDAQkJCxkJMwoVAyMECQgDDi0CBQgLAwsGBQUPAA8JNQ0PBwAHFQcjAQcJFwMdEgQGAQQTCyUECQwABhsIDRQXChcD"
-    "CQUpAAEIDQAECg8ECwMBCQ8HFR4/RjUeAwYKAAgMNw0JBx0JAwUTBBEFAwoQCgEEDwMZCAUHCRAHBSMABBARHBUFLwofCQEFaQ8PCRkCYxEbAgkPFgMLAQ"
-    "EFEgESCSkBCwkKDSUPEAssDQUREQUVAA0GCQkLAwEEFQQVDhMCDwcRBhMBHw8pEAMBBAsDAw8UHxIfAA0IIQcHBg0EExEfBwcJEwkFAAgXAwEPAxkWCQEH"
-    "DQ0LAw0KBw0NAQ8QBQILCAciASAlDwAABRwLFQcCBwkCIQ0HBAIHDxsDBAsNAgUWCwYVCA4HISwvGxkNAgkCExQHACMQBAwDAAsCEwgDBQkGGQcDAgIGKR"
-    "AtAiUOEwAFBTMkEwQNDA0ACwoVCAwGCQIEAhAFEgYBBg4SAgIEAwQGDAAXDAUKHgABBiAKAQgVAwMACAQFAA8FBAgDAAQKFAwoAgYOAwIACgcCBggIAAsI"
-    "EAoADgsBGQwJARkKBwUZFB8HEwgTAQcIAxQJBiECBAQHDgwEGRYzAQ0JDQIFCAESCwoGCB4DFgoAAgkGAAYbBAQKEQYNDAQGDQYICgcKBAoZDB0FBwonBA"
-    "UEAAoJEAkCCBITCggKCgILDgEYEhQKAgUGAgwMAwYGEgAIBiYFAgQRChkADwgFBgQBAgQFBBsFOh5OMA4QDQwvFhYOAQYPBAMGBAoLAgcGCggJBAgMAwIQ"
-    "BAAEBwwhICYeGRAZBgkMDA4NAhwGDAoYBAYEAAYcAwAKHAMSBAAGKAkDAxsCAwAMBRgBAAMSBAMLBwMWClYDTBMcDSwLCgAABBgLFgUIEQgBBQ0rFTkJfQ"
-    "4bCAsBAQQzCAsGBAQpAhgFAQMQBw4AAAUSAwsDHgMYCwQHDw0QDwIHBAEDBwgDGAEcDywHFAYEBgMIHQQXEAEGCgIEBgoCIgtGCwwGEAIZFgAKJA4gBhwQ"
-    "KgMQBQMFDAIKBQAKEBABDAUGEwYSHgEKIRAcA0oBIBUAAy0DGQ0aBw4LGAMuCAoSAQYoBAMIEAE+EjQKEAcMBg0EOhAcABsDBgEHBwgHGwcyAg4DAgYUCB"
-    "oELAMoDiQEDAkJBQAFGgMGBAAKGAISCgMGBwETFB4KhAELHgcBA1QPHg0eBRoYFwARDAMKDwQVBAUFAwgGCgwEAwQGFgUEEQEBBAgGBwIKCDYQICYODFQB"
-    "NAcJGxsVHgsEBwATCQcGEQAhKBERCwMREQUdFxMBCAkhBwsEDAYPAQ8GIwEIByAHUgUKBAQIOBIKEBwOAAwNDggOFAQ2BiAVAxkYCS4CMwYBCgQIDgINGk"
-    "EOFwAXBScEBAgNDAIEChAUEB0YEwoWEDYMBAQBDAkKFgAKBwYLEw0ABQoFBwcSBzADGgAcBxwAEwQLCBsCKQoPDiAGHAcaAgcIEwEBBCoKJAA2CwQFIAk6"
-    "AAYBCQcbBwEJBAcHBwIHEBQQAAILDQ8QAwEIEgIKCBcWEBIABg0GFQQVDDEKBwgICg0GAwYABAgEAAS4AQZECAYDMQ0AAyQJHQoABC4GEggNBBkOFQIQBh"
-    "QDDgA5DBAGGgMWCgICEwICBBoAZhKcAQwvAAIIDABeAhQBEQciBAQAAwMoBC4KLAcLCQQADAYACCcObgEZBAYGBwQECEAUOApEBw4FSQtuARQDHw8JAgAD"
-    "NAAUCnQBIgUGAQUDGgAICQUDEgQDBAoADA0MAAsNKwwUCwwCFAUFBRsLeRsCAQMDGwMjDSUDFQkTARMNFQUWAiAMMgB4FgQCBQInAQYIEAIgAQQEEAALAw"
-    "YDHgUaAgYEAwQIAQ4JCQcOAwELCwcGBw4AEQYOCgAIDgQPBhYENAR8AxQDEwEABzQJcAMIAAcEGAESCgsKBAguBCoJAAEaBAQBAQMKARQIHAEUCSIFEwcQ"
-    "AQoFIQUkAwQFAAUDAQ0ALwwuGQgCAAYEAQoFFwMMARgTIAcIAgoHFgYUDgEECgwQDBQNFgUoASIIFgBKEQMEEgQPAg4IFgIQByACCwgACA0CIgonAQEIEg"
-    "Y8BBEKBgLaAREAAzkCGQUMA2AGHQ0DAAoIEwQDBwQDGwABBwgBIgQwFloHFAklAwMDQgcCARUHIgYaAxQLDQAeBYgBCnAFGgUWCwQHCREEASoHBhMMBwcJ"
-    "CwMKABIOABQYCCoEkAEHKgoMBQYNKAUMCyYCEggABA8SEQIOCAAKUgUeBQYGYgEoCU4JLg8AnQE7ER0EIRAVARwBBgUFAScGOwk8CAwHBwM0BgALCgUOAw"
-    "gGBgMCCQgBBAsLAQoDAAMEBgQHFAcFBQoFAgUNCQMFRwwCCA0AAQUIA2kdIwMRCwsCAgUTBQADRxcJEw0EDxANBisBIwUnFQMGCBQxDwUJDwgRBQIEDwIP"
-    "CQMTKyEHDQQHDgcKChgFAQUPCwEDAhESAwQRCwcHAAcIEAoPAAUDAgURBQ8XBAsMERMJIQIbDQcPCBkRBCENCwYAAwYDAxEPFzUhCRIFLAkOFV4GIgwaIh"
-    "gGBgUOGAAICBoAJBQaGkwoDAxCEgUGEgwHBAgKCBgQBhgDCAYnCCkFDRkAAwoDBQUJBhEBQSMXAwoQFwMGCAEGDg4CCh0HDQotBxcCDQMPBwEJFwkNCx0L"
-    "GRUFCyADCAMABRsAEQMLBA0AFQkTBAcFHQAJCCQCCgIDBA0AEQohAQYCMQgNAwYFDwIBBwgABwMJAAkGHQUlCBMLEwpdASEHHRMXCQsHCQ8xFRULJR9VKQ"
-    "0JAgMYBSYAAxkEBQ4ABAoDBhQECwcUBRcPHAIYDgAFCwsIAgoMARIaAxAEFAkUERoLAgMHBw0EEAkACwMDDgkFCw8LER8CGQIBBQcCCwcVBAMLFR0TDRMP"
-    "DQkTGR0jGRkZCwUbHy0XIQkRCA8AABARBwYIAQAfGREABgXqDqIZKAEKAwABJwQPBS0FBwQpAtwPphkUASQHcw0DAQoBAgMxAQMACgYjAQ0EMgowAQYMlh"
-    "XqF/8BJSkLCAMdBQMFDwQHBxMAAgkhCQQFAwMRBAoHIw1BBhsDBQYCAhEIJAgcEiAEFQYkDBMCBwQEAhoBDgYBBB4AFAoBAloSGgEKCkYBPAY0CCwMIAQi"
-    "ARIJAQWkEfQWLgMJBQMJDwEDBQcBAQUGBwcJLiEwDRMFHQYFAQwDAwFtCgsCCAIABhYEHQgDAgQGOQMNBAUKBgoaBA4GDA4NBCAGAwIACj4Ilh6sGTQNHQ"
-    "UBAQ4JBwGNAQlVDjYKEAgZAB4KYgrCHoYZDgUNBQADHAYKBhwBHgcJBQMNGQAiCxEFSwAdBkcCDQQRCi0EThgMAZQg4hgTDxYIIgQiCxQBBgUABRUFTQU/"
-    "ACsHHwIcDBAQFgIDBAgIFgoaAwEECAQaA+Ir2hceBwYCAgoUCC4LKgBCCxUFAQEGAyMHIQINBgMIDAgBAhkABwEECSYRGwURCEUFFQQNCQkBJwYrEgAEDA"
-    "ABEBIABwYGBC4I8C3GF0ICBgVYAwcJHQM9AFUQDA4MAfI3khYHBgIENBIAFc4sgBEKCQMNECEADQUJAg8KEw4tFisODQAHGRgLAhkDFS0ACxARChMMAQQP"
-    "BQsFFBsGEx8JFggcAxIKEA0eDCADLAYWExYEAgUGAAwIFgEWDgYQAQYSDRDzN7AWFgEiDQsFNQMhAgAWmAuwFAIDAAMBAAMCBQIAAggCxBCmFgwFBQUCAQ"
-    "MBCQoTBroyxBUABAsEAAoBAhAKBAEAAwkFAgkEBc4u+hcdACgGjiusFgkDGQYeAtQhthgHAysElCP4FwYDAwEXCJYe7BcCAwsDJwQEBIweihgpATQIAAH8"
-    "G5AYDQIGAgwAAgGqF+IWFQYMBhYDBwDMF/oWAwIGAhQABwOOGpIXHQIOAvAV5BQFAA8IGgAABdIPghkTBBwCAgGIEP4YMwIiBO4PqhkJAAUCFgICAYARkh"
-    "kDARMEBAAABBQB1BL+GB8CGgQOA6gSqhkOBwsDGwIdCCIE2g/QFQEFAwQRCx0DEQIFCgQMFgbmE5wZIQQYBigCCAgiAQwHIweOEoQZFwIJDlYFIQG2E6IZ"
-    "BAEFBykHNwINBBAMjhOmGSsCOAQEAdwQiBkzAigGGgXsEY4ZAAUDBTMCDAQABogSvhkeBRsBBgMVAxkEKwEJBBwAJgqMEawZRgMyBzcFQQQXBAwC8hPAGT"
-    "0EQAAEAZwSxBkPAAoGMgD8HPQYFQArDCwCQgXOHK4ZDQMzBIgskBcXAwcEAwgiAgYDuCyMFy4NBAMAB28IGwMJBBwCHA6+KsgXEwAKEhIJBQMAAcgqjBcf"
-    "DhoFCAOOK5wRCgETDwkIBwEOEPA04BU3ChYGKAMCA5IzqBIHAwAEDAgACCAIAguKNJIRAAUjGBYAAQWwMLQPAwEDAgAECAoEAAMH8DDqDwEABwQKBAIAAg"
-    "AAA9ww3A8TCQUCAQYUBggMCAIAB+Quog4JAQgKGg4KALgulA4bCwkAHRcOEhoQAAYGBQoCEgoEB9gt9A0OAQEDFwkLCQEHAwQABLgjoBcXCzMKEAAICOoX"
-    "8hg2BSUAEwQDAoIZohkpAAgEGAIaAYoW7BYdAAQKDgYaABoLohjMFh8AJA4YBewY3BYhBhQKEAfWGcgXAgEFAAEDEwQIBAoBAQQEAAYA8hLuFQAHHQEHBh"
-    "UCEw4YCMYGpBENCwwDDAICDCAHFAAKBwMLAgd9BAoIBAoWBMAKtA4CBAYAGgkKAh4bHAYSAQcNFQEPBA0LDwAZDwsACwYGDgEIKQwuFqAJNwoCBAMQEAYA"
-    "AAUMDQIfCwEFBAsDBQIDDQUDCwALCAMDAwABCgwKABDLC/EQEAECBQwADAsGAAAFBAELAx8UHQgCBA8C0AqoARMREwYZBwcHDQwJAw8ECwszLg0JEQQLBw"
-    "kCGxgJDgMQGQ4HEAIIKSADDg0OFQYFEBAICiIKFh4EBAkeGRAEIgAGCSAABgoSBgYMEAoeFRAAMjYBGAsMHAABCBQABRcEIR4VAg0DDQoBAB0FCRkACxUk"
-    "DwYJGhcMHwoN4wH/BAMAAAIEAgIAAAGDE6gEAQMDBAACBgrtNZkEBgkAAw0ACQzJNbEEEQIFBggCCgP0A9wNAQABAgICAgAAAZANnAUCAAACAAIEAwAFAw"
-    "QFAgMGAgIABAQBAAegEPgFdQ8jERUbBQ0LBQUACQwvAg8GMQUTCAcFARkNDRMsFRITIBMqGRQNBhEWBw4CCAUQAhwXLBUUDQQNFAIGAw5NbhMEAwMONCwF"
-    "EgwKDhwGCA4OBikoUBQIBDAFRCFqS24HCBEgAA4ZAAcSBwEBCAkeFQUCCA8BBwMAAgUeMQQFEgADBwoBAgcmLWYNBAQSGxlP6wPQBAINCgkCCwMJCA0EBA"
-    "YDCA0AEQADIwEdBgEGGQA5Ag0HLQUBCAwCBQQFAQAQBAQgAAIIFAIGBiQLEAYFBg8BGwwNAQEFKQAHDAYGBwENGgcEAwMDBBAGDBAYMhQBIAgaAxIRDgAM"
-    "FdYGgg4eCxAGCAMHAwgJCwkBBwgNEgkLCwkBBA0FBSEDAQQKDA0EFxQHAQAFCQctGAIGCgIJDA4EEwwKFg0ABAICCgoADwgCBAUEAQocDBoAGA8ACxwLBQ"
-    "UIA64RuwEAAwUIAgKKGPwKCxYcBQ4AmwPUAgELBwUDCyEhJxQADgcBBQQDDgcCAwoGAQgKCwEACgYCCQYKAhggMAQWGwEHBgEEDQcN9QOqAg8EDgQEAb4g"
-    "NgUDBQQCAgQCCAPbE9IFBAAAAYYHqg8RGQ8BCQglAAUJDwULAiEHAwcpABUKCQ4MEhgCIhgWAwwIDAkCBQoADAgYAxAGFgMEBZQFxA4HAgEHFwUADQ0DAg"
-    "sDABECCQYHBR0ACgQJCAAIAwAGCAkCDAoiAw4IKgQGBggAmDLXAwUABwYJAgAEBACmMckCBgkDAwcGAQgJAwMEDAwEAQIHtDHbAgMBAQABBAAEBAIEAQIA"
-    "AwH8MLsCBwgAAgIECgWOMcMCAwADBAACAgQEAAQDAAH2MfECCAcQAhIRBQMhCAcMAgb8MdUCJRQTFCgTEAucMaUCAQMNBhkaGAkGCZ4yywIKCwEHCAUIGR"
-    "caBRjEMp8DEAEKDRECDQgBCAcAAAb+DEMVIgCUASg0IAYODhIIEAQmAXp8JjoASC4MHBISBQUTAhsDBwYECAURAQUjGzEJCRctBxkpQU1PQysjHzk9pg/C"
-    "AwBHJTknAHcoFxQdLBgkGBsWDRYAIhAeAyIQGAAWBpYJ9wYMAkIJCisQIwA9FQgHAw8VAA8SERQBCAACFCQBE0EpIyk9OTUnHTEZHwEJCxUEBQcJACMGEQ"
-    "MbBAsBEQsxAxUNGwgCBAkGCQADCgkAAQkDDAQGAAgXIgQGBgEKCgUeITQPKhMgDAYGDAYEDAcEERoFLgEMDhIEAJIBEg0OHQAJBQsCDSgBJBwMHAYGDgAU"
-    "CyIHHAQGBAwiFAYSDgoaGhASFBoIDAz+CLMJDggMGgMGGRQjDREVCQUOGQ4LDAEOFMon6AsSFCYADAwqPQAnBgAAAw0dGwMBCQ8GDQEBAQIHCwQEBQcHBQ"
-    "QECA0LBQIHBwsOCgIBAgYCBwADDgwQAwQKCAcMARYLAAECDgoMAQIFBgYJCgIECRCeKPAKAwEFBAYGAgC+J7AKBwQIBhYCAQV+uAwMAw8PCQQDBgcBBQIW"
-    "DgwCrAG6DBEEAAQQAAIFOpQMAQEHAgYICAACAAABR8gNEAUBBwYCMg8cAAIGGgUECQoCDAUaAAoEDAAEBQUFBActGSkJDQkIAwsDJSsGERALGxELFQQDGQ"
-    "MLBREXWQMLBxMDBwkLAw8GDRIABAgGBwETDgIEFQMBFhQSBQAJCgIKDA4FBA8UEgIEBAQIBQYKCAUaHhYNBAEMFQIJBR0BAQQCBAMGFwcBBggGAwICBAEK"
-    "CQEECAsIAgYOCBQCBAIABhYGGgcwBDYJJAQWBQYEFgONBfAIAQkJBQkOIAqjBIQJAwEBAAIGCgYEBAIBAwe3BOYIBQMFAgoEChQGAgAFAw3nBOYIAAsBAQ"
-    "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"
-    "IGCgANCgUKBgQCCiUMBAICDAgLFAQJAgUICggHAgIGBQgICh8DBBYWEBYCCAUKAgQCAwQEAAYAAQUqAgcGBgQkBB0IAQIECFQDCAgiEigKOgEKBAYAAQUI"
-    "BQoDFAIGCQgHEAQKBTYLKgggBeAIjg0AAwgLIgsDCR8EGQUJCRMHFQ8CCBYOGwEBBgwIAAwKBgAICQYKCBoGDAfAEfQMKAEEBAUUDgoUBAoMEAcLDg4ABA"
-    "YeExoDAQkKBQMBAA0OByAACgQQBxgrMiEWBTQdDgAYCQEZHQgHCx0DCx8TDSEFAw8dCwsMDwANBgUqHQALDBcMBQoTCBUBIwwFCh0CBwUhARMJBw0fAwMY"
-    "AigFCg0GBwMEDg4BBQQCChMEAgkJDAEOCBoICRIACgUWAgMGEAAACBcSCxgZAAcDBQsCEw0YFg4qCB4PGBmxFuYGAQIFAAACCAAAAYA40wIAAQAEnRTIBQ"
-    "IBBAADAQcAAALMCid7ABEBDw8DBAkBBDwKEAAMNDIBCBEIBBIDBgYOAQQICAYEDgMKBA4LCAgaCBQFFBIGDwwFABMSGQQfBxELBxUj+AvcDhkBHQ0lAx8T"
-    "CggBBg8JBBEJCgkBGQoNBQkGGwMZCAYGEQQgAwoGFQILFgYJAQsLAAAGBQUXAwULEQ8VBQIRCwYZBRUIDAIABhIQABAKAgADBAIQAAYDDAIJBgAMDQQADA"
-    "8KAgwBBgkABQYLACMQGwMVBwUHMQsPCgsBKQgJBQUGFwwABhAUDAAFBAASKCAQBgMKBAIREgEMEAAOCkACMAUGBRABAAEUBBYFDggKCSAEEAkEBAEOEA4s"
-    "AA4KNAIaFQsDCA0DAyIBCgUEEwgHFAIUByAIGhMIBhoJCgIaCwwCAA0PCQwHBwAFBwgBAAkEAQUNIwEVCQULBADMEYIIBBkNCQEIBwMBFwgBAgUVAwIJDy"
-    "tlDicwAggMDR4GMgEUCA4UMCgGCgIAAA1pkBAZBwkADQgNAQYECwQTAw0KLBIGCAMCAAwXAxIOFAYQAgoDAQYEAgwFCwgECgMEBgQCCgsBERAGCBAIEwAP"
-    "BSECAwUJBgAGBAAOFAcIAgoKAAkEAgQPCQAGCAgPCQUXBwEKEgMAAhIOFBEHEwYQBgMCDA4JBgACCAQFBAYKEgAJBgIIDgADBgQGFgE4BgUNHw0BAwgBCw"
-    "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\",\"t\":{\"q\":20,\"p\":\"0xaTEBEINgwEMQkeKQAUExtGP"
-    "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"
-    "wCyBWgAgzTAAQDyDR8A\",\"n\":[[\"Tokyo\",4978,35676000,1],[\"New York\",5179,19040000,0],[\"Mexico City\",2881,19028000"
-    ",1],[\"Mumbai\",3074,18978000,0],[\"São Paulo\",754,18845000,0],[\"Delhi\",3718,15926000,0],[\"Shanghai\",4350,1498700"
-    "0,0],[\"Kolkata\",3385,14787000,0],[\"Dhaka\",3396,12797394,1],[\"Buenos Aires\",275,12795000,1],[\"Los Angeles\",3869"
-    ",12500000,0],[\"Karachi\",3340,12130000,0],[\"Cairo\",4108,11893000,1],[\"Rio de Janeiro\",778,11748000,0],[\"Ōsaka\","
-    "4373,11294000,0],[\"Beijing\",4888,11106000,1],[\"Manila\",2843,11100000,1],[\"Moscow\",6800,10452000,1],[\"Istanbul\""
-    ",5387,10061000,0],[\"Paris\",5808,9904000,1],[\"Seoul\",4935,9796000,1],[\"Lagos\",2233,9466000,0],[\"Jakarta\",1476,9"
-    "125000,1],[\"Chicago\",5105,8990000,0],[\"Guangzhou\",3469,8829000,0],[\"London\",6297,8567000,1],[\"Lima\",1119,80120"
-    "00,1],[\"Tehran\",4781,7873000,1],[\"Kinshasa\",1667,7843000,1],[\"Bogota\",1848,7772000,1],[\"Shenzhen\",3474,7581000"
-    ",0],[\"Wuhan\",4310,7243000,0],[\"Hong Kong\",3475,7206000,0],[\"Tianjin\",4894,7180000,0],[\"Chennai\",2761,7163000,0"
-    "],[\"Taipei\",3863,6900273,1],[\"Bengaluru\",2745,6787000,0],[\"Bangkok\",2777,6704000,1],[\"Lahore\",4247,6577000,0],"
-    "[\"Chongqing\",3814,6461000,0],[\"Hyderabad\",3098,6376000,0],[\"Amaravati\",3106,5800000,0],[\"Santiago\",230,5720000"
-    ",1],[\"Miami\",3597,5585000,0],[\"Belo Horizonte\",984,5575000,0],[\"Madrid\",5235,5567000,1],[\"Philadelphia\",4567,5"
-    "492000,0],[\"Ahmedabad\",3346,5375000,0],[\"Ho Chi Minh City\",2824,5314000,0],[\"Toronto\",5150,5213000,0],[\"Singapo"
-    "re\",2040,5183700,1],[\"Luanda\",1395,5172900,1],[\"Baghdad\",4165,5054000,1],[\"Barcelona\",5251,4920000,0],[\"Haora"
-    "\",3384,4841638,0],[\"Dallas\",3949,4798000,0],[\"Shenyeng\",5566,4787000,0],[\"Khartoum\",3047,4754000,1],[\"Pune\",3"
-    "078,4672000,0],[\"Sydney\",422,4630000,0],[\"St.  Petersburg\",6778,4553000,0],[\"Chattogram\",3401,4529000,0],[\"Dong"
-    "guan\",3473,4528000,0],[\"Atlanta\",4003,4506000,0],[\"Boston\",5201,4467000,0],[\"Riyadh\",3327,4465000,1],[\"Houston"
-    "\",3563,4459000,0],[\"Hanoi\",3437,4378000,1],[\"Washington,  D.C.\",4556,4338000,1],[\"Guadalajara\",3223,4198000,0],"
-    "[\"Melbourne\",171,4170000,0],[\"Alexandria\",4100,4165000,0],[\"Chengdu\",4271,4123000,0],[\"Detroit\",5131,4101000,0"
-    "],[\"Yangon\",3126,4088000,1],[\"Xian\",4284,4009000,0],[\"Porto Alegre\",323,3917000,0],[\"New Taipei\",3861,3893740,"
-    "0],[\"Surat\",3349,3842000,0],[\"Hechi\",3452,3830000,0],[\"Abidjan\",2201,3802000,1],[\"Brasília\",975,3716996,1],[\""
-    "Ankara\",4701,3716000,1],[\"Monterrey\",3540,3712000,0],[\"Yokohama\",4976,3697894,0],[\"Nanjing\",4334,3679000,0],[\""
-    "Montréal\",5745,3678000,0],[\"Guiyang\",3815,3662000,0],[\"Recife\",1386,3651000,0],[\"Harbin\",6127,3621000,0],[\"For"
-    "taleza\",1640,3602319,0],[\"Ürümqi\",5528,3575000,0],[\"Phoenix\",3896,3551000,0],[\"Zhangzhou\",3481,3531147,0],[\"Sa"
-    "lvador\",1196,3484000,0],[\"Busan\",4952,3480000,0],[\"San Francisco\",4379,3450000,0],[\"Johannesburg\",568,3435000,1"
-    "],[\"Berlin\",6368,3406000,1],[\"Algiers\",4618,3354000,1],[\"Rome\",5282,3339000,1],[\"Pyongyang\",4923,3300000,1],["
-    "\"Medellín\",2083,3297000,0],[\"Kabul\",4218,3277000,1],[\"Athens\",4676,3242000,1],[\"Nagoya\",4964,3230000,0],[\"Cap"
-    "e Town\",325,3215000,1],[\"Changchun\",5577,3183000,0],[\"Casablanca\",4039,3181000,0],[\"Dalian\",4912,3167000,0],[\""
-    "Kanpur\",3741,3162000,0],[\"Kano\",2650,3140000,0],[\"Tel Aviv\",4120,3112000,0],[\"Addis Ababa\",2329,3100000,1],[\"C"
-    "uritiba\",525,3084000,0],[\"Seattle\",5643,3074000,0],[\"Zibo\",4899,3061000,0],[\"Jeddah\",3320,3012000,0],[\"Irvine"
-    "\",3873,3010232,0],[\"Nairobi\",1756,3010000,1],[\"Hangzhou\",4343,3007000,0],[\"Benoni\",572,2986000,0],[\"Caracas\","
-    "2516,2985000,1],[\"Milan\",5865,2945000,0],[\"Stuttgart\",5866,2944700,0],[\"Kunming\",3801,2931000,0],[\"Dar es Salaa"
-    "m\",1466,2930000,1],[\"Jaipur\",3708,2917000,0],[\"San Diego\",3878,2916000,0],[\"Taiyuan\",4865,2913000,0],[\"Frankfu"
-    "rt\",6346,2895000,0],[\"Qingdao\",4909,2866000,0],[\"Surabaya\",1498,2845000,0],[\"Lisbon\",4572,2812000,1],[\"Jinan\""
-    ",4892,2798000,0],[\"Fukuoka\",4356,2792000,0],[\"Campinas\",749,2791000,0],[\"Kaohsiung\",3486,2769072,0],[\"Quezon Ci"
-    "ty\",2844,2761720,0],[\"Katowice\",6389,2746000,0],[\"Aleppo\",4726,2738000,0],[\"Durban\",582,2729000,0],[\"Kyiv\",64"
-    "21,2709000,1],[\"Lucknow\",3746,2695000,0],[\"Giza\",4106,2681863,0],[\"Zhengzhou\",4304,2636000,0],[\"Taichung\",3494"
-    ",2629323,0],[\"Ibadan\",2236,2628000,0],[\"Faisalabad\",4238,2617000,0],[\"Minneapolis\",5701,2616000,0],[\"Fuzhou\",3"
-    "852,2606000,0],[\"Changsha\",3828,2604000,0],[\"Dakar\",2532,2604000,1],[\"İzmir\",4683,2587000,0],[\"Xiangtan\",3827,"
-    "2586948,0],[\"Lanzhou\",4851,2561000,0],[\"Incheon\",4927,2550000,0],[\"Sapporo\",5619,2544000,0],[\"Xiamen\",3482,251"
-    "9000,0],[\"Guayaquil\",1550,2514000,0],[\"George Town\",2385,2500000,0],[\"San Juan\",3005,2478905,0],[\"Mashhad\",479"
-    "9,2469000,0],[\"Damascus\",4146,2466000,1],[\"Daegu\",4948,2460000,0],[\"Nagpur\",3366,2454000,0],[\"Jinxi\",5558,2426"
-    "000,0],[\"Shijiazhuang\",4877,2417000,0],[\"Tunis\",4645,2412500,1],[\"Vienna\",5905,2400000,1],[\"Jilin\",5587,239600"
-    "0,0],[\"Omdurman\",3046,2395159,0],[\"Bandung\",1479,2394000,0],[\"Bekasi\",1478,2378211,0],[\"Mannheim\",5852,2362000"
-    ",0],[\"Nanchang\",3840,2350000,0],[\"Wenzhou\",3857,2350000,0],[\"Tampa\",3575,2314000,0],[\"Vancouver\",5634,2313328,"
-    "0],[\"Denver\",4433,2313000,0],[\"Birmingham\",6278,2285000,0],[\"Baltimore\",4559,2255000,0],[\"Cali\",1836,2254000,0"
-    "],[\"Naples\",5287,2250000,0],[\"Sendai\",4987,2250000,0],[\"Manchester\",6275,2230000,0],[\"St. Louis\",4483,2199000,"
-    "0],[\"Puebla\",2888,2195000,0],[\"Tripoli\",4081,2189000,1],[\"Tashkent\",5483,2184000,1],[\"Havana\",3275,2174000,1],"
-    "[\"Nanchong\",4279,2174000,0],[\"Belém\",1605,2167000,0],[\"Nanning\",3453,2167000,0],[\"Patna\",3761,2158000,0],[\"Sa"
-    "nto Domingo\",2992,2154000,1],[\"Zaozhuang\",4327,2145000,0],[\"Baku\",5459,2122300,1],[\"Accra\",2215,2121000,1],[\"Y"
-    "antai\",4911,2116000,0],[\"Medan\",2016,2115000,0],[\"Santa Cruz\",933,2102998,0],[\"Xuzhou\",4324,2091000,0],[\"Linyi"
-    "\",4902,2082000,0],[\"Maracaibo\",2501,2072000,0],[\"Kuwait City\",3664,2063000,1],[\"Dammam\",3670,2054710,0],[\"Haik"
-    "ou\",3459,2046189,0],[\"Hiroshima\",4364,2045000,0],[\"Fort Lauderdale\",3600,2042042,0],[\"Long Beach\",3870,2036134,"
-    "0],[\"Baotou\",5536,2036000,0],[\"Hefei\",4325,2035000,0],[\"Indore\",3360,2026000,0],[\"Goiânia\",965,2022000,0],[\"S"
-    "anaa\",3067,2008000,1],[\"Port-au-Prince\",2967,1998000,1],[\"Haiphong\",3447,1969000,0],[\"Suzhou\",4322,1964000,0],["
-    "\"Nanyang\",4299,1944000,0],[\"Bucharest\",5372,1942000,1],[\"Ningbo\",3864,1923000,0],[\"Douala\",1885,1906000,0],[\""
-    "Cleveland\",5135,1890000,0],[\"Tangshan\",4901,1879000,0],[\"Tainan\",3485,1876312,0],[\"Portland\",5638,1875000,0],["
-    "\"Datong\",5545,1873000,0],[\"Asunción\",471,1870000,1],[\"Saidu\",4233,1860310,0],[\"Brisbane\",629,1860000,0],[\"Raw"
-    "alpindi\",4236,1858000,0],[\"Beirut\",4131,1846000,1],[\"Pittsburgh\",5147,1838000,0],[\"Las Vegas\",4405,1823000,0],["
-    "\"Kyoto\",4959,1805000,0],[\"Minsk\",6413,1805000,1],[\"Barranquilla\",2494,1798000,0],[\"Shuyang\",4333,1770000,0],["
-    "\"Valencia\",2511,1770000,0],[\"Hamburg\",6352,1757000,0],[\"Vadodara\",3352,1756000,0],[\"Manaus\",1586,1753000,0],["
-    "\"Shangqiu\",4316,1753000,0],[\"Palembang\",1785,1749000,0],[\"Wuxi\",4345,1749000,0],[\"San Bernardino\",3876,1745000"
-    ",0],[\"Brussels\",6311,1743000,1],[\"Essen\",6332,1742135,0],[\"Bhopal\",3363,1727000,0],[\"Hohhot\",5541,1726000,0],["
-    "\"Luoyang\",4298,1715000,0],[\"Santos\",759,1709000,0],[\"Jianmen\",4300,1708000,0],[\"Warsaw\",6396,1707000,1],[\"Rab"
-    "at\",4040,1705000,1],[\"Vitória\",791,1704000,0],[\"Quito\",1563,1701000,1],[\"Antananarivo\",1081,1697000,1],[\"Coimb"
-    "atore\",2741,1696000,0],[\"Daqing\",6116,1693000,0],[\"Luan\",4319,1690000,0],[\"Wanzhou\",4282,1680000,0],[\"Budapest"
-    "\",5926,1679000,1],[\"San Jose\",4386,1668000,0],[\"Turin\",5843,1652000,0],[\"Suzhou\",4347,1650000,0],[\"Ludhiana\","
-    "4257,1649000,0],[\"Kumasi\",2209,1646000,0],[\"Qiqihar\",6112,1641000,0],[\"Anshan\",5564,1639000,0],[\"Cincinnati\",4"
-    "513,1636000,0],[\"Zhongli\",3501,1632616,0],[\"Handan\",4875,1631000,0],[\"Taian\",4893,1629000,0],[\"Isfahan\",4194,1"
-    "628000,0],[\"Yaoundé\",1898,1611000,1],[\"Sacramento\",4390,1604000,0],[\"Shantou\",3479,1601000,0],[\"Agra\",3728,159"
-    "2000,0],[\"La Paz\",910,1590000,1],[\"Zhanjiang\",3460,1590000,0],[\"Kalyan\",3075,1576614,0],[\"Abuja\",2263,1576000,"
-    "1],[\"Harare\",1049,1572000,1],[\"Xiantao\",4302,1556000,0],[\"Khulna\",3392,1553000,0],[\"Tijuana\",3879,1553000,0],["
-    "\"Weifang\",4904,1553000,0],[\"Santiago\",2983,1550753,0],[\"Xinyang\",4308,1541000,0],[\"Luzhou\",3812,1537000,0],[\""
-    "Perth\",361,1532000,0],[\"Toluca\",2876,1531000,0],[\"Leeds\",6280,1529000,0],[\"Vishakhapatnam\",3111,1529000,0],[\"K"
-    "ōbe\",4372,1528478,0],[\"Multan\",4227,1522000,0],[\"Kochi\",2737,1519000,0],[\"Gujranwala\",4246,1513000,0],[\"Montev"
-    "ideo\",295,1513000,1],[\"Oakland\",4381,1510271,0],[\"Niterói\",780,1500513,0],[\"Florence\",5272,1500000,0],[\"Ganzho"
-    "u\",3836,1500000,0],[\"Liuzhou\",3457,1497000,0],[\"Bamako\",2582,1494000,1],[\"Conakry\",2158,1494000,1],[\"Bursa\",5"
-    "388,1492000,0],[\"Virginia Beach\",4563,1491000,0],[\"León\",3231,1488000,0],[\"Nasik\",3354,1473000,0],[\"San Antonio"
-    "\",3545,1473000,0],[\"Fushun\",5569,1470000,0],[\"Changde\",3822,1469000,0],[\"Kansas City\",4469,1469000,0],[\"Daejeo"
-    "n\",4939,1468000,0],[\"Neijiang\",3811,1466000,0],[\"Phnom Penh\",2803,1466000,1],[\"Quanzhou\",3483,1463000,0],[\"Kha"
-    "rkiv\",6440,1461000,0],[\"Hyderabad\",3692,1459000,0],[\"Córdoba\",249,1452000,0],[\"Lomé\",2224,1452000,1],[\"Huainan"
-    "\",4321,1451000,0],[\"Doha\",3674,1450000,1],[\"Kuala Lumpur\",2029,1448000,1],[\"Maputo\",595,1446000,1],[\"Kaduna\","
-    "2647,1442000,0],[\"Ft.  Worth\",3944,1440454,0],[\"Gwangju\",4932,1440000,0],[\"Kawasaki\",4977,1437266,0],[\"Indianap"
-    "olis\",4505,1436000,0],[\"San Salvador\",2442,1433000,1],[\"Suining\",4275,1425000,0],[\"Karaj\",4780,1423000,0],[\"Ly"
-    "on\",5819,1423000,0],[\"Kampala\",1968,1420000,1],[\"Tabriz\",4767,1413000,0],[\"The Hague\",6310,1406000,0],[\"Davao"
-    "\",2414,1402000,0],[\"Marseille\",5257,1400000,0],[\"Meerut\",3724,1398000,0],[\"Mianyang\",4274,1396000,0],[\"Semaran"
-    "g\",1488,1396000,0],[\"Faridabad\",3719,1394000,0],[\"Novosibirsk\",6899,1389000,0],[\"Milwaukee\",5099,1388000,0],[\""
-    "Makkah\",3322,1385000,0],[\"Dubai\",3679,1379000,0],[\"Auckland\",197,1377200,0],[\"Maanshan\",4331,1366302,0],[\"Braz"
-    "zaville\",1668,1355000,1],[\"Lubumbashi\",1235,1352000,0],[\"Varanasi\",3754,1352000,0],[\"Yiyang\",3824,1352000,0],["
-    "\"Orlando\",3586,1350000,0],[\"Ciudad Juárez\",3917,1343000,0],[\"Ghaziabad\",3720,1341000,0],[\"Heze\",4881,1338000,0"
-    "],[\"Pretoria\",570,1338000,1],[\"Porto\",5218,1337000,0],[\"Asansol\",3380,1328000,0],[\"Lusaka\",1040,1328000,1],[\""
-    "Changzhou\",4341,1327000,0],[\"Mosul\",4754,1316000,0],[\"Yekaterinburg\",6875,1313000,0],[\"Peshawar\",4230,1303000,0"
-    "],[\"Jamshedpur\",3378,1300000,0],[\"Mandalay\",3416,1300000,0],[\"Mbuji-Mayi\",1422,1295000,0],[\"Madurai\",2356,1294"
-    "000,0],[\"Adana\",4714,1293000,0],[\"Sheffield\",6282,1292900,0],[\"Jabalpur\",3367,1285000,0],[\"San José\",2058,1284"
-    "000,1],[\"Panama City\",2073,1281000,1],[\"Nizhny Novgorod\",6826,1278000,0],[\"Chifeng\",5553,1277000,0],[\"Providenc"
-    "e\",5198,1277000,0],[\"Duisburg\",6329,1276757,0],[\"Munich\",5884,1275000,0],[\"Columbus\",5132,1270000,0],[\"Huaiyin"
-    "\",4335,1264000,0],[\"Stockholm\",6753,1264000,1],[\"Makassar\",1510,1262000,0],[\"Rajkot\",3343,1260000,0],[\"West Pa"
-    "lm Beach\",3601,1250000,0],[\"Dhanbad\",3379,1246000,0],[\"Mudangiang\",5601,1244000,0],[\"Geneva\",5825,1240000,0],["
-    "\"Shiraz\",3675,1240000,0],[\"Huzhou\",4342,1231000,0],[\"Tianshui\",4277,1225000,0],[\"Liupanshui\",3809,1221000,0],["
-    "\"Düsseldorf\",6330,1220000,0],[\"Maoming\",3461,1217715,0],[\"Seville\",4587,1212045,0],[\"Amritsar\",4252,1212000,0]"
-    ",[\"Vila Velha\",792,1209091,0],[\"Vila Velha\",1865,1209091,0],[\"Almaty\",5516,1209000,0],[\"Warangal\",3101,1203853"
-    ",0],[\"Rosario\",260,1203000,0],[\"Allahabad\",3749,1201000,0],[\"Benin City\",2246,1190000,0],[\"Jining\",4889,118600"
-    "0,0],[\"Maceió\",1377,1186000,0],[\"Sofia\",5350,1185000,1],[\"Abbottabad\",4240,1183647,0],[\"Banghazi\",4089,1180000"
-    ",0],[\"Cilacap\",1483,1174964,0],[\"Raleigh\",4545,1163515,0],[\"Prague\",6372,1162000,1],[\"Austin\",3940,1161000,0],"
-    "[\"Glasgow\",6700,1160000,0],[\"Leshan\",3805,1157000,0],[\"Ouagadougou\",2611,1149000,1],[\"Adelaide\",389,1145000,0]"
-    ",[\"Ottawa\",5741,1145000,1],[\"Shangrao\",3848,1144577,0],[\"Torreón\",3530,1144000,0],[\"Srinagar\",4254,1140000,0],"
-    "[\"Samara\",6496,1137000,0],[\"Vijayawada\",3107,1137000,0],[\"Omsk\",6891,1135000,0],[\"Birmingham\",3990,1128047,0],"
-    "[\"Nampo\",4919,1127000,0],[\"Yulin\",3458,1127000,0],[\"Xianyang\",4283,1126000,0],[\"Cagayan de Oro\",2409,1121561,0"
-    "],[\"Can Tho\",2812,1121000,0],[\"Barquisimeto\",2508,1116000,0],[\"Helsinki\",7050,1115000,1],[\"Kazan\",6835,1115000"
-    ",0],[\"Aurangabad\",3084,1113000,0],[\"Calgary\",6188,1110000,0],[\"Nezahualcoyotl\",2884,1109363,0],[\"Zürich\",5854,"
-    "1108000,0],[\"Baoding\",4882,1107000,0],[\"Zigong\",3808,1105000,0],[\"Sharjah\",3680,1103027,0],[\"Yerevan\",5435,110"
-    "2000,1],[\"Ankang\",4285,1100000,0],[\"Huambo\",1209,1100000,0],[\"Mogadishu\",2010,1100000,1],[\"Tbilisi\",5439,11000"
-    "00,1],[\"Ikare\",2250,1099931,0],[\"Belgrade\",5333,1099000,1],[\"Bhilai\",3368,1097000,0],[\"Jinhua\",3855,1092852,0]"
-    ",[\"Chelyabinsk\",6877,1091000,0],[\"Natal\",1381,1088000,0],[\"Dushanbe\",4826,1086244,1],[\"Mesa\",3898,1085394,0],["
-    "\"København\",6735,1085000,1],[\"Changwon\",4947,1081499,0],[\"Memphis\",4485,1081000,0],[\"Zhuzhou\",3831,1080000,0],"
-    "[\"Suwon\",4934,1078000,0],[\"Vereeniging\",566,1074000,0],[\"Xiangyang\",4295,1069000,0],[\"Ulsan\",4954,1061000,0],["
-    "\"Amman\",4142,1060000,1],[\"Zhucheng\",4905,1060000,0],[\"Dublin\",6260,1059000,1],[\"Edmonton\",6190,1058000,0],[\"S"
-    "holapur\",3086,1057000,0],[\"Rostov\",6020,1052000,0],[\"Dnipro\",6003,1050000,0],[\"Xining\",4847,1048000,0],[\"Norfo"
-    "lk\",4562,1047869,0],[\"Zhangjiakou\",5547,1046000,0],[\"Gaziantep\",4727,1044000,0],[\"Lille\",6305,1044000,0],[\"Ran"
-    "chi\",3375,1044000,0],[\"Monrovia\",2166,1041000,1],[\"São Luís\",1620,1038000,0],[\"Amsterdam\",6317,1031000,1],[\"Je"
-    "rusalem\",4125,1029300,1],[\"Guatemala City\",2431,1024000,1],[\"Florianópolis\",537,1023000,0],[\"Zhuhai\",3471,10230"
-    "00,0],[\"Port Elizabeth\",343,1021000,0],[\"Jiamusi\",6140,1020000,0],[\"Port Harcourt\",1874,1020000,0],[\"Bridgeport"
-    "\",5187,1018000,0],[\"Ufa\",6515,1018000,0],[\"Buffalo\",5155,1016000,0],[\"Hengyang\",3826,1016000,0],[\"Benxi\",5567"
-    ",1012000,0],[\"Haifa\",4123,1011000,0],[\"Medina\",3321,1010000,0],[\"Bucaramanga\",2101,1009000,0],[\"Maracay\",2513,"
-    "1007000,0],[\"Homs\",4149,1005000,0],[\"Rotterdam\",6314,1005000,0],[\"Cologne\",6331,1004000,0],[\"Qinhuangdao\",4907"
-    ",1003000,0],[\"Fez\",4044,1002000,0],[\"Aden\",2721,1000000,0],[\"Baoshan\",3795,1000000,0],[\"Cochabamba\",919,100000"
-    "0,0],[\"Da Nang\",3186,1000000,0],[\"Yongzhou\",3821,1000000,0],[\"N'Djamena\",2670,989000,1],[\"Tegucigalpa\",2461,94"
-    "6000,1],[\"Kingston\",2959,937700,1],[\"Naypyidaw\",3125,930000,1],[\"Djibouti\",2712,923000,1],[\"Managua\",2468,9200"
-    "00,1],[\"Niamey\",2633,915000,1],[\"Tirana\",5315,895350,1],[\"Kathmandu\",3763,895000,1],[\"Ulaanbaatar\",6093,885000"
-    ",1],[\"Kigali\",1715,860000,1],[\"Bishkek\",5509,837000,1],[\"Oslo\",6727,835000,1],[\"Bangui\",1917,831925,1],[\"Free"
-    "town\",2159,827000,1],[\"Islamabad\",4239,780000,1],[\"Cotonou\",2229,762000,1],[\"Vientiane\",3161,754000,1],[\"Riga"
-    "\",6762,742572,1],[\"Nouakchott\",3015,742144,1],[\"Muscat\",3337,734697,1],[\"Ashgabat\",4795,727700,1],[\"Zagreb\",5"
-    "903,722526,1],[\"Sarajevo\",5306,696731,1],[\"Chișinău\",5985,688134,1],[\"Lilongwe\",1253,646750,1],[\"Asmara\",3059,"
-    "620802,1],[\"Abu Dhabi\",3330,603492,1],[\"Port Louis\",854,595491,1],[\"Libreville\",1883,578156,1],[\"Manama\",3672,"
-    "563920,1],[\"Vilnius\",6407,542366,1],[\"Skopje\",5342,494087,1],[\"Hargeisa\",2340,477876,1],[\"Pristina\",5340,46518"
-    "6,1],[\"Bloemfontein\",555,463064,1],[\"Bratislava\",5911,423737,1],[\"Bissau\",2542,403339,1],[\"Tallinn\",6765,39402"
-    "4,1],[\"Wellington\",80,393400,1],[\"Valletta\",4653,368250,1],[\"Maseru\",563,361324,1],[\"Nur-Sultan\",6548,345604,1"
-    "],[\"Bujumbura\",1696,331700,1],[\"Canberra\",186,327700,1],[\"New Delhi\",3717,317797,1],[\"Ljubljana\",5898,314807,1"
-    "],[\"Bandar Seri Begawan\",2048,296500,1],[\"Port-of-Spain\",2525,294934,1],[\"Port Moresby\",1527,283733,1],[\"Bern\""
-    ",5840,275329,1],[\"Windhoek\",803,268132,1],[\"Georgetown\",2142,264350,1],[\"Paramaribo\",2150,254169,1],[\"Dili\",15"
-    "16,234331,1],[\"Nassau\",3603,227940,1],[\"Sucre\",924,224838,1],[\"Nicosia\",4703,224300,1],[\"Colombo\",2358,217000,"
-    "1],[\"Gaborone\",813,208411,1],[\"Yamoussoukro\",2194,206499,1],[\"Bridgetown\",2530,191152,1],[\"Suva\",1109,175399,1"
-    "],[\"Reykjavík\",7014,166212,1],[\"Malabo\",1879,155963,1],[\"Podgorica\",5308,145850,1],[\"Moroni\",1273,128698,1],["
-    "\"Praia\",2531,113364,1],[\"Malé\",2013,112927,1],[\"Juba\",1955,111975,1],[\"Luxembourg\",5826,107260,1],[\"Thimphu\""
-    ",3779,98676,1],[\"Mbabane\",584,90138,1],[\"São Tomé\",1873,88219,1],[\"Honiara\",1535,76328,1],[\"Apia\",1111,61916,1"
-    "],[\"Andorra\",5250,53998,1],[\"Hamilton\",4032,52320,1],[\"Kingstown\",2527,49485,1],[\"Port Vila\",1106,44040,1],[\""
-    "Banjul\",2535,43094,1],[\"Nuku'alofa\",639,42620,1],[\"Castries\",2529,37963,1],[\"Monaco\",5261,36371,1],[\"Vaduz\",5"
-    "871,36281,1],[\"Saint John's\",3008,35499,1],[\"Saint George's\",2524,33734,1],[\"Victoria\",1775,33576,1],[\"San Mari"
-    "no\",5281,29579,1],[\"Tarawa\",2056,28802,1],[\"Majuro\",2419,25400,1],[\"Roseau\",3011,23336,1],[\"Basseterre\",3007,"
-    "21887,1],[\"Belmopan\",2932,15220,1],[\"Melekeok\",2417,7026,1],[\"Funafuti\",1536,4749,1],[\"Palikir\",2418,4645,1],["
-    "\"Vatican City\",5280,832,1]]}}"
+    "{\"q\":20,\"c\":[[\"Afghanistan\",\"AF\",66.5,34.16,[83],\"AFG\"],[\"Albania\",\"AL\",20.11,40.65,[25],\"ALB\"],[\"Alg"
+    "eria\",\"DZ\",2.81,27.4,[76],\"DZA\"],[\"American Samoa\",\"AS\",-170.75,-14.33,[5],\"ASM\"],[\"Andorra\",\"AD\",1.54,"
+    "42.55,[7],\"AND\"],[\"Angola\",\"AO\",17.98,-12.18,[8,54],\"AGO\"],[\"Anguilla\",\"AI\",-63.03,18.24,[5],\"AIA\"],[\"A"
+    "ntarctica\",\"AQ\",35.89,-79.84,[6,876,31,20,61,22,11,16,10,10,8,3,9,15,8,8,7,8,10,11,5,11,10,7,5,6,4,6,5,6,5,5,5,5,8,"
+    "7,5,5,5,6,6,5,4,4,7,8,6,8,6,7,8,7,5,6,5,7,7,5,10,5,5,4,6,5,9,5,6,5,4,4,3,5,4,4,4,4,5,3,3,3,3],\"ATA\"],[\"Antigua and "
+    "Barb.\",\"AG\",-61.79,17.35,[6],\"ATG\"],[\"Argentina\",\"AR\",-64.17,-33.5,[222,13,4],\"ARG\"],[\"Armenia\",\"AM\",44"
+    ".8,40.46,[27],\"ARM\"],[\"Aruba\",\"AW\",-69.97,12.52,[6],\"ABW\"],[\"Ashmore and Cartier Is.\",\"AU\",123.59,-12.43,["
+    "3],\"AUS\"],[\"Australia\",\"AU\",134.05,-24.13,[348,7,7,12,7,7,5,11,7,42,6,9,7],\"AUS\"],[\"Austria\",\"AT\",14.13,47"
+    ".52,[51],\"AUT\"],[\"Azerbaijan\",\"AZ\",47.21,40.4,[8,46],\"AZE\"],[\"Bahamas\",\"BS\",-77.15,26.4,[11,10,7,9,6,9,9,5"
+    "],\"BHS\"],[\"Bahrain\",\"BH\",50.55,26.06,[5],\"BHR\"],[\"Bangladesh\",\"BD\",89.68,24.21,[74,6],\"BGD\"],[\"Barbados"
+    "\",\"BB\",-59.57,13.16,[7],\"BRB\"],[\"Belarus\",\"BY\",28.42,53.82,[67],\"BLR\"],[\"Belgium\",\"BE\",4.8,50.79,[29],"
+    "\"BEL\"],[\"Belize\",\"BZ\",-88.71,17.2,[13],\"BLZ\"],[\"Benin\",\"BJ\",2.35,10.32,[28],\"BEN\"],[\"Bermuda\",\"BM\",-"
+    "64.76,32.3,[6],\"BMU\"],[\"Bhutan\",\"BT\",90.04,27.54,[18],\"BTN\"],[\"Bolivia\",\"BO\",-64.59,-16.67,[83],\"BOL\"],["
+    "\"Bosnia and Herz.\",\"BA\",18.07,44.09,[27],\"BIH\"],[\"Botswana\",\"BW\",24.18,-22.1,[43],\"BWA\"],[\"Br. Indian Oce"
+    "an Ter.\",\"IO\",71.35,-6.19,[9],\"IOT\"],[\"Brazil\",\"BR\",-49.56,-12.1,[341,18,5,7,6,6,7,6,8],\"BRA\"],[\"British V"
+    "irgin Is.\",\"VG\",-64.64,18.43,[4],\"VGB\"],[\"Brunei\",\"BN\",114.55,4.45,[6,7],\"BRN\"],[\"Bulgaria\",\"BG\",25.16,"
+    "42.51,[34],\"BGR\"],[\"Burkina Faso\",\"BF\",-1.36,12.67,[53],\"BFA\"],[\"Burundi\",\"BI\",29.92,-3.33,[18],\"BDI\"],["
+    "\"Cabo Verde\",\"CV\",-23.64,15.07,[6,5,7],\"CPV\"],[\"Cambodia\",\"KH\",104.5,12.65,[50],\"KHM\"],[\"Cameroon\",\"CM"
+    "\",12.47,4.59,[78],\"CMR\"],[\"Canada\",\"CA\",-101.91,60.32,[15,13,35,756,6,13,34,72,97,31,207,7,9,50,36,44,38,79,83,"
+    "15,19,19,21,95,95,362,7,18,7,7,11,12,5,6,15,5,9,7,8,7,10,7,6,5,6,5,8,8,7,8,6,6,7,3,7,7,5,5,8,6,4,5,6,4,5,7,6,6,7,5,7,5"
+    ",6,4,5,7,7,7,4,4,5,6,5,4,4,6,8,5,10,5,4,8],\"CAN\"],[\"Cayman Is.\",\"KY\",-81.24,19.32,[5],\"CYM\"],[\"Central Africa"
+    "n Rep.\",\"CF\",20.91,6.99,[60],\"CAF\"],[\"Chad\",\"TD\",18.65,15.14,[56],\"TCD\"],[\"Chile\",\"CL\",-72.32,-38.15,[3"
+    "10,37,6,12,18,8,7,6,15,8,18,8,12,7,7,9,7,6,9,8],\"CHL\"],[\"China\",\"CN\",106.34,32.5,[4,5,536,14],\"CHN\"],[\"Colomb"
+    "ia\",\"CO\",-73.17,3.37,[118],\"COL\"],[\"Comoros\",\"KM\",43.32,-11.73,[5],\"COM\"],[\"Congo\",\"CG\",15.9,0.14,[66],"
+    "\"COG\"],[\"Cook Is.\",\"CK\",-159.79,-21.22,[5],\"COK\"],[\"Costa Rica\",\"CR\",-84.08,10.07,[39],\"CRI\"],[\"Croatia"
+    "\",\"HR\",16.37,45.81,[52,6,4,8,5],\"HRV\"],[\"Cuba\",\"CU\",-77.98,21.33,[56,7],\"CUB\"],[\"Curaçao\",\"CW\",-68.92,1"
+    "2.15,[8],\"CUW\"],[\"Cyprus\",\"CY\",33.08,34.91,[11],\"CYP\"],[\"Czechia\",\"CZ\",15.38,49.88,[39],\"CZE\"],[\"Côte d"
+    "'Ivoire\",\"CI\",-5.57,7.49,[63],\"CIV\"],[\"Dem. Rep. Congo\",\"CD\",23.46,-1.86,[115],\"COD\"],[\"Denmark\",\"DK\",9"
+    ".02,55.97,[19,35,7,6,4,5],\"DNK\"],[\"Djibouti\",\"DJ\",42.5,11.98,[13],\"DJI\"],[\"Dominica\",\"DM\",-61.34,15.46,[5]"
+    ",\"DMA\"],[\"Dominican Rep.\",\"DO\",-70.65,19.1,[25],\"DOM\"],[\"Ecuador\",\"EC\",-78.19,-1.26,[47,7,7,6,7,11,7],\"EC"
+    "U\"],[\"Egypt\",\"EG\",29.45,26.19,[58],\"EGY\"],[\"El Salvador\",\"SV\",-88.89,13.69,[15],\"SLV\"],[\"Eq. Guinea\",\""
+    "GQ\",8.99,2.33,[8,7],\"GNQ\"],[\"Eritrea\",\"ER\",38.29,15.79,[36,12],\"ERI\"],[\"Estonia\",\"EE\",25.87,58.72,[27,9,7"
+    "],\"EST\"],[\"Ethiopia\",\"ET\",39.09,8.03,[57],\"ETH\"],[\"Faeroe Is.\",\"FO\",-7.06,62.19,[7],\"FRO\"],[\"Falkland I"
+    "s.\",\"FK\",-58.74,-51.61,[21,11],\"FLK\"],[\"Fiji\",\"FJ\",177.98,-17.83,[13,8],\"FJI\"],[\"Finland\",\"FI\",27.28,63"
+    ".25,[93],\"FIN\"],[\"Fr. Polynesia\",\"PF\",-149.46,-17.63,[9],\"PYF\"],[\"Fr. S. Antarctic Lands\",\"TF\",69.12,-49.3"
+    ",[25],\"ATF\"],[\"France\",\"FR\",2.55,46.7,[15,113,7,10,7,6,24],\"FRA\"],[\"Gabon\",\"GA\",11.84,-0.44,[62],\"GAB\"],"
+    "[\"Gambia\",\"GM\",-15.0,13.64,[20],\"GMB\"],[\"Georgia\",\"GE\",43.74,41.87,[28],\"GEO\"],[\"Germany\",\"DE\",9.68,50"
+    ".96,[109,10,6],\"DEU\"],[\"Ghana\",\"GH\",-1.04,7.72,[36],\"GHA\"],[\"Greece\",\"GR\",21.73,39.49,[10,7,8,12,7,6,9,10,"
+    "10,10,15,94],\"GRC\"],[\"Greenland\",\"GL\",-39.34,74.32,[516,15,6,4,3,4,6,10,5,7,8,5,6,8,6,4,5],\"GRL\"],[\"Grenada\""
+    ",\"GD\",-61.68,12.11,[6],\"GRD\"],[\"Guam\",\"GU\",144.7,13.35,[8],\"GUM\"],[\"Guatemala\",\"GT\",-90.5,14.98,[23],\"G"
+    "TM\"],[\"Guernsey\",\"GG\",-2.56,49.46,[4],\"GGY\"],[\"Guinea\",\"GN\",-10.02,10.62,[72],\"GIN\"],[\"Guinea-Bissau\","
+    "\"GW\",-14.52,12.16,[28],\"GNB\"],[\"Guyana\",\"GY\",-58.94,5.12,[51],\"GUY\"],[\"Haiti\",\"HT\",-72.22,19.26,[23,6],"
+    "\"HTI\"],[\"Heard I. and McDonald Is.\",\"HM\",73.51,-53.1,[4],\"HMD\"],[\"Honduras\",\"HN\",-86.89,14.79,[43],\"HND\""
+    "],[\"Hong Kong\",\"HK\",114.1,22.45,[7],\"HKG\"],[\"Hungary\",\"HU\",19.45,47.09,[29],\"HUN\"],[\"Iceland\",\"IS\",-18"
+    ".67,64.78,[105],\"ISL\"],[\"India\",\"IN\",79.36,22.69,[318,7,6,11],\"IND\"],[\"Indian Ocean Ter.\",\"AU\",105.67,-10."
+    "49,[6],\"AUS\"],[\"Indonesia\",\"ID\",101.89,-0.95,[8,7,9,8,13,12,8,9,9,7,3,13,7,4,6,5,6,7,7,7,7,60,19,11,20,80,38,98,"
+    "27,17,7,16,9,8,7,88,5,8,6,5,6,6,9,8,9,7,6,13,5,8,8,6,5,7,7,5,7,6,6,12,5,5,6,9,8,8],\"IDN\"],[\"Iran\",\"IR\",54.93,32."
+    "17,[7,135],\"IRN\"],[\"Iraq\",\"IQ\",43.26,33.09,[49],\"IRQ\"],[\"Ireland\",\"IE\",-7.8,53.08,[67],\"IRL\"],[\"Isle of"
+    " Man\",\"IM\",-4.53,54.22,[6],\"IMN\"],[\"Israel\",\"IL\",34.85,30.91,[18],\"ISR\"],[\"Italy\",\"IT\",11.08,44.73,[96,"
+    "14,19],\"ITA\"],[\"Jamaica\",\"JM\",-77.32,18.14,[14],\"JAM\"],[\"Japan\",\"JP\",138.44,36.14,[9,7,7,8,7,37,45,23,99,1"
+    "2,6],\"JPN\"],[\"Jersey\",\"JE\",-2.09,49.22,[4],\"JEY\"],[\"Jordan\",\"JO\",36.38,30.81,[19],\"JOR\"],[\"Kazakhstan\""
+    ",\"KZ\",68.69,49.05,[206],\"KAZ\"],[\"Kenya\",\"KE\",37.91,0.55,[36],\"KEN\"],[\"Kiribati\",\"KI\",-157.38,1.82,[11],"
+    "\"KIR\"],[\"Kosovo\",\"XK\",20.86,42.59,[16],\"XKX\"],[\"Kuwait\",\"KW\",47.31,29.41,[6,11],\"KWT\"],[\"Kyrgyzstan\","
+    "\"KG\",74.53,41.67,[63,8],\"KGZ\"],[\"Laos\",\"LA\",102.53,19.43,[78],\"LAO\"],[\"Latvia\",\"LV\",25.46,57.07,[31],\"L"
+    "VA\"],[\"Lebanon\",\"LB\",35.99,34.13,[14],\"LBN\"],[\"Lesotho\",\"LS\",28.25,-29.48,[12],\"LSO\"],[\"Liberia\",\"LR\""
+    ",-9.46,6.45,[27],\"LBR\"],[\"Libya\",\"LY\",18.01,26.64,[58],\"LBY\"],[\"Liechtenstein\",\"LI\",9.56,47.11,[5],\"LIE\""
+    "],[\"Lithuania\",\"LT\",24.09,55.1,[28],\"LTU\"],[\"Luxembourg\",\"LU\",6.08,49.73,[10],\"LUX\"],[\"Macao\",\"MO\",113"
+    ".56,22.13,[4],\"MAC\"],[\"Madagascar\",\"MG\",46.7,-18.63,[61],\"MDG\"],[\"Malawi\",\"MW\",33.61,-13.39,[44],\"MWI\"],"
+    "[\"Malaysia\",\"MY\",113.84,2.53,[31,73],\"MYS\"],[\"Maldives\",\"MV\",73.51,4.17,[4],\"MDV\"],[\"Mali\",\"ML\",-2.04,"
+    "18.69,[94],\"MLI\"],[\"Malta\",\"MT\",14.43,35.89,[6],\"MLT\"],[\"Marshall Is.\",\"MH\",171.19,7.08,[6],\"MHL\"],[\"Ma"
+    "uritania\",\"MR\",-9.74,19.59,[47],\"MRT\"],[\"Mauritius\",\"MU\",57.57,-20.3,[8],\"MUS\"],[\"Mexico\",\"MX\",-102.29,"
+    "23.92,[214,7,6],\"MEX\"],[\"Micronesia\",\"FM\",158.23,6.89,[9],\"FSM\"],[\"Moldova\",\"MD\",28.49,47.43,[31],\"MDA\"]"
+    ",[\"Monaco\",\"MC\",7.4,43.74,[2],\"MCO\"],[\"Mongolia\",\"MN\",104.15,46.0,[123],\"MNG\"],[\"Montenegro\",\"ME\",19.1"
+    "4,42.8,[18],\"MNE\"],[\"Montserrat\",\"MS\",-62.19,16.74,[5],\"MSR\"],[\"Morocco\",\"MA\",-7.19,31.65,[69],\"MAR\"],["
+    "\"Mozambique\",\"MZ\",37.84,-13.94,[98],\"MOZ\"],[\"Myanmar\",\"MM\",95.8,21.57,[149,7],\"MMR\"],[\"N. Cyprus\",\"\",3"
+    "3.69,35.22,[10],\"\"],[\"N. Mariana Is.\",\"MP\",145.73,15.19,[5],\"MNP\"],[\"Namibia\",\"NA\",17.11,-20.58,[45],\"NAM"
+    "\"],[\"Nauru\",\"NR\",166.93,-0.52,[4],\"NRU\"],[\"Nepal\",\"NP\",83.64,28.3,[49],\"NPL\"],[\"Netherlands\",\"NL\",5.6"
+    "1,52.42,[31,4],\"NLD\"],[\"New Caledonia\",\"NC\",165.08,-21.06,[11,7,10],\"NCL\"],[\"New Zealand\",\"NZ\",172.79,-39."
+    "76,[93,8,65,9,10],\"NZL\"],[\"Nicaragua\",\"NI\",-85.07,12.67,[43],\"NIC\"],[\"Niger\",\"NE\",9.5,17.45,[55],\"NER\"],"
+    "[\"Nigeria\",\"NG\",7.5,9.44,[83],\"NGA\"],[\"Niue\",\"NU\",-169.86,-19.05,[6],\"NIU\"],[\"Norfolk Island\",\"NF\",167"
+    ".95,-29.03,[7],\"NFK\"],[\"North Korea\",\"KP\",126.44,39.89,[46],\"PRK\"],[\"North Macedonia\",\"MK\",21.56,41.56,[15"
+    "],\"MKD\"],[\"Norway\",\"NO\",9.68,61.36,[280,4,4,6,7,5,9,4,6,9,5,12,17,4,5,5,3,22,35,89,7,5],\"NOR\"],[\"Oman\",\"OM"
+    "\",57.34,22.12,[6,38,6],\"OMN\"],[\"Pakistan\",\"PK\",68.55,29.33,[123],\"PAK\"],[\"Palau\",\"PW\",134.58,7.52,[4],\"P"
+    "LW\"],[\"Palestine\",\"PS\",35.29,32.05,[9],\"PSE\"],[\"Panama\",\"PA\",-80.35,8.72,[55],\"PAN\"],[\"Papua New Guinea"
+    "\",\"PG\",143.91,-5.7,[11,27,59,8,6,7,5,5,10,8,8,9,5],\"PNG\"],[\"Paraguay\",\"PY\",-60.15,-21.67,[41],\"PRY\"],[\"Per"
+    "u\",\"PE\",-72.9,-12.98,[111],\"PER\"],[\"Philippines\",\"PH\",122.47,11.2,[56,13,11,15,13,12,10,47,5,9,8,5,8,8,7,4,8,"
+    "5,6,8,10],\"PHL\"],[\"Pitcairn Is.\",\"PN\",-128.32,-24.36,[4],\"PCN\"],[\"Poland\",\"PL\",19.49,51.99,[64],\"POL\"],["
+    "\"Portugal\",\"PT\",-8.27,39.61,[5,45,6,6,6],\"PRT\"],[\"Puerto Rico\",\"PR\",-66.48,18.23,[7],\"PRI\"],[\"Qatar\",\"Q"
+    "A\",51.14,25.24,[10],\"QAT\"],[\"Romania\",\"RO\",24.97,45.73,[44],\"ROU\"],[\"Russia\",\"RU\",44.69,58.25,[4,4,5,6,3,"
+    "93,1201,9,15,46,37,13,21,23,36,10,5,43,7,8,7,11,3,4,3,4,5,4,5,5,5,3,5,4,3,5,6,4,6,9,8,5,7,4,4,6,10,7,4,4,5,3,6,9,6,4,6"
+    ",5,7,5,7,7,8,5,11,8,5,5,5,6,4,4,10,7,14,20],\"RUS\"],[\"Rwanda\",\"RW\",30.1,-1.9,[21],\"RWA\"],[\"S. Geo. and the Is."
+    "\",\"GS\",-31.06,-55.68,[13],\"SGS\"],[\"S. Sudan\",\"SS\",30.39,7.23,[62],\"SSD\"],[\"Saint Helena\",\"SH\",-5.71,-15"
+    ".95,[6],\"SHN\"],[\"Saint Lucia\",\"LC\",-60.98,13.89,[5],\"LCA\"],[\"Samoa\",\"WS\",-172.44,-13.64,[5,5],\"WSM\"],[\""
+    "San Marino\",\"SM\",12.44,43.93,[6],\"SMR\"],[\"Saudi Arabia\",\"SA\",44.7,23.81,[13,73],\"SAU\"],[\"Senegal\",\"SN\","
+    "-14.78,15.14,[52],\"SEN\"],[\"Serbia\",\"RS\",20.79,44.19,[44],\"SRB\"],[\"Seychelles\",\"SC\",55.48,-4.68,[4],\"SYC\""
+    "],[\"Siachen Glacier\",\"\",77.13,35.34,[4],\"\"],[\"Sierra Leone\",\"SL\",-11.76,8.62,[26,4],\"SLE\"],[\"Singapore\","
+    "\"SG\",103.82,1.37,[6],\"SGP\"],[\"Sint Maarten\",\"SX\",-63.07,18.04,[3],\"SXM\"],[\"Slovakia\",\"SK\",19.05,48.73,[2"
+    "6],\"SVK\"],[\"Slovenia\",\"SI\",14.92,46.06,[24],\"SVN\"],[\"Solomon Is.\",\"SB\",159.17,-8.03,[6,10,9,5,8,8,5,6,7,8]"
+    ",\"SLB\"],[\"Somalia\",\"SO\",45.19,3.57,[31],\"SOM\"],[\"Somaliland\",\"\",46.73,9.44,[16],\"\"],[\"South Africa\",\""
+    "ZA\",23.67,-29.71,[83,12],\"ZAF\"],[\"South Korea\",\"KR\",128.13,36.38,[43,5,5],\"KOR\"],[\"Spain\",\"ES\",-3.46,40.0"
+    "9,[9,5,7,89,5,8,8,8,6],\"ESP\"],[\"Sri Lanka\",\"LK\",80.7,7.58,[20],\"LKA\"],[\"St-Barthélemy\",\"BL\",-62.83,17.9,[2"
+    "],\"BLM\"],[\"St-Martin\",\"MF\",-63.05,18.08,[5],\"MAF\"],[\"St. Kitts and Nevis\",\"KN\",-62.76,17.34,[7],\"KNA\"],["
+    "\"St. Pierre and Miquelon\",\"PM\",-56.33,47.04,[8],\"SPM\"],[\"St. Vin. and Gren.\",\"VC\",-61.34,13.09,[7],\"VCT\"],"
+    "[\"Sudan\",\"SD\",29.26,16.33,[79],\"SDN\"],[\"Suriname\",\"SR\",-55.91,4.14,[31],\"SUR\"],[\"Sweden\",\"SE\",19.02,65"
+    ".86,[10,5,137],\"SWE\"],[\"Switzerland\",\"CH\",7.46,46.72,[40],\"CHE\"],[\"Syria\",\"SY\",38.28,35.01,[38],\"SYR\"],["
+    "\"São Tomé and Principe\",\"ST\",7.02,0.97,[8],\"STP\"],[\"Taiwan\",\"TW\",120.87,23.65,[11],\"TWN\"],[\"Tajikistan\","
+    "\"TJ\",72.59,38.2,[70],\"TJK\"],[\"Tanzania\",\"TZ\",34.96,-6.05,[6,6,57],\"TZA\"],[\"Thailand\",\"TH\",101.07,15.46,["
+    "7,115],\"THA\"],[\"Timor-Leste\",\"TL\",125.85,-8.8,[13,5],\"TLS\"],[\"Togo\",\"TG\",1.06,8.81,[25],\"TGO\"],[\"Tonga"
+    "\",\"TO\",-175.16,-21.21,[9],\"TON\"],[\"Trinidad and Tobago\",\"TT\",-60.92,11.0,[8],\"TTO\"],[\"Tunisia\",\"TN\",9.0"
+    "1,33.69,[42,7],\"TUN\"],[\"Turkey\",\"TR\",34.51,39.35,[118,22],\"TUR\"],[\"Turkmenistan\",\"TM\",58.68,39.86,[86],\"T"
+    "KM\"],[\"Turks and Caicos Is.\",\"TC\",-71.75,21.82,[6],\"TCA\"],[\"Tuvalu\",\"TV\",179.21,-8.51,[3],\"TUV\"],[\"U.S. "
+    "Virgin Is.\",\"VI\",-64.78,17.75,[6],\"VIR\"],[\"Uganda\",\"UG\",32.95,1.97,[33],\"UGA\"],[\"Ukraine\",\"UA\",32.14,49"
+    ".72,[126],\"UKR\"],[\"United Arab Emirates\",\"AE\",54.55,23.47,[23],\"ARE\"],[\"United Kingdom\",\"GB\",-2.12,54.4,[1"
+    "38,7,11,8,7,7,8,7,13,8,5,5,20,4],\"GBR\"],[\"United States of America\",\"US\",-97.48,39.54,[6,6,13,8,28,416,10,5,9,8,"
+    "11,10,6,5,5,11,6,8,7,5,4,5,5,11,11,19,24,10,11,6,14,4,9,10,6,7,4,7,4,8,10,7,454,9,3,11],\"USA\"],[\"Uruguay\",\"UY\",-"
+    "55.97,-32.96,[32],\"URY\"],[\"Uzbekistan\",\"UZ\",64.01,41.69,[93,8],\"UZB\"],[\"Vanuatu\",\"VU\",166.91,-15.37,[9,6,5"
+    ",8,7,8],\"VUT\"],[\"Vatican\",\"VA\",12.45,41.9,[1],\"VAT\"],[\"Venezuela\",\"VE\",-64.6,7.18,[7,117],\"VEN\"],[\"Viet"
+    "nam\",\"VN\",105.39,21.72,[6,126],\"VNM\"],[\"W. Sahara\",\"EH\",-12.63,23.97,[26],\"ESH\"],[\"Wallis and Futuna Is.\""
+    ",\"WF\",-178.14,-14.29,[5],\"WLF\"],[\"Yemen\",\"YE\",45.87,15.33,[40,7],\"YEM\"],[\"Zambia\",\"ZM\",26.4,-14.66,[67],"
+    "\"ZMB\"],[\"Zimbabwe\",\"ZW\",29.93,-18.91,[36],\"ZWE\"],[\"eSwatini\",\"SZ\",31.47,-26.53,[11],\"SWZ\"],[\"Åland\",\""
+    "AX\",19.87,60.16,[11],\"ALA\"]],\"p\":\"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"
+    "HgoKCTgHBAMDAxUADwY5AU8LJw4FAAAFEg0rAA0FBgkZBQ4DEwMCARQBBgNHCwcDVAEFBQ4FFwESAwALCQV+HQQDZQcGA0QBRgheEQgHDAEUBBQDDQcXAB"
+    "IDdgMiB6wCFRgFAOEBv3AAAOIBzAIHqAELtgEBhAILJwwiAtUCEjgEJQYcBgMCOQhZATUOwwEWBwQwAzICiAEPcAIcAxIFNgQkBW4BUAgQBBkEWgZiFkMU"
+    "HgolCFUIFAbSAgoEAi0GAQQlBBEGEAhMBAUEDAIBBHEOKQgBBl0CPwwNBAoEPAYQBnUCKQoHBgoMAg4IAiIFJgY4ASQDEgVGAVANPg4XBAMCAggyCRgEJA"
+    "kSAgcIDAIRBgwEAwgpCkcAKQY2CnILJQwEBAwENAIuDDACPAkNCDwOVAQmARAMJAY+BUYEWgVwCNoBAUoENgp+AxgYLAcJCRADFQcHDWAIBAIHCAQCAwoY"
+    "AiQFAgcBBQkFIwsEAVQAagVECkgAOAEaCVwECAQHAkMMEggDBi0AERQpBAMEAgYQAkQFSAY9CmECExQMBB4BBAMJAwQBqAEASAsuBCgDOAZOBRICCAYBBB"
+    "QGEgEICA4AGAMNCwYFKAIYBSgGIAtwDSQEBgQDDgICIgUJDAYGJgUWBwYHTgIEAw8JBAFGCDQBKgqSAQxCDA4KEhQXFgEUBw4bHAEOCQgWBCABEAoBBA8I"
+    "CgQEDAoIDQoKDAgGIQACEhIGBgsMAgQDABgIBBYAAggBBAYGEgIDBB4CBQgIAQAGGgQJBgAEDAocAwEIFgQCCAoDGAYWDAoKNgoaCjoMDACPDs8YPAAGAx"
+    "gbAwsbAwoDAQPhAREVBa8BAQcEAAgmEiwBTBoEAgMEDQIKCAAGCgQFAggILBZaCloJIAkBCTUFBQPVEo0ZAw8dB1EEEworBWMSDgQQB64BAhIEDwIDCBAA"
+    "AQQeBh4BBgMDBxQD8RXPFQEDEAAMCwwTIB8CIwsNGQ81A0cAEQILCA4ETAEaBDkACQYiAgoGJwQVBhcJIQIKBREFHwQXCAIICgQcAwEICAIeBwQCBwYGBD"
+    "IBHwYBAg4EKAMUBiACFgcBCicECwYGBBwIHgEdCh0BGQYFBgYUDwgECAgCOgYMBdMeuxYBBwoABAgIAAYDBQMKAxQOHgEHBRsFOAYADRMBAgVdApsBEgYE"
+    "TgYQBzAM1SWFFwwJHQUABzMBGQQIBAUEDAYdBA4IvSfzFhgDFAkXBSIBEgQUBQMBDgUBBTECLQwNChcBCQoIBtkx9xgxAT0GSQoXCAYKJAwiAWwZGgucNJ"
+    "MYWgchBysCGQcVDhIECQYEAhQA2wn3GAoCAgQwCR8DNwYHBAwEzQrjGGkAKgj9FfMYNQYDBA4MngEgHgFjHxEJAQWJEoEUDgQMCQcDBAEPAgcDAQQJAQMC"
+    "DAIFBgsACAgQBK0R3RMQAQIDAQEbAhUFAwQSCI8SqxMOAxMBAQMJAAMDEQIMCN8TkRQDAxIAIwsTBh4SCgG9E48UCQMHAAwKAwYGBBAFBQefFYkVHwsNCh"
+    "4aFgoGAwkFAAcKAxUHgxeJFgYBBQMrBzkFCQYKBiwECAYOBwgItxflFRYHBwctBAQGnRfrFgsHDAUHBTUKBwggBBEGDgQqAwYDvRzvFg0ABgwLDA4CFAEA"
+    "BQMBBAEABbI0tRgJAysBBwIDBiIDGgjIH8MUHQQMCA4ADgWyCP8VEwENBAEEDggMAesBhRYJAQsGFAKDAYUWBwIOCA4ABAMBA9UUgxlBFkgBEAUEB4EV6R"
+    "gzAAoGGAQaAQcDnRGPEwUBBQYCAh4BuRHtEwMBCwYUAgID8RGVFAcAAAQWBAMDwRHbEwsBCQQEAhIArxPjFQMBAwoNDAwAEgcAAwMB9xLFEx4BDQUHBhkD"
+    "AwQOBL8W4xUfAgUEBAQQANkd2RYFAAACGgYEBdUg7RYNAQUCAwYIAq0lkxcNAAoEBQgYAAwD5SenFxUCBwQBBCQDBAHPMvsZKQAdCjgBHgWRMr8ZiwEIHg"
+    "QeAKAzsRcJAgAEEgSKNf8WBQEHBAYGAAIGAgYHwjONFQUAAQICBAAGBAMEAQABmB7RFA4AAgMXAQMABASoILkUBwADBgsCAQQGAAoBAgXoGvUUBQENCAIE"
+    "EgEGBbIVyxYBAAICCAYEAAQBAQPAFokWBQIHBAAGBgQEBQYDAgOWD+8UCQAAAgICDAAGAQEBiAXvFQEBFwgOBBoCeocWDQADAhgGAgEBAXWfFg0AAwQAAg"
+    "YANPkVAwUBAAUIAQQSAgIDZY0WEgEJCREDAAYHBhUGtgGDFg0CBQYSAgQDtwaLFwEJCgUDBwsCDQwjAiQGEgwIAYMF2xYHAAUCAQQGBPMDxRYHAQkGAgIE"
+    "AI0K8RgJAAgEEgD9EosWBQADBAICFAABA/USmRYJAAUEDgIEA8kUyRQNAAIEBAAABAQEDAAAAwUBhRWVFQ0AAQQUAgQBsxb5FQoABAEHBQUAAwaLF/UWBQ"
+    "ADAgwIDAC9JJUXGQIoCgoB+SinFysGEAYeA7Et0xcjBhAC5y2FGBMBAAYiAQQBty6HGBkAAQQgAdUu+xcqARsDEQT5Lv8XFwIaAgQB6y3pFwcAEwgSAe8t"
+    "+RcDAREECAIKAP8ulRgrBBQCjTCBGUcIBATRLosYPQQmBK8x0xknDC4JoxOqBQEBAwABBAQCBAH/EbcJCQ8CCQkZAgMHCwIpCQUFFQYVBQMKDx4LEA0JFQ"
+    "wPEAMBFRkfBQ0ZDUEPMQUdAhMGAhEKAwUBBAEBDwUBAwsACQYHBQkVBxkBMRAHAQMLBicSBQAFBgEMAgIGBwISBAYHAg8RBxEQEQUDAx4HFQkPDQAdAwcL"
+    "BQANFQIdCxkfBA8cFSYFBAcBBxELDAAGA0EnCQsDFwMFDQMPDgAHDQEQAAgFFQkHEQcHBgIGFQ8BFAMWFz0MTwIAAhEOBAoBGAUEGQUNGAIOBQgGDAwABA"
+    "wSCAAMDAoHDgYQEgwBDgoIBxQKCAMEAAoKBAYKCQoRBAAGIAAECAEEFwIADAQGBxgGBA8KAh4OCAUQASYKDAMIBggBDgYCBhoWDgsiASQGDgwEDg4AFgUK"
+    "BgQOIggEAiQLBAQMDRwECgcEBQwCCgIGCAYGGAgCBAYDBAMgCAgIHBQUDB4WCAsUCAwHGggQBQoCCAoKJA4OKgcIFBgOBAYMEgseABAFChcSICoCGhcKES"
+    "QbLg0cETITDAsEBxUZAxEPEwAFEgJECwwKEgMKEAwCDAwGDgQcGAAOGQEZBQcTCxMFCQsZDQIHBwIpMbkVkREAWBARBwIBBw4BBgkcEyoTKgUJBykFGQaV"
+    "FIsRHgEhBQMC/g20DBEOGQQDDgYICRA+CAgFBQEWCQcHFhMBBQsAGA8MAQUFCgcHAAQLDwADDgkGAAYLAQsEAwbrFfIDAAEBAgMEAAIEAdAm8QMBAAAC4C"
+    "zdAwMNDA0IHwELCBcIAxQICAkaEQY5DBMGAAodAxcMCwIRHg8KAA4NKBUGBwUCAQUUFQoRCiEEAgYFAhAWDwIIBgkEIQwNHAsMEwwHCA8KCQAJCgkBMRQp"
+    "AA8JGQMXBxkDIw8XAw8LCQABDQUNFwUDAA0HAQYBDxEBEwkHDRkJJwAbEQc/BykbGQMGBQQCAQsJDAcBBQoPBAYGAQYHAA0JCQYIAAgKBwgTCQoBKxcrEB"
+    "0GAwUHAg8KFwgXGgIYAwwfHgoEBAMACB8JCwIMGAAKDxgPJx8DBA4QAAQeEhYDEAYEBxQABw0PBxEfDxUXAg0FBgUDFQ4EBAoDCRoLDAcQDwQHEAYAAAgX"
+    "DhEAEQoVASkUDQNJA0EVNwEtFxMDDxcNCzUDAwYZAD0DDw8VBR0TCwE1AhMIEQ4VCAAeDgUOEgA8Fy4JOBsqAx4hLgQBAgYKEQoCAAYJCgcQAgQKCQALBg"
+    "YGCwQDBAQAEh84BBgKEgIUAwoMHgQCAgEAFwoGDBYeDBYSHBAcASAMFgYOChQBOBIODBQgFBAHFgQQEg4KDhgpAhIKAQAIDRAGBAEIBgAEBwgGCgUSAA0E"
+    "AAYIAgIKBQMDCAIKBAAGCg4HAAYFAAEGCAYMAwUQEAgCCgIBAQkGBAQFBAQCFAgFBgYGBQoIAAYEAhYLHhsFFwQEBAEBChAMEgUGCQIMEAsADAgACQgEBA"
+    "sGDBAGEhAKAwYACAoKCAIACAoDAAgSDAYJGAAIBAYDBAYIAgECABAFBhECCQYGBAgDCAQOCwoECgscBRQHDgIMBwYAHA4HDQwABAcGAQAMDAgCBw4HDxEC"
+    "BwUJBQQNBQAZFR8CBR4TBAUQBQQHCAAcDRYRHgcKESANEgQOCBY2CigFGAQMBQ4IFgEMCAYEAAEIBQQABgYOBAEILAwKBgEBAwwRABPsL4UIAwgCDggIAw"
+    "gEAgQLzCuVBQEDCwMABAYIDAIEA9wqpwQEAQIEAgEFCQIDBgEBAxUEBAIBDAoG4ijTAwYDFQAABAYCAQYGBugoxwMQAgoGDAkXExEOBRCwI5EIAQEHDAEK"
+    "AgCAK5ULDgAGAxEBBwUJAhEBBwYEBhwGCgCeL6sHBAEAAQIDAQMHCgAEqi3fDAoCKA8QAgYBBgYSAAYGCgAEAgoBBjUFBgAEBwsDDwQTBwEFCAYCCQQDBw"
+    "UKAQ8JAgQFCQsLBBMBAQYIBA0ADQ4LHAoJAgYFCAMBAAgTGAMQAg7+LMMMAwgCCAQEBAECC6AutQwMCQEDAgEHAwcKAAQFAggEri7LDAQFAQEBAAECBwAD"
+    "Av4C4g4ECAUCCgQSCQABBgIECBABCAMuCAAEFAEMBQIGBQICCAcIAgIWCAYKCAEECAoFGgAIBgQKKgkUAg4DAgMDBwwPAwsZAQwDCQUADw8FAwUpAw0HUQ"
+    "oNDAAGIwMLCRMEAwYHBRUIgA6yDAoEBAcaAAEFCgUEDRcEog+CDAkBFxIMBgcKCAYLDBMHJxcDDAgACQgGBgsCFxAMAAIKEwwBBAgIFQoGAgcGDAYYCRoD"
+    "BAgRDgoKDAMWExQDGBAGCgQBICcOBxADBgcRAA0DCRcCCQcLBQQFC6EYygcDAwIBBAQCAQILAQMHAAMMBQYMBJEYjAgFBAYGABAJDBECEAAUDQAHAwPpFt"
+    "AGAwcVAAAECAQKAQgGpRjcBwAJCwUDCAsGCAABBAYSBgPDGK4IGAEhBwkICAMICJcX+AYDAAICDgwDBAICBAIABwMH+Rf8BxQNABMFBgQAAgwHCBEGBASx"
+    "F5QHAwYJBAIEBRDoD4wIAQMDBgAMBgDqG/QGByYEBgkCAggHCAYYFQoFBgYKBgAGDBQCBwoJAg8ODhIDBgICEgsEAAEGBAAICwYDCAAECAYJAhkYBUAAEg"
+    "kJAAUTBwcVAwcRBhUGBAYHBgIIGgwACicGNwsGBQMEFQkOBzABAQsYCwkJAQsSARYBBwsCDgcFEwYPDRMHAgYKCQUBBAQOAwEDDwkJARYADwUHCQawHPQG"
+    "CwEIDAcUBAAKDcsSjAQAAQMCAQIABgIABgX2CaQQGQANBwcLBAkDAw8KHwMJCg0HFQYTAwACDwIFBjUGOQENCQsCAwUBCAQOEQocEg8wIAESAgQIGAYCBQ"
+    "oAAAQHBAwWEgoMAAgEDQQGDBIIFgEUDhIBCgUKAg4BAQUGAx4GGgsDCQgJBwkOBQMFDgsSBQMJHAMABQoFAAEVCR0EBQcMCQIRqgGIECACBgUaBQcLGAkB"
+    "AwYBAAUJBwMCCQkGCQMDCwEZDAEOCQcNAAEMEQIDCA0CBQoJAwkIAwgeChoF7RvIBQAGDgAOFgYBAQMIAAIDBRkCAwMhFx0NAED4AQgECRwCAABSBwwBGh"
+    "UOAA4EDBYSFgEOEgAOEgggGwMLCAsGEwMHBQMCBQMJBwMHDQMNCwEBa50UjAoBAQEABAICBAIA0hzWCAEHBgMKAAQFAxExAw8GFwcbBgsOHiIUCg4BAAUa"
+    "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"
+    "Bt8n6g9EDRodIg0UFwQEBAkJBTMOCwYMCgIGBQcVAQ0GCAQLAgAGFwAACBACDwINCgcBBQoDAwMEDwABDBABAggXAwsIAgQQAtEovBEBCAsADQohCgcAAQ"
+    "gJAgIICwIEBC0wIxQFCBMIAwwRCB8HAgEHAwULIQkFDj8iBAoXAAkFKQQA9gJIBTYPaA8HBhEEAAIMAgsCCAgQAAYGHAICCBQHCQkoCAoIFAAFAgICDgEo"
+    "CBQKHAEKBAYDAwMvDSsDDwkNARsNAgMGAQMEHAAFAgIIIAgEBhIAAgMKBAQJEg4QBjAKCQUEAwgCFg4YBhEGBgYeCRYTEgkeBw4EBwgGCBIGCQISBAQBAg"
+    "0MAQ8JBgMgAg4GBgooACwFIAk0BUANMAEHBBICIAUqEQUFGQAPAwsJDANqAzwEJggQCRgBCAsKCBgNBAMDARMAMhsRDgEIGAEHBgICCQYDCgsIAAQIBAEG"
+    "OAYABBoMGwMFBScABQEABRMAEQYQDFYMEgEMER4FBgcqAi4NHgEsBj4DFAILBgIEHA0UAwwGAQQVBhEDCwgEAgkIEgEQBAUEFgAQCRYCCQkeCA8dCAkSAg"
+    "MDEAEABScCGBECBAsKGgAGDA8UCAocAjQWBwIBCgUEBwcVAAIEEggFAgAGGgQHBQIADAYDAAAEGwEPCAUBLQgXEAAGCgYQAgMCBAQNAQsGBBIQBhQBBgYR"
+    "BBoMGAQMCRYAAAMcCwYLAwcaBwwNDAIIBR0CBwUUASMPGAAQAxwECQMqAwsABwcNAhQHCgcBEQwHDgoKFA4KCgAoEQgTEwACDSYdIAwGDBIKChgIBBoACQ"
+    "QKCBUIAxgwABoFNAEPBRIDAgUiAQIDFwcWAQYDGQsZAA4LCAIBCR4RBRFNGwcCDw4LAgICCwQLBAkFDgIWCQ4PAAMRBA0DJQ4rAQAFHgktGQ0DEwAfDicK"
+    "QQAOAwICLAMmEUwFAAUJBx8ZGwcPBAIFEQQHBgkBCAcLAgYHBQMZAy8IDQA1DgYLDAAFBDIJCwUYBi4PAw0ZBSMAEAcXAQcFCAkZCAwFBQULAAADCQAMBx"
+    "cJAAUHAQIFERUJAwQDBREAGwUHGg0BDwoSJAAeOQ0PRA4UAUYPHg0YEUgPFAkFCQwILgA8CQgJBxUKEQAVBQccFwAFCQMQACARCA0PCw4IEAAeFQ0OAAoI"
+    "CAgCCgUGCQYMCQoWFAsQAggHCAcYBggFBAQCCQQEAhUUTBoqHAgUABwNFhkUJRACChwUAwQECBADBQQGBAIICwQGAgkMCAQLBAgIFwESDgAMCgQTDAUSIA"
+    "o+CQQBAwESBBwHAAQmCigNAgEDBwoCCgEIBQUDDgQIAwcFCAEDAQ4HLAMMBwwCBAYGAQIFDQ0EDycBJAUGBwMNDgEHEQMBBQYNBw4BFggWAAwFBgkDDRsJ"
+    "GgYQEgQHBQUMCgIPBggiDA4MCgUEBwQEBQoIAgECCAQMAgsGDAQDBhIBDQYBChABAwYOEgwDBAMNBRICBAMBBwgCDAsHAwYDCgIGBRUFHAABBwoCCAkbCw"
+    "4EGAAHCREHHgYIBw4BAAsVAxgDAgEFAxoJAAstBB4JBwUUAQkDDgECBQUBDgUOBAgHCAIBBQgFDxEiCgIDCgAPDxgQCgEICxADEgYEBxIDCwcdBQcHLQcN"
+    "CQkCDAUJCUQeHAQNAAAEJAEKDQ0HBgUUDA4AFgsGCQMHBA0TAxYDAQMHAg4HNR07BT8pPwUHBh8CZQAxAxEHDxklBQQBHQsbGTUKMA0HDTElJQkfDRMRFQ"
+    "kJAg4HORcpGw0PUQELBQoVBQMvESkFLRUJAg0GAwwEBhQMECYPSCkSBggFBA8ABRIPAwkIAwqLATgpCzMEBQQXBRMKDwADBhMGGwEjCAkWCwIADdEIAAMC"
+    "BwEFCgwCAgQPAQQOBQkHARMIAgYIBQgECQIAEAMCBAUFBQsFEwoJEAgKAAgHDREAAQYDBxECDQQWBBcABgYFAAAIBQUPARkMAAgMChwEGQANBwUMBAgDAA"
+    "IIFggWDRMQCgoBBgEHHw8JEQkODAYECgsHCBYLAQUMFwgBCAwGAQUOBRAACAUJChMCAQgIBA8ACQcBCQsFDQwRBgwSEAQRAQ0IBAogIAUAAwQBCQcJpyLK"
+    "GBIFAAUFAZcBAmAQwSK0GCIBBQMrAx4FAwcTAUEDHwgCBAcGBAQkBI0klhgCASEFFgcRAQwHKQUBBwcBHQQIEAMAIwsIBQ8HFwgFCQgDDQUTABEODQcbAh"
+    "MDCQICBgsAFAoiAmIiWgIGAg0CFgTrIeIXGAELByAEDAcABAgABQYGAioBBgkRFSsHNwAPBJEBGS0CFwYFAgQCOgwwABYKZwcFAgAGEAYVAgUHDQIGBQMB"
+    "FQMPBA0FHQgrBA4ILgImCDMDGwIOBEgGQQIEAgEEEAQ4AScECAgYAiABEAksACIJBwMUARQJTgEIBAEEIwoQAgAEIQwmDhQCEAEHBRYNCwXjI9gWJAIMDB"
+    "YCPAsDBRUHCAE8DgAEDQQDBhoAMhEWIRABFAoPChUoDAIFBAICPgUsDxQfFA8CBwcJAgMkDxQFAgYqDQwABgUSAAgNBQULAgUGBQUXBg0FAgMBASEEEAcB"
+    "CRoMDAAGAQEHCgEBBykHVwQBAgYGLQIHAgEICQIfESMBKwmTAQcRDgMObwgXEAMKaApOASgCUxCZAQEZCgUCBgReDgUAAgIcAmkDCwIUCCEADwQCCh4KCw"
+    "gGBEgUTAwOAAYDBAu1JZQXFgQEBxYKKgBKFwoFkwEhDw0bAwkVBQUhAwsCDwclBSMYMwoVAgQGBgIBAhoOAgoQBAkIKBgPBhMSgAEITgvbFfgZfAFRC34G"
+    "DAQUAyIACAEHARYFBQM+AhADBAEBAV0ReQkJA0cHdggkAZcBHSMLLQYSC0cFPAAfBwoBCwMpAU0GBQEsAQoFBQNVAzcENAksAAEHoQECHAVCAkgLEQU7AT"
+    "AFHQ1RAQMRDwVRASsKDgcdAQgDXgAGAQYHEAEUBAwFAAMLB18NCwAGBgMEHQIhCAwJQQALCgMNIQElBg0GCQcZAgUGAAcjAAMOAwMCCScEAg4sCkAEHwgN"
+    "CAUEDgYeAhgDIA0iAy4EJhICBAMBKw8pARECAAgJCCYKEAAbAgQMBwkXBxcADAonBxkCAggcDkgGRgU8ChsDTQQFAgYCIAFBGC0IBwoEBnAAUBUwAxACIw"
+    "JPGPYBFkkEEAg4DFsNFQkxB0sBHAZ1CTcEAQIGBDAKTgZjA0sPNQgHAgQCagQ+Cl0HWwENBB4EEQQqBigCIwBHBQkCHghLAB4IdAoqBQ4EQAE9CEQKNAMm"
+    "CQwADwQIAn4PeRYeBA8GMgMNCAgCWgMrBAsECgJgATwNDgQ5DmwARgsfCBoIIAAqBxEEDAQuAOsdqBhMARIDDwdhAgkEAgSdHboXBAcDBycAURAaECoIKA"
+    "kQCZ8fjhciBzwGFgMEBRkFEAMVAxkNIAQWCwEDGAIECQ0FCAMFBQYHJwcXAAMIBQMKCxEFEwI5IBcGEwAlEAEEBggOBAwBGg0eAgQKCgMDCAsEHAATBhUB"
+    "FwgUBBQFEQoABCYABAINAsMashQQCBAJGAEMBy4LDhEHByoEDAUDARADHw01CgEKFwIABgkACwMFCRUHDQsdBwMCCRY3AwECCgocCgMQDCgKDAoCDAMGBw"
+    "UDwx7yFwEDCAkDAwIFCwMUAwIJCwQJAwIFCAMPAgIFWwAHBg4CFQY8DIUBBwkEGgwwAw0ABwQCBA0CAQIMBhcCDgYSATwTBgIPBhYCIQQQAh8GAQIqBiQH"
+    "AwYMBKkg5BgWAQoFAwUGAQgEHAQaBQMFLgEQBwkDBAUeCwUFHwEZBBEMPQIFAgACLwMfBAkEBAQ2AAICAwAPAhoEIQIMBAkEHQcBAggIHwAECtscrhkwEQ"
+    "IDOAMEAQEHDgMaAQ8GAQYGACABAgUJAxwBCAULCyYCDgUOBBgLSw0ZCQsCAQYGBgkBBw0KAwUBFwQGBwcHMRAUER0IDQEMAwkBUwoFAgQCJAI3Ag8GFAIn"
+    "CDQGDAYyAjsELQUFAAYEBQAnAxkEBAYyCDkDFwgLDFQDEAYtAScGIgIXCAAGCABQBT0MFAhEAgICBQIfAgAELgC7HYQYKgUCAw0HFgZEBB4HIQFUBQIBBQ"
+    "FPAFQPAgMPBR4DBAIBBAgCEgUSBAgDDAQ0BwMEBAJQChwBLARKBwgDBQEYAQYHIwceAQoDFQEPAggDBQdBBScEBQYABA8EBgUHBSMDFwQDAwsEDQNnAAUC"
+    "CAoHAgsFAwQJAQADDQMnAg8EAgQJBQ8ADwYHCgICCwgABA4KBQgjFFUDHwoQBDEGFAINBAACJASHHsYYNAURBRAFCQVHBQAEGQgcAisICQYKAgsIJgIkBY"
+    "0dlhcmBywCHAchEwsBBAMZD1MAEgMIBRMRLQABEg0QASAmAREKCAa5HuIVCAAmCxYRFAE1DyEEIQwtAgMGBAQWABIIAwgUAwkIBAYQAhADixOuDgoCBwME"
+    "AQMFDAIMCAsAEg4CAxABAwUEAR8NGQEFBgISFhoOCAYJBRP7FI4OCQADBgAMDQYANhEKGwUDCgcAHR0BCQcHAQ0VGRMCBQt/AC4SEBYqFkAUKiQaEFggLA"
+    "QaARgLAgMLAgoFAwsjDxsIHQcOAhQFCgkYCAwFBw0PCRIBAQUOGRoDAgEHAw4FKAMBAwoBFgoGBwwCBgUCAwUDEAFZGQsCAAcPBgMFAQQFAQAHLyEJAgUK"
+    "CQABDg4QCQFCHgAEBAEABQgFAQYEAh4GOwAWFAcBBQYCBQcFKxEHBAIEBQECAwsFDwGpEY4QBQURAQIFCAAABSUpAQ8YFAIFGgIZDwwCCQccAgIFBAYDDy"
+    "ISAgcUBA4FAgUXDQwAAwMKAQ8JKgoDCREHAgMLAwgABwcIBQ4OEgQLDQAJCAIGCAYHDyEVAQAUDwsFAgwWBQwHBAsRAQAEBg8FERMTAQUEAgIQBhwUFQAD"
+    "BQUBFQIMBAAIIwk/CBcFCwIDDCgWHwIMCAEDCAEMFBADAwQEBgcAAAYIBggBBQgUIAoEAwQKBgAGDg4aCA4DAgaHG5gWJgYWAAwDBBgZAhUMGAooBxUKCg"
+    "QdAAsMBAYMBCgFLwwSChgEGAEDBhQEHgQqAQoDCAsWBwAFDAclERoGDQkKAwcBAQUeDAwABwYKBAoFDAQMBQAHEAUJCAYKMAUfBgcEBAQaBiIAMAUYBQIF"
+    "IRUeDiQAAgMDAyMFFAALExQSGgQGARMLFAgUCwMKEAYyBxAFAgM5Dw4AFggQARQECAEABQMDLQ0YAgUNEhISBhgEIAMcBQQDQxEyBgQBCwUKARQGAwQMBB"
+    "wJCAkDAx0CMQkeBDIFFgUDBS0EKwUaAhYDBAMFBTcCLAUKBzABCwMIBQEFBgQEAwAGEgQBCQsHBAAUCAADBAEOAgEHBgMAChQGAgEHAwIDDgIgCwkBBAUb"
+    "ACIDCgYWBRkRHgYWAQwGIA8JAxUEFAkJAxsEBgMFARYHFwEIBQkHEwALCAIFCQEMAQANCQsLBgkBBwQECgsLIRomFhUHIQMABAgEDwElFAMDBwACCRkGCA"
+    "cUBwUDEwAXDAsBFgMACQ4DAwcQBBIHCQMUCwYJAggSBQMBBAMKCBQFCAMLBRQBBQUPAAoBCAcSAAMFCAAIBwUAAhEFABUUCA8BAxANEwIECQEBKxIBAwUC"
+    "CQgBBy8cBg0dDg8BHhUSAQEDLA8OCwwDBQMEBwkBLQwvBhMEEQ4ZACEKBgQPARkOEAIIBiMGBgYNAwcIHRAICBkABQcDCAsCCQgHAwoHAQEnAAEDKwUjBA"
+    "sGBQYEDB4KAwYEBDwHDgcDBQYBBAYRDFoIBwoZEDYYCgwYCBUWFxICBBMAAA4LAAQFCQARCgcABgQHAgoESw0CDBgCDAYfCgEGCgITAw0ECgYdAgUQFQAd"
+    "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"
+    "BgEKHQoLDg0DABoNFgwECAkMBgEaDQ4BFAgMGQ4LGAIKJQIRCAMGDQMLCgIOAwoRBAEGHwQFBg4GBgEIBgcIAgYFEgIIFQoJAwkCAwoEBAcMAggKBgEIBg"
+    "oiDAAGCgESCAYNFgYCAxgaMAQKChAILBIQAgMYBAYMAgUIEAQRJgASBgYZCAgEQg4KBwwCCgEECgsIHkAmCRoABgMcCAYIAxoGECIKBgYCDAwEHgICBQMD"
+    "DAcBBRQFBAcSBxICDAcKAgoHCA8ODQgPBQsEBwsLAQcKDWgJMBcaAQAJCAMMGRINBAkgBFoJFgY8BRoPJAUaCSAGAAkUAUYcOAY0ACYMGBgmDhUaCBQMCB"
+    "QADAUkBRQIEhIuAhQMDhYMBBQBBAoMAwwGIAQUBRQCAggHDC8iHQAPDRcIEwANBQsGAQwKBAAOJDAuCxgOIAgECgcEJDAcFAMSFwQCBiQUXAoSASoNDAIW"
+    "BRwbFjEQDwINCgUDBwIHEgkcAg4JEgIcEw4BAAkKCQENCAs+AAgKDAQSAiIKDgMDCQgLFw8CBQ0ZAAkNDQELCQMDDQUDKwwPDREFCh8DDQQLBxMZBQgFAQ"
+    "ELCAAGDQQHFQ8BDw0hAQoPBQclBgkICQEbHysRGRUFARECHwsTCQ0LCwEBBRMDAQYYCAEEBggTAAEGCgQACAwEEhYPDgAEAwMXAhkZKxMPFRsFCQgJAwkR"
+    "BAsOByYFBg0DAQELDgcSAAYIEAoBBBQGJA8QBBgFBw0CAwUDDwQjDQkCBAcHAQEJCQMBCAUBAwMIAyEbCxECAyoTGDEADRQHBAsQCQAHAwAfBhEKEQUaAg"
+    "QHIhMICQIFEwMPCQMFEQAJBQwCBgUYBhILEAUXDRAGAgUBDQcECQMKBwUABAMFBwQNDQMDBgcLBwEEAwkLAAcLCwkRBQEDCgMDAwIMERELCwIIBQoCAQ8C"
+    "Bw8CBAcLAQMJCQMCAwEFFQIDBQUBCAcPDwcAAwkBBAcDBwIBBwcDAgEFAwMJBwIPBwcCBQULBA0HBwYDBwcCDQMPDgAMAwEFBwgLAA0PBQEEBQsFAgcFCQ"
+    "gBCQ0EDQsXARELBQYJDwgDAQcIBQUHEQICBAsSAgoKDgkABQgABQ8DAQYNAgUKAwAACQcCAQXUIqAGBA0NDQcVDwsVCR8OAR4aEgMAAgYkBhIBAgajFtoD"
+    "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"
+    "CAQEAgOkBqoMAAEHAgkMCAIEAQMDBAeoB5YMBAUaBQYRCgECBQkACxAPAg8ODQIOCN4H2AwDAAUCAAIEBAQABAOwCOgLCgEAAQcBCQICBJQI+AsDAQMEBA"
+    "QFBgACBgIGAQAJoAimDAgLAwACAQMBDQYGBAcDBwQMBvoHwAwDBwMAAAQBAQUAAAYIAAIBBgTaCJ4LAwEBAgIEAQQICA4EBwsCAwUAugeOCwwCAQMKBTgA"
+    "AgkUCAULNQEDBgkCIQQBDAQBBAacCIQNDAMABwkFAAkJCScKCwULBA8JDQIEDQ4BBgcRCAUACAkABQsKBwIABQgFCQIDCA8IAAgJAwERHiMHAQAGCQIABQ"
+    "YDEwccBxwNBBcDABEOEQUGCwwFDQMFBgkCECsRDgMABQsBCAsOBQEBCQUEBQoEDBcUDAwKAAwEJg0ABAwEHwwlBQMIBQURFA4CAAYLARMOCw4KAAYEAwgO"
+    "BAYOCgYDChoAEAwUAQgEBAYiAhAGEgAKBxQDGgIKBAEMrQmOGqYBC/cBBQEDVAR2AUwEGgluBwgDAwE7CYMCBQsDDgNEBGwBFgMMByACEApGAggDAw1HGQ"
+    "UDBAGKASISAAIFRAM2EEoASAMoCUMNMwMIBQkDWQcgAxUHPQM3BBsJAQUGAxwAAgEDDQoABgUbBQ0HKwcIAx8hDgAWCDYHCAMFARsGFQMKBS4JIgIGAwEJ"
+    "CQVLBisHHQQJAxwFEAsYAioHAwMSCQQJAAcFAyUELQsXBBYFHAQICQkFCAAKBAgKEAAcEQIHSwkfBggKCQICBQ8DBgMFBVAHBQ0FASMAHwcjBiMOFQUfCh"
+    "wNMQkvCBwHJwMIA04KDgQkAFQTABMJAQAJRRAXFk8NSggGCxUHBAEWAlITBgUQABUJAAMEBQQIFgIEGQYLIwMBEAkPGQAXCAsQCwY1Di8EAAMyAQYFAQUl"
+    "CUMCEAMBBycJYgAEAQMBJQkDAQoBDgg8BkwHNgAEAQMBHQUAAx8BBAUVAAQDAwEjBwQDEQMFBR8HbQ8XAA0DEwIEBQ8BNRAGBwUBCAclDScjCwMJBxUHGQ"
+    "gICx0LAAQFAgMHDwIbCQkECAwUDCEEEAUPDQ0EDAUABU0FFgcBARcJIQAGBwwCEg8XCx8EFgcSAgIPCQcJAQEJCwcRAAsGFAkJBykBIAUFDwgLEwUKAw0h"
+    "DQkhBBwHBA0HAxkEDAcJAQcCAgINAAEECgoPCR8IAgYQBAgIGQcZBgMIDBAnDzUBAAQSBhkAAQgRBAUICQQEBAcIFggdAwEGBAQdCAAKFA4XCSkiAwQEBg"
+    "MENAgJAAIEKwcFBBIOEAAABAYCDgAOCQMKDwIREgoPEwUCBgMBGRUHCAUeCwgmDhQEFwMhCQcGEQABBgYKCwJYIkkbFQEBCgoKDggaAjMEBwYECjQOTAcV"
+    "BggEHwEXBDcLBgwSDj4FEAwAAicHLwQODBIEKAUSAg4IEQEGECAAHwIMEhIGBQYIBE0AHQonBBUMEAQ2ATQLIAEXCAIKEwYeAA8EPwQDBAgGLApBAwECDg"
+    "YHAAEICwYDBgYCCwEUDw0HBwECBx0DGQQJBAEGDhASCh0FAQQOAgsEHAQGBgAGCwYJAQ0CAQQOBAIGBQQLAQ0GBggEAA8QJwAWAgIEAQYSBFsgDAYJCGsS"
+    "UwgVBREEKQUVBBUDFQIBARAFBwE5Bi8MOAo9BAkECAYjBxUKFgZAACIIRgMBBAYGEwYjByMEHQUvChIGLQEjBhkKCAQDAgoGIARqCgQCBQIaBGYEFgwUFh"
+    "gEaQANBAgIZBggAhoFBwgKBD4BDgoDDh4GLgBsFWkavAEOJAcEExQIBAgFAgQIVA82ACEIFQwBAiYAMAGkARcIAgMKBAYMBAMELwyoAQC/AQQNBA4EHgFg"
+    "CkQFJgpYDQgGHwgqBr0Q7hUcBQYHBwM7CRcGFgIFBCUCBQQEChQAFQgUBioD9w/eFQkAAwwKAhABBwPdEJoWDwQOBgYFlxHgFhUJGQaxFpYYIQIUAhYBgQ"
+    "7UGUsKFwomBDwHBgP5B5QWAgkfBw8EOQEOCAAIBAAoACAG6QXKGQ8AFQYABAwAvwX6GBEFFwATBi4IFgACA/cFrhgFAAUKAAYIAgYAAAcCA+cF4hcDAQ8S"
+    "AgoMAc8FyBcEBxABBAM7AAIKzQWiGAcAAQACAgoGCAACAQMDyQu+FAUAAQICBAYABAG5DoATBQUPBhgGkxCSFhECAgIGAgwDoxPgAwMABAgCAgIBAQWeLZ"
+    "IEAwIABgYEAgICAAIBBQXpHMYECBQFChIeNAACDiciEAAAFkoAA0saBQAIDgcjGwARBwcHAAAFEw0BBRMIHwJjvA8BAQMABAKbA9QCDwUIDgMOBQICCBMc"
+    "MQMXHwkBBQ4JBgAQAwEJCg8EBQwACAMBAwoDAAMFAQIOGiYKAAoHCAoEAQ4aAAIFBAIWBygCAwcIBw4ICgsSDBQFEAgBCA4BChMACRALCQ0MAAQTCgcFDQ"
+    "ARCgMABwQDBQMABwoFAAkTBAEJCgUHEwsBBQYJEQcBDQgEDAUaCwgJA5sF7gMuBg4IOgECDQkDCAcACSUJDRUACAUDAAQHAgIIBQASCAcEBQMDBAIGDgQh"
+    "BQIGCQEHBgQIBwH9EtABGR4KCgAUEgIOCgAGCwIBDggKGhIFDCATHBsFJQoSBAIMAyAbABUDBwQFBQcVAwIJBxUQGw4ABBUUHwgDHwAJBxEDAQULBAUFAA"
+    "ULAxEIDw4DFAUEAw4GJAwOBwwCBhEGBhYFBrcWlAYGFQUFAgkJBQoJAAsLCCEDEwQNAQUFFQ4CCAYCOgcQBAIEERAEEBsIBAgQBN8W8AUAAwsEBwQAAgoA"
+    "hBfNEAkBBwgYA/0Z2AQPACMNDwYFAQcPFRMLCAsLDwACEQUBBwkLAAUOCwIEEAMEDQQNBQAGFw4JAggIABIkHBYGCAMYARYCEAYBAhQDFgQQBwwAEg0LAg"
+    "ADBgAIBwoABQbQI4QHBAIGAAQFAwMLAgEE9gaQDxgLBgUjERMfEREfBRkCLQ8TABkKHxQHDgcADgYAEAoGCwQaAgQMGAkmAgQIIggMARAGBgomAAoH7QTa"
+    "FCYGEwsQAwUJEgIEAwUDDAIWBQcFBgEDAwgDAQEJAQAFBwMNAAEHBwUvBx8NLQUFBRsFPQYLBgQECQERCD0DAQoIAwwCHg4XAwYEAwACBA4GEwMHAgIGBw"
+    "I1AQkEMggkAAQGGwAaCikGJwcXBgoCEAEJChQDDAIVBA4CCwQOAAUEBgQQAwIDDgICBwYCAAYTBhICFwQIBBIAKg8DAwgBAQULAQwDAwUIAQQFDhAOAwQU"
+    "BgIcDQQOFgQcEQIEBwwQAA4HEAoMAQ4CAgQDBgwCCgCmFboHFgQEDh4BCgMcCggFDgYDBgQGDxwACg8CBQgCGBkKAg4iJgoDBgkqChQgFgwUJBAGBgQBCh"
+    "ISDAYFBgIYHhABBhUGAQoLAAEKCwgGDAUICgoNBgIGBQYGCg4EOAkOBhYEEg4eEAoAAQkOGRgLBwsCEw4NAhkLBQcKCwMOFQAZDgQQDxoHAgkUBQwJBQAR"
+    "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"
+    "DgQKFAUKBgkBBwYCCBIKKQ8HBAYQEgASBhECEBAOBgIJBgoMBCEFJxsCEhQADwQFChQKDwUFBAMQSAQKBwAGFgQJBAQGCwsVBgcFJQENBAMKDgIPCAAIKg"
+    "MeAjsEBQQCBAgAFgocABEACAgwAQYCBQIWBDUBCAoYBhYAFAkRDAQGEAILBgoEFgABAwIBFgYMBx4CAAYYCAUECgQNAAcDBgEDAyMJCwgFAAAEJhgmDgIC"
+    "CQEIChoIBgMSBAYGEwULBhgWDgIJBjIIJQEBCAYIHgYLBBIINAQlAhQMGgcEBhEEAgYRAwEGDgYSAAsEHAgMDQEEBgQHCDYGKQQkCgwMEAIACAYEGAUJCB"
+    "ACCAgUAgEPDBAOBgINCQkQCAoBBwgCCBYADAQUBQUIEQgmABAEGg0BBAQGKBIFBhAGGAUUABMLCQ0CAwYCNB4KAQcHBAABCRAECAoOAgsGDgYgAwEFEQUO"
+    "AQEPEBQKBCQHDAIIAwEBHgUABRsFOQIgBQQJEAEGBggFEAQACRkEAwcbBQcHCQMDCBQKBwg3EBcFFwATBwsPAAsfDysIFQUjAh8WFQEABaoHkBYXCRMBDQ"
+    "aACJ4WFgMVAwsEsAeGFgIDDwUNBAQEFgTAB4YWBQAHAgAEBgIGAQYBqgSqFQoAAQEfBwIG4ATGFQgFBwchBAgECgACBAgAAASWBvgVDgMLAAcGwAb0FQUB"
+    "CQIEBAYCBgGCBvIVDgMfDR0ADAYMAgIEDgYECMIDohQTAAoGBgAEA7wF4BUUAwQDBQEABREADwcLAgYEAggOAgME9gS2FQwGBAYOAQAFEwlFBw4IFAIMBg"
+    "YKAwICBhIKBgMLBwYJ5QKSFgUAHgwOAYAGoBcDAQsGEAACAbQIyhgRAgEECAAQA5YKhBkpAFYE4AbIGBIACg0cABIDCwEBA0gJHQMPByUFDQAABgoERQMD"
+    "BA4CEgwXBhMMAAILBMQGihkaAB4HBgYACBYCDAAHCTQGYgcMAwIFLwsNByMBHwUpAgcEBgJPACUGBQIeAgwESQAZBAEEGAQlBDoBCAINCBYDAgQHBKAF/B"
+    "gQAhoFBAMJBQEFHggQBQAFAwEwBwoEEgEGAQkBJAlDBRUHBQUABRUBBxUZAxENBAMJBQIFDQFdGg0KHAIIBlYEBQRvBQsEAwgYAQECOggBAgYCMAAGAhsE"
+    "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"
+    "DAgYAxAGFgMEBZQFxA4HAgEHFwUADQ0DAgsDABECCQYHBR0ACgQJCAAIAwAGCAkCDAoiAw4IKgQGBggAmDLXAwUABwYJAgAEBACmMckCBgkDAwcGAQgJAw"
+    "MEDAwEAQIHtDHbAgMBAQABBAAEBAIEAQIAAwH8MLsCBwgAAgIECgWOMcMCAwADBAACAgQEAAQDAAH2MfECCAcQAhIRBQMhCAcMAgb8MdUCJRQTFCgTEAuc"
+    "MaUCAQMNBhkaGAkGCZ4yywIKCwEHCAUIGRcaBRjEMp8DEAEKDRECDQgBCAcAAAb+DEMVIgCUASg0IAYODhIIEAQmAXp8JjoASC4MHBISBQUTAhsDBwYECA"
+    "URAQUjGzEJCRctBxkpQU1PQysjHzk9pg/CAwBHJTknAHcoFxQdLBgkGBsWDRYAIhAeAyIQGAAWBpYJ9wYMAkIJCisQIwA9FQgHAw8VAA8SERQBCAACFCQB"
+    "E0EpIyk9OTUnHTEZHwEJCxUEBQcJACMGEQMbBAsBEQsxAxUNGwgCBAkGCQADCgkAAQkDDAQGAAgXIgQGBgEKCgUeITQPKhMgDAYGDAYEDAcEERoFLgEMDh"
+    "IEAJIBEg0OHQAJBQsCDSgBJBwMHAYGDgAUCyIHHAQGBAwiFAYSDgoaGhASFBoIDAz+CLMJDggMGgMGGRQjDREVCQUOGQ4LDAEOFMon6AsSFCYADAwqPQAn"
+    "BgAAAw0dGwMBCQ8GDQEBAQIHCwQEBQcHBQQECA0LBQIHBwsOCgIBAgYCBwADDgwQAwQKCAcMARYLAAECDgoMAQIFBgYJCgIECRCeKPAKAwEFBAYGAgC+J7"
+    "AKBwQIBhYCAQV+uAwMAw8PCQQDBgcBBQIWDgwCrAG6DBEEAAQQAAIFOpQMAQEHAgYICAACAAABR8gNEAUBBwYCMg8cAAIGGgUECQoCDAUaAAoEDAAEBQUF"
+    "BActGSkJDQkIAwsDJSsGERALGxELFQQDGQMLBREXWQMLBxMDBwkLAw8GDRIABAgGBwETDgIEFQMBFhQSBQAJCgIKDA4FBA8UEgIEBAQIBQYKCAUaHhYNBA"
+    "EMFQIJBR0BAQQCBAMGFwcBBggGAwICBAEKCQEECAsIAgYOCBQCBAIABhYGGgcwBDYJJAQWBQYEFgONBfAIAQkJBQkOIAqjBIQJAwEBAAIGCgYEBAIBAwe3"
+    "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"
+    "ChsCBxcdAxMGCRAZBAsFBAQZARYGCggnAQIGCgANCgUKBgQCCiUMBAICDAgLFAQJAgUICggHAgIGBQgICh8DBBYWEBYCCAUKAgQCAwQEAAYAAQUqAgcGBg"
+    "QkBB0IAQIECFQDCAgiEigKOgEKBAYAAQUIBQoDFAIGCQgHEAQKBTYLKgggBeAIjg0AAwgLIgsDCR8EGQUJCRMHFQ8CCBYOGwEBBgwIAAwKBgAICQYKCBoG"
+    "DAfAEfQMKAEEBAUUDgoUBAoMEAcLDg4ABAYeExoDAQkKBQMBAA0OByAACgQQBxgrMiEWBTQdDgAYCQEZHQgHCx0DCx8TDSEFAw8dCwsMDwANBgUqHQALDB"
+    "cMBQoTCBUBIwwFCh0CBwUhARMJBw0fAwMYAigFCg0GBwMEDg4BBQQCChMEAgkJDAEOCBoICRIACgUWAgMGEAAACBcSCxgZAAcDBQsCEw0YFg4qCB4PGBmx"
+    "FuYGAQIFAAACCAAAAYA40wIAAQAEnRTIBQIBBAADAQcAAALMCid7ABEBDw8DBAkBBDwKEAAMNDIBCBEIBBIDBgYOAQQICAYEDgMKBA4LCAgaCBQFFBIGDw"
+    "wFABMSGQQfBxELBxUj+AvcDhkBHQ0lAx8TCggBBg8JBBEJCgkBGQoNBQkGGwMZCAYGEQQgAwoGFQILFgYJAQsLAAAGBQUXAwULEQ8VBQIRCwYZBRUIDAIA"
+    "BhIQABAKAgADBAIQAAYDDAIJBgAMDQQADA8KAgwBBgkABQYLACMQGwMVBwUHMQsPCgsBKQgJBQUGFwwABhAUDAAFBAASKCAQBgMKBAIREgEMEAAOCkACMA"
+    "UGBRABAAEUBBYFDggKCSAEEAkEBAEOEA4sAA4KNAIaFQsDCA0DAyIBCgUEEwgHFAIUByAIGhMIBhoJCgIaCwwCAA0PCQwHBwAFBwgBAAkEAQUNIwEVCQUL"
+    "BADMEYIIBBkNCQEIBwMBFwgBAgUVAwIJDytlDicwAggMDR4GMgEUCA4UMCgGCgIAAA1pkBAZBwkADQgNAQYECwQTAw0KLBIGCAMCAAwXAxIOFAYQAgoDAQ"
+    "YEAgwFCwgECgMEBgQCCgsBERAGCBAIEwAPBSECAwUJBgAGBAAOFAcIAgoKAAkEAgQPCQAGCAgPCQUXBwEKEgMAAhIOFBEHEwYQBgMCDA4JBgACCAQFBAYK"
+    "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\",\"t\":{\"q\":10"
+    "0,\"p\":\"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\",\"m\":\"Puerto Natales|El C"
+    "alafate|28 de Noviembre|Río Verde|Punta Arenas|Río Gallegos|Ushuaia|Rio Grande|Puerto Williams|Fox Bay|Stanley|Grytvik"
+    "en|Puerto Aisén|Villa O'Higgins|Cochrane|Coihaique|Perito Moreno|Alto Rio Sanguer|Paso Río Mayo|Gobernador Gregores|Sa"
+    "rmiento|Comondante Luis Piedrabuena|Puerto San Julián|Comodoro Rivadavia|Puerto Deseado|Te Anau|Oban|Invercargill|Quee"
+    "nstown|Gore|Dunedin|Oamaru|Waitangi|Ancud|Chonchi|Castro|Quellón|Calbuco|Osorno|La Unión|Puerto Varas|Río Bueno|Puerto"
+    " Montt|Esquel|Bariloche|El Maitén|Comallo|Ingeniero Jacobacci|Gastre|Sierra Colorado|Las Plumas|Telsen|Trelew|Rawson|P"
+    "uerto Madryn|San Antonio Oeste|General Conesa|Viedma|Smithton|Queenstown|Burnie|Devonport|Launceston|Hobart|Kingston|O"
+    "atlands|Scottsdale|Bicheno|Wanaka|Hokitika|Greymouth|Timaru|Westport|Ashburton|Christchurch|Kaiapoi|Nelson|Kaikoura|Bl"
+    "enheim|Picton|Wellington|Porirua|Lower Hutt|Paraparaumu|Upper Hutt|Levin|Palmerston North|Masterton|Lebu|Curanilahue|V"
+    "aldivia|Toltén|Carahue|Lota|Coronel|Talcahuano|Concepción|Nueva Imperial|Los Lagos|Angol|Loncoche|Temuco|Quirihue|Coll"
+    "ipulli|Constitución|Los Angeles|Victoria|Cauquenes|Villarica|Chillán|Santa Bárbara|Talca|Linares|Lonquimay|Las Lajas|C"
+    "hos Malal|Zapala|Malargüe|Cutral Có|Neuquén|25 de Mayo|General Roca|Choele Choel|Victorica|Santa Rosa|Río Colorado|Gen"
+    "eral Pico|Darregueira|Carhué|Pedro Luro|Villalonga|Bahía Blanca|Punta Alta|Coronel Suárez|Nueve de Julio|Olavarría|Tre"
+    "s Arroyos|Veinticinco de Mayo|Azul|Benito Juárez|Tandil|Lobos|Necochea|Balcarce|Chascomús|Dolores|Mar del Plata|Mar de"
+    " Ajó|Albany|Victor Harbor|Murray Bridge|Meningie|Kingston South East|Mount Gambier|Bordertown|Penola|Portland|Hamilton"
+    "|Horsham|Ouyen|Warrnambool|Stawell|Ararat|Swan Hill|Colac|Maryborough|Ballarat|Bendigo|Geelong|Melton|Sunbury|Echuca|D"
+    "eniliquin|Melbourne|Seymour|Cranbourne|Shepparton|Wonthaggi|Cobram|Wangaratta|Traralgon|Albury|Sale|Wagga Wagga|Bairns"
+    "dale|Tumut|Cooma|Canberra|Queanbeyan|Merimbula|Batemans Bay|Ulladulla|Kaitaia|Kerikeri|New Plymouth|Hawera|Whangarei|W"
+    "aitakere|Auckland|North Shore|Manukau|Pukekohe|Whanganui|Hamilton|Cambridge|Thames|Turangi|Tokoroa|Taupo|Tauranga|Roto"
+    "rua|Hastings|Napier|Whakatane|Gisborne|Pichilemu|Valparaíso|San Antonio|Viña del Mar|Quillota|Curicó|La Ligua|Ovalle|I"
+    "llapel|Combarbalá|San Fernando|Salamanca|Rancagua|Vicuña|San Felipe|San Bernardo|Santiago|Los Andes|Uspallata|Rodeo|Tu"
+    "nuyán|Mendoza|Las Heras|San Juan|San Martín|San Rafael|La Paz|Chepes|San Luis|Chamical|Mercedes|Villa Carlos Paz|Villa"
+    " Rumipal|Alta Gracia|Río Cuarto|Córdoba|Río Tercero|Villa María|Bell Ville|San Francisco|Venado Tuerto|Sunchales|Linco"
+    "ln|Rafaela|Junín|Santa Fe|Rosario|San Justo|Pergamino|Paraná|Chacabuco|Villa Constitución|San Nicolas|Victoria|Chivilc"
+    "oy|Mercedes|Gualeguay|Luján|Zárate|Campana|Gualeguaychú|Buenos Aires|Carmelo|Fray Bentos|Concepción del Uruguay|Paysan"
+    "dú|Mercedes|Concordia|Salto|La Plata|Colonia del Sacramento|Bella Unión|Baltasar Brum|Trinidad|San José de Mayo|Durazn"
+    "o|Paso de los Toros|Artigas|Quaraí|Santa Lucía|Canelones|Florida|Montevideo|Tacuarembó|Tranqueras|Rivera|Santana do Li"
+    "vramento|Minas|José Batlle y Ordóñez|Maldonado|Punta del Este|Rosário do Sul|Aiguá|Treinta y Tres|Rocha|São Gabriel|La"
+    "scano|Melo|La Paloma|Bagé|Vergara|Castillos|Santa Vitória do Palmar|Jaguarão|Cachoeira do Sul|Pelotas|Rio Grande|São L"
+    "ourenço do Sul|Camaquã|Porto Alegre|Saldanha|Cape Town|Vanhynsdorp|Paarl|Hermanus|Worcester|Bredasdorp|Swellendam|Moss"
+    "el Bay|Carnarvon|Oudtshoorn|George|Beaufort West|Knysna|De Aar|Graaff Reinet|Middelburg|Colesberg|Uitenhage|Port Eliza"
+    "beth|Cradock|Grahamstown|Aliwal North|Port Alfred|Queenstown|Bhisho|Mohales Hoek|Moyeni|East London|Qacha's Nek|Umtata"
+    "|Port St. Johns|Port Shepstone|Busselton|Bunbury|Mandurah|Kwinana|Perth|Gingin|Manjimup|Northam|Narrogin|Wagin|Katanni"
+    "ng|Mount Barker|Merredin|Southern Cross|Ravensthorpe|Kalgoorlie|Norseman|Esperance|Ceduna|Streaky Bay|Kingoonya|Port L"
+    "incoln|Tumby Bay|Kimba|Woomera|Cowell|Andamooka|Whyalla|Wallaroo|Port Augusta|Port Pirie|Adelaide|Clare|Gawler|Peterbo"
+    "rough|Berri|Broken Hill|Mildura|Wilcannia|Ivanhoe|Bourke|Griffith|Leeton|Forbes|Parkes|Young|Dubbo|Cowra|Orange|Bathur"
+    "st|Mudgee|Goulburn|Narrabri|Lithgow|Gunnedah|Katoomba|Nowra|Richmond|Kiama|Scone|Wollongong|Muswellbrook|Tamworth|Sing"
+    "leton|Sydney|Central Coast|Maitland|Armidale|Newcastle|Taree|Forster-Tuncurry|Kempsey|Port Macquarie|Coffs Harbour|Coq"
+    "uimbo|La Serena|Huasco|Caldera|Vallenar|Chañaral|Taltal|Copiapó|Tierra Amarilla|Diego de Almagro|Tinogasta|Chilecito|B"
+    "elen|La Rioja|Chumbicha|Cafayate|Catamarca|Trancas|Tucumán|Frias|Santiago del Estero|Joaquín V. González|Monte Quemado"
+    "|Añatuya|Charata|Pampa del Infierno|Villa Ángela|Juan José Castelli|Presidencia Roque Saenz Pena|Vera|Comandante Fonta"
+    "na|Reconquista|Goya|Resistencia|Corrientes|San Lorenzo|Pilar|Formosa|Mercedes|Asunción|Villa Hayes|San Lorenzo|Itá|Ypa"
+    "caraí|Paraguarí|San Juan Bautista|Caacupé|Uruguaiana|Arroyos y Esteros|Coronel Oviedo|Villarrica|Caazapá|Coronel Bogad"
+    "o|São Borja|Abaí|Posadas|Encarnación|Hohenau|São Luiz Gonzaga|Ñacunday|Ciudad del Este|Eldorado|Foz do Iguaçu|Santa Ro"
+    "sa|Santo Ângelo|Ijuí|Santa Maria|Carazinho|Xapeco|Santa Cruz do Sul|Passo Fundo|Erechim|Concórdia|Palmas|Bento Gonçalv"
+    "es|Joaçaba|Guarapuava|Canoas|Caxias do Sul|Novo Hamburgo|Porto União|Caçador|Vacaria|Canela|Irati|Canoinhas|Lajes|Osór"
+    "io|Ponta Grossa|Rio Negro|Lapa|Araranguá|Criciúma|Curitiba|São José dos Pinhais|Jaraguá do Sul|Blumenau|Tubarão|Brusqu"
+    "e|Joinville|Laguna|Itajaí|Imbituba|São Francisco do Sul|Paranaguá|Florianópolis|Lüderitz|Oranjemund|Alexander Bay|Beth"
+    "anie|Springbok|Keetmanshoop|Karasburg|Poffader|Upington|Tshabong|Prieska|Kuruman|Vryburg|Kimberley|Bloemhof|Mmabatho|L"
+    "obatse|Bloemfontein|Brandfort|Klerksdorp|Welkom|Potchefstroom|Kroonstad|Rustenburg|Mafetang|Maseru|Teyateyaneng|Brits|"
+    "Vereeniging|Johannesburg|Hlotse|Pretoria|Butha-Buthe|Bethlehem|Benoni|Springs|Mokhotlong|Standerton|Bethal|Middelburg|"
+    "Ladysmith|Volksrust|Pietermaritzburg|Vryheid|Mbombela|Durban|Mbabane|Lobamba|Piggs Peak|Hlatikulu|Manzini|Ulundi|Golel"
+    "a|Komatipoort|Siteki|Ubomba|Matola|Maputo|Macia|Xai-Xai|Androka|Tôlanaro|Kalbarri|Geraldton|Port Denison|Three Springs"
+    "|Morawa|Mount Magnet|Meekatharra|Leonara|Laverton|Kaltukatjara|Yulara|Erldunda|Birdsville|Windorah|Thargomindah|Quilpi"
+    "e|Charleville|Roma|Moree|Goondiwindi|Inverell|Eidsvold|Dalby|Kingaroy|Toowoomba|Warwick|Gympie|Maryborough|Hervey Bay|"
+    "Grafton|Caboolture|Brisbane|Sunshine Coast|Caloundra|Bongaree|Lismore|Yamba|Gold Coast|Tweed Heads|Ballina|Byron Bay|N"
+    "uku'alofa|Avarua|Mejillones|Antofagasta|Tocopilla|Iquique|Pozo Almonte|Lagunas|María Elena|Calama|Toconao|Villa Martin"
+    "|Uyuni|Susques|San Antonio de los Cobres|Rinconada|Tupiza|Abra Pampa|Villazón|Cerrillos|Salta|Humahuaca|San Salvador d"
+    "e Jujuy|Camargo|General Guemes|San Pedro|Libertador General San Martín|San Lorenzo|Tarija|Bermejo|San Ramón de la Nuev"
+    "a Orán|Entre Ríos|Tartagal|Yacuíba|Cuevo|Camiri|Villamontes|Los Blancos|Doctor Pedro P. Peña|General Eugenio Alejandri"
+    "no Garay|Ingeniero Guillermo N. Juarez|Mariscal Estigarribia|Las Lomitas|Filadelfia|Pozo Colorado|La Victoria|Fuerte O"
+    "limpo|Puerto Pinasco|Concepción|Belén|Rosario|San Pedro|Horqueta|Bella Vista|Jardim|Aquidauana|Pedro Juan Caballero|Po"
+    "nta Porã|Ygatimí|Ype Jhu|Maracaju|Dourados|Campo Grande|Guaira|Cascavel|Campo Murao|Maringá|Três Lagoas|Apucarana|Arap"
+    "ongas|Presidente Prudente|Andradina|Londrina|Telêmaco Borba|Tupã|Araçatuba|Assis|Fernandópolis|Penápolis|Castro|Jacare"
+    "zinho|Marília|Ourinhos|Garça|São José do Rio Preto|Novo Horizonte|Bauru|Catanduva|Frutal|Avaré|Itapeva|Barretos|Jaú|Bo"
+    "tucatu|Jaboticabal|Itapetininga|São Carlos|Tatuí|Registro|Ribeirão Preto|Piracicaba|Batatais|Iguape|Rio Claro|Sorocaba"
+    "|Pirassununga|Limeira|Franca|Americana|Itu|Campinas|Jundiaí|Itanhaem|São João da Boa Vista|Guaxupé|São Paulo|Passos|Po"
+    "ços de Caldas|Santo André|Bragança Paulista|Santos|Pouso Alegre|São José dos Campos|Taubaté|Pindamonhangaba|Formiga|Ca"
+    "mpo Belo|Guaratinguetá|Lavras|Divinópolis|Itaúna|São João del Rei|Barra Mansa|Volta Redonda|Conselheiro Lafaiete|Barba"
+    "cena|Nova Iguaçu|Juiz de Fora|Duque de Caxias|Rio de Janeiro|Petrópolis|Niterói|Ubá|Ponte Nova|Leopoldina|Nova Friburg"
+    "o|Muriaé|Miracema|Cabo Frio|Macaé|Campos|Cachoeiro de Itapemirim|Vitória|Vila Velha|Walvis Bay|Swakopmund|Usakos|Karib"
+    "ib|Omaruru|Outjo|Otjiwarongo|Okahandja|Maltahöhe|Rehoboth|Windhoek|Mariental|Gobabis|Ghanzi|Lokhwabe|Lehututu|Tsau|Mop"
+    "ipi|Kanye|Molepolole|Gaborone|Mochudi|Nata|Serowe|Mahalapye|Palapye|Francistown|Plumtree|Bulawayo|Gwanda|Polokwane|Leb"
+    "owakgomo|Beitbridge|Musina|Zvishavane|Tzaneen|Thohoyandou|Masvingo|Chiredzi|Mapai|Espungabera|Massangena|Panda|Quissic"
+    "o|Vilanculos|Inhambane|Maxixe|Morombe|Toliara|Morondava|Manja|Bekiy|Ihosy|Fianarantsoa|Farafangana|Mananjary|St.-Denis"
+    "|St.-Benoit|Port Louis|Curepipe|Carnarvon|Exmouth|Onslow|Pannawonica|Karratha|Roebourne|Tom Price|Port Hedland|Newman|"
+    "Alice Springs|Bedourie|Mount Isa|Boulia|Cloncurry|Winton|Richmond|Hughenden|Longreach|Barcaldine|Charters Towers|Moran"
+    "bah|Emerald|Proserpine|Mackay|Theodore|Biloela|Rockhampton|Yeppoon|Gladstone|Bundaberg|Nouméa|Neiafu|Alofi|Papeete|Cor"
+    "acora|Camaná|Mollendo|Arequipa|Ilo|Moquegua|Arica|Tacna|Juliaca|Cuya|Puno|Ilave|Charaña|Putina|Puerto Acosta|Desaguade"
+    "ro|Achacachi|Sorata|Coro Coro|Sabaya|Viacha|Llica|La Paz|Sica Sica|Coroico|Quime|Oruro|Challapata|Llallagua|Uncia|Quil"
+    "lacollo|Cochabamba|Cliza|Punata|Potosí|Betanzos|Sucre|Aiquile|Tarabuco|Puerto Villarroel|Padilla|Vallegrande|Samaipata"
+    "|San Carlos|Portachuelo|Montero|Santa Cruz|Charagua|Ascension|San Javier|San Ignacio|Capitan Pablo Lagerenza|San Jose|"
+    "San Rafael|Roboré|Pontes e Lacerda|San Matias|Puerto Suárez|Puerto Quijarro|Corumbá|Cáceres|Barra do Bugres|Várzea Gra"
+    "nde|Cuiabá|Rondonópolis|Mineiros|Barra do Garças|Jataí|Paranaíba|Iporá|Rio Verde|Iturama|Itaberaí|Ceres|Trindade|Inhum"
+    "as|Ituiutaba|Goiânia|Itumbiara|Goianésia|Morrinhos|Anápolis|Uberlândia|Pires do Rio|Araguari|Uberaba|Catalão|Brasília|"
+    "Cristalina|Formosa|Araxá|Paracatu|Pirapora|Curvelo|Januária|Sete Lagoas|Belo Horizonte|Montes Claros|Nova Lima|Bocaiúv"
+    "a|Diamantina|Janaúba|Guanhães|Ipatinga|Caratinga|Araçuaí|Governador Valadares|Teófilo Otoni|Almenara|Itambé|Nanuque|It"
+    "apetinga|Linhares|São Mateus|Itamaraju|Nova Viçosa|Porto Seguro|Santa Cruz Cabrália|Canavieiras|Tômbua|Moçâmedes|Chibi"
+    "a|Opuwo|Chitado|Chibemba|Xangongo|Ondjiva|Ongwediva|Oshikango|Otavi|Tsumeb|Grootfontein|Cuangar|Cuito Caunavale|Rundu|"
+    "Mavinga|Mucusso|Mohembo|Nokaneng|Luiana|Mongu|Senanga|Maun|Katima Mulilo|Sesheke|Kasane|Victoria Falls|Livingstone|Hwa"
+    "nge|Choma|Mazabuka|Kafue|Lusaka|Kariba|Karoi|Kwekwe|Gweru|Kadoma|Chinhoyi|Luangwa|Mazowe|Harare|Chitungwiza|Shamva|Mut"
+    "are|Manica|Chimoio|Tete|Moatize|Mwanza|Chiramba|Dondo|Beira|Blantyre|Chiromo|Chiradzulu|Nsanje|Machinga|Zomba|Mulanje|"
+    "Nicuadala|Quelimane|Ligonha|Mocuba|Nampula|Angoche|Mocambique|Maintirano|Besalampy|Miandrivazo|Mahajanga|Marovoay|Ants"
+    "irabe|Antananarivo|Ambatondrazaka|Mandritsara|Toamasina|Maroantsetra|Broome|Derby|Halls Creek|Wyndham|Kununurra|Newcas"
+    "tle Waters|Tennant Creek|Camooweal|Burketown|Karumba|Georgetown|Port Douglas|Atherton|Cairns|Innisfail|Ingham|Townsvil"
+    "le|Ayr|Bowen|Luganville|Port Vila|Nandi|Lautoka|Suva|Labasa|Apia|Pago Pago|Huarmey|Pativilca|Huacho|Huaura|Chancay|Cal"
+    "lao|Lima|Chilca|Chosica|Cerro de Pasco|Pisco|Chincha Alta|Junín|La Oroya|Santiago|Ica|Tarma|Jauja|San Ramon|Huancayo|H"
+    "uancavelica|Nasca|Satipo|Huanta|Ayacucho|Puquio|Abancay|Urubamba|Santo Tomas|Cusco|Sicuani|Ayaviri|Puerto Maldonado|Co"
+    "bija|Puerto Heath|Apolo|Rurrenabaque|Reyes|San Borja|Riberalta|Santa Ana|Guayaramerín|Guajara-Miram|Trinidad|San Ramón"
+    "|Principe da Beira|Magdalena|Baures|Ji-Paraná|Piso Firme|Rolim de Moura|Pimenta Bueno|Vilhena|Santissima Trindade|Arip"
+    "uanã|Juina|Sinop|Colíder|Alvorada|Gurupi|Niquelândia|Porto Nacional|Palmas|Barreiras|Santa Maria da Vitória|Bom Jesus "
+    "da Lapa|Guanambi|Xique-Xique|Irecê|Brumado|Vitória da Conquista|Itaberaba|Senhor do Bonfim|Jequié|Jaguaquara|Ubaitaba|"
+    "Itabuna|Valença|Ilhéus|Serrinha|Feira de Santana|Tucano|Salvador|Alagoinhas|Estância|Aracaju|Penedo|Benguela|Lubango|L"
+    "obito|Sumbe|Cubal|Quipungo|Quibala|Waku Kungo|Huambo|Calucinga|Kuito|Camacupa|Menongue|Cacolo|Cangamba|Luena|Muconda|L"
+    "umbala Nguimbo|Luau|Dilolo|Kalabo|Cazombo|Zambezi|Lukulu|Kasaji|Mwinilunga|Kaoma|Kolwezi|Kasempa|Solwezi|Kambove|Likas"
+    "i|Mumbwa|Kipushi|Lubumbashi|Chililabombwe|Chingola|Kitwe|Mufulira|Luanshya|Kabwe|Ndola|Kapiri Mposhi|Mansa|Nyimba|Kasa"
+    "ma|Mpika|Chinsali|Chipata|Mchinji|Lundazi|Mzimba|Lilongwe|Mzuzu|Nkhotakota|Nkhata Bay|Dedza|Salima|Ntcheu|Mbamba Bay|L"
+    "ichinga|Mangochi|Songea|Cuamba|Tunduru|Marrupa|Masasi|Montepuez|Mtwara|Mocimboa|Pemba|Nacala|Moroni|Dzaoudzi|Antsohihy"
+    "|Andoany|Ambanja|Antsiranana|Sambava|Antalaha|Kupang|Darwin|McMinns Lagoon|Adelaide River|Pine Creek|Katherine|Weipa|A"
+    "bau|Alotau|Lata|Atafu|Paita|Sechura|Piura|Chulucanas|Pimentel|Chiclayo|Ferreñafe|Olmos|Motupe|Pacasmayo|Trujillo|Salav"
+    "erry|Jaén|Chota|Chimbote|Otuzco|Cajamarca|Casma|Huamachuco|Cajabamba|Chachapoyas|Huaraz|Moyobamba|Juanjuí|Tocache|Lama"
+    "s|Tarapoto|Huánuco|Tingo María|Contamana|Tournavista|Pucallpa|Requena|Cruzeiro do Sul|Eirunepé|Sena Madureira|Rio Bran"
+    "co|Abunã|Porto Velho|Ariquemes|Crato|Manicoré|Natal|Jacareacanga|Alta Floresta|Xinguara|Itupiranga|Conceição do Aragua"
+    "ia|Marabá|Araguaína|Imperatriz|Tocantinópolis|Grajau|Balsas|Barra do Corda|Presidente Dutra|Colinas|Floriano|Timon|Ter"
+    "esina|Remanso|Picos|Crateús|Petrolina|Juazeiro|Tauá|Crato|Juazeiro do Norte|Iguatu|Salgueiro|Icó|Paulo Afonso|Apodi|Mo"
+    "ssoró|Patos|Caicó|Arcoverde|Açu|Arapiraca|Palmeira dos Índios|Garanhuns|Santa Cruz|Caruaru|Campina Grande|Rio Largo|Ma"
+    "ceió|Nova Cruz|Timbaúba|Carpina|Natal|Barreiros|Cabo de Santo Agostinho|Jaboatao|Goiana|Recife|João Pessoa|Olinda|Cabi"
+    "nda|Moanda|Soyo|Nzeto|Boma|Ambriz|Luanda|Matadi|Caxito|Mbanza-Congo|Dondo|Kimpese|Songo|Mbanza-Ngungu|Calulo|Ndalatand"
+    "o|Uíge|Camabatela|Malanje|Lusanga|Kasongo-Lunda|Capenda-Camulemba|Kikwit|Kahemba|Saurimo|Lucapa|Tshikapa|Dundo|Luebo|D"
+    "emba|Kananga|Dibaya|Mwene-Ditu|Mbuji-Mayi|Gandajika|Kaniama|Kabinda|Kamina|Lubao|Bukama|Kabalo|Kongolo|Manono|Nyunzu|L"
+    "uanza|Nchelenge|Kawambwa|Kalemie|Moba|Uvinza|Karema|Kipili|Mpanda|Mbala|Sumbawanga|Tunduma|Sikonge|Tabora|Chitipa|Mbey"
+    "a|Tukuyu|Karonga|Itigi|Njombe|Manyoni|Iringa|Dodoma|Mpwapwa|Ifakara|Mikumi|Kilosa|Morogoro|Korogwe|Bagamoyo|Kibaha|Kib"
+    "iti|Tanga|Zanzibar|Mkokotoni|Dar es Salaam|Kilindoni|Lindi|Wete|Chake Chake|Bandar Lampung|Bandar Lampung|Serang|Bogor"
+    "|Jakarta|Sukabumi|Bekasi|Bandung|Tasikmalaya|Indramayu|Cirebon|Cilacap|Tegal|Pakalongan|Magelang|Yogyakarta|Semarang|S"
+    "alatiga|Surakarta|Pati|Madiun|Kediri|Tuban|Blitar|Mojokerto|Malang|Surabaya|Pasuruan|Probolinggo|Jember|Sumenep|Banyuw"
+    "angi|Singaraja|Kuta|Denpasar|Mataram|Praya|Raba|Makassar|Waingapu|Ruteng|Ende|Maumere|Baubau|Dili|Merauke|Daru|Mendi|W"
+    "abag|Mt.  Hagen|Kundiawa|Goroka|Madang|Kerema|Lae|Port Moresby|Popondetta|Kimbe|Hoskins|Sohano|Arawa|Kieta|Gizo|Honiar"
+    "a|Funafuti|Puerto Villamil|Santa Cruz|Puerto Baquerizo Moreno|Talara|Salinas|Manta|Sullana|Jipijapa|Tumbes|Portoviejo|"
+    "Chone|Machala|Macará|Guayaquil|Piñas|Milagro|Babahoyo|Loja|Guaranda|Cuenca|Zamora|Alausí|Azogues|Riobamba|Ambato|Latac"
+    "unga|Quito|Sangolquí|Macas|Puyo|Yaupi|Tena|Andoas|Soldado Bartra|Nuevo Rocafuerte|Gueppi|Nauta|Iquitos|Puca Urco|Cabal"
+    "lococha|Leticia|Tonantins|São Gabriel da Cachoeira|Fonte Boa|Tefé|Coari|Barcelos|Novo Airão|Manacapuru|Manaus|Itacoati"
+    "ara|Maués|Parintins|Itaituba|Oriximiná|Óbidos|Alenquer|Santarém|Uruará|Laranjal do Jari|Altamira|Porto Santana|Portel|"
+    "Breves|Tucuruí|Cametá|Jacundá|Abaetetuba|Belém|Castanhal|Paragominas|Salinópolis|Capanema|Capitão Poço|Bragança|Viseu|"
+    "Santa Inês|Pinheiro|Viana|Bacabal|Pedreiras|Itapecuru Mirim|São Luís|Rosário|Coroatá|São José de Ribamar|Codó|Chapadin"
+    "ha|Caxias|Barras|Campo Maior|Piripiri|Parnaíba|Camocim|Granja|Ipú|Sobral|Acaraú|Itapipoca|Canindé|Paracuru|Quixadá|Bat"
+    "urité|Fortaleza|Russas|Aracati|Port-Gentil|Omboué|Gamba|Lambaréné|Bifoum|Mayumba|Tchibanga|Mouila|Ndende|Pointe-Noire|"
+    "Koulamoutou|Loubomo|Mossendjo|Tshela|Moanda|Kayes|Sibiti|Madingou|Franceville|Okandja|Djambala|Kinkala|Ewo|Kasangulu|B"
+    "razzaville|Kinshasa|Makoua|Gamboma|Owando|Bolobo|Kenge|Mushie|Bandundu|Inongo|Bulungu|Mangai|Ilebo|Boende|Mweka|Ikela|"
+    "Lusambo|Lodja|Kindu|Kalima|Lubutu|Kasongo|Kampene|Mwenga|Buluko|Bukavu|Cyangugu|Uvira|Goma|Gisenyi|Kibuye|Bujumbura|Bu"
+    "banza|Kayanza|Gikongoro|Kigoma|Muramvya|Bururi|Ruhengeri|Kisoro|Butare|Nyanza|Gitarama|Makamba|Ngozi|Gitega|Katwe|Kaba"
+    "le|Rutana|Kigali|Byumba|Kasulu|Kirundo|Karusi|Ruyigi|Kanyato|Ntungamo|Muyinga|Cankuzo|Kibungo|Ngara|Mbarara|Kakonko|Bi"
+    "haramulo|Masaka|Bukoba|Geita|Kalangala|Kahama|Mwanza|Nzega|Shinyanga|Nyahanga|Musoma|Karungu|Kendu Bay|Singida|Kisumu|"
+    "Kisii|Sotik|Kericho|Ngorongoro|Mbulu|Oldeani|Babati|Nakuru|Naivasha|Arusha|Namanga|Nairobi|Nyeri|Thika|Konza|Machakos|"
+    "Moshi|Embu|Same|Mwingi|Tsavo|Voi|Garissa|Mombasa|Kilifi|Malindi|Witu|Lamu|Buur Gaabo|Kismaayo|Victoria|Padang|Bukittin"
+    "ggi|Padangpanjang|Sawahlunto|Sungaipenuh|Bengkulu|Lahat|Jambi|Perabumulih|Palembang|Kotabumi|Pangkalpinang|Tanjung Pan"
+    "dan|Pontianak|Sampit|Palangkaraya|Kualakapuas|Bandjarmasin|Martapura|Balikpapan|Samarinda|Majene|Parepare|Pinrang|Palu"
+    "|Makale|Palopo|Watampone|Poso|Kendari|Luwuk|Ambon|Amahai|Sorong|Manokwari|Nabire|Biak|Timika|Jayapura|Vanimo|Wewak|Lor"
+    "engau|Kavieng|Rabaul|Muisne|Esmeraldas|Valdez|San Lorenzo|Tumaco|Cayambe|Ibarra|Guapi|San Gabriel|Tulcán|Ipiales|Túque"
+    "rres|Pasto|Buenaventura|Mocoa|Popayán|Cali|Tuluá|Cartago|Armenia|Pereira|Garzón|Florencia|Campoalegre|Neiva|Ibagué|Gir"
+    "ardot|San Vicente del Caguán|Bogota|San Martín|Villavicencio|Puerto López|San José del Guaviare|Orocue|Mitú|Inírida|La"
+    " Esmeralda|Caracaraí|Boa Vista|Lethem|Kumaka|Cottica|Roura|Cayenne|Saint-Georges|Vila Velha|Macapá|Amapá|Barclayville|"
+    "Harper|San-Pedro|Sassandra|Sekondi|São Tomé|Port Harcourt|Santo António|Opobo|Calabar|Luba|Malabo|Limbe|Buea|Calatrava"
+    "|Kumba|Libreville|Douala|Bata|Kribi|Nkongsamba|Edéa|Evinayong|Eséka|Ebolowa|Bafia|Mongomo|Ebebiyín|Bitam|Mbalmayo|Yaou"
+    "ndé|Mitzik|Oyem|Makokou|Abong Mbang|Bélabo|Bertoua|Mékambo|Batouri|Sembe|Moloundou|Berbérati|Carnot|Ouésso|Nola|Mbaïki"
+    "|Impfondo|Mbandaka|Bangui|Libenge|Zongo|Gemena|Basankusu|Bosobolo|Binga|Businga|Gbadolite|Bongandanga|Mobaye|Lisala|Bu"
+    "mba|Bangassou|Basoko|Bondo|Aketi|Yangambi|Buta|Kisangani|Bafwasende|Isiro|Wamba|Yambio|Butembo|Beni|Maridi|Watsa|Mongb"
+    "walu|Kasese|Bunia|Fort Portal|Yei|Arua|Kibale|Nebbi|Mubende|Pakwach|Juba|Masindi|Moyo|Kiboga|Adjumani|Mityana|Nimule|M"
+    "asindi-Port|Gulu|Mpigi|Entebbe|Nakasongola|Bombo|Kampala|Kitgum|Kayunga|Lira|Kamuli|Kaberamaido|Jinja|Iganga|Kapoeta|S"
+    "oroti|Pallisa|Kumi|Katakwi|Busia|Kaabong|Tororo|Mbale|Sironko|Bungoma|Moroto|Kakamega|Kitale|Eldoret|Lodwar|Eldama Rav"
+    "ine|Maralal|Nanyuki|Meru|Marsabit|Moyale|Wajir|Mandera|Dolo Bay|Garbahaarey|Luuq|Bu'aale|Jamaame|Baydhabo|Hudur|Buurha"
+    "kaba|Marka|Beledweyne|Mogadishu|Jawhar|Mereeg|Malé|Langsa|Binjai|Medan|Sibolga|Tarutung|Pematangsiantar|Tebingtinggi|P"
+    "adangsidempuan|Taiping|Teluk Intan|Ipoh|Pekanbaru|Kelang|Shah Alam|Kuala Lumpur|Putrajaya|Raub|Seremban|Kuala Lipis|Ma"
+    "lacca|Muar|Batu Pahat|Keluang|Kuantan|Chukai|Johor Bahru|Singapore|Tanjungpinang|Telukbutun|Singkawang|Kuching|Sibu|Bi"
+    "ntulu|Miri|Bandar Seri Begawan|Bontang|Tarakan|Tawau|Gorontalo|Manado|Ternate|Tidore|Tarawa|Puntarenas|Heredia|San Jos"
+    "é|Cartago|Ciudad Cortés|Golfito|Puerto Armuelles|Sixaola|David|Almirante|Bocas del Toro|Santiago|Chitré|Penonome|Las T"
+    "ablas|Colón|Balboa|Panama City|El Porvenir|Jaqué|La Palma|Juradó|Nuquí|Turbo|Quibdó|Montería|Lorica|Yarumal|Medellín|B"
+    "ello|Tolú|Manizales|Sincelejo|Sonsón|Ayapel|El Carmen de Bolívar|Honda|Magangué|Puerto Berrío|El Banco|Barrancabermeja"
+    "|Chiquinquirá|Tunja|Ocaña|Socorro|Bucaramanga|Duitama|Sogamoso|Pamplona|Cúcuta|Yopal|San Cristóbal|San Carlos del Zuli"
+    "a|Tame|Mérida|Arauca|Guasdualito|Valera|Trujillo|Barinas|Guanare|Acarigua|San Carlos|Puerto Ayacucho|Puerto Carreño|Sa"
+    "n Fernando de Apure|Calabozo|San Juan De Los Morros|Altagracia de Orituco|Chaguaramas|Valle de la Pascua|Zaraza|Anaco|"
+    "El Tigre|Ciudad Bolívar|Maturín|Ciudad Guayana|El Manteco|Upata|Tucupita|El Dorado|Mabaruma|Bartica|Anna Regina|Linden"
+    "|Ituni|Georgetown|New Amsterdam|Corriverton|Nieuw Nickerie|Totness|Groningen|Onverwacht|Brownsweg|Paramaribo|Nieuw Ams"
+    "terdam|Brokopondo|Moengo|Saint-Laurent-du-Maroni|Iracoubo|Sinnamary|Kourou|Conakry|Freetown|Forecariah|Makeni|Bo|Rober"
+    "tsport|Kenema|Koidu|Monrovia|Bensonville|Kakata|Gueckedou|Kissidougou|Buchanan|Voinjama|Rivercess|Gbarnga|Macenta|Yomo"
+    "u|Greenville|Kérouané|Nzérékoré|Sanniquellie|Beyla|Zwedru|Touba|Odienné|Man|Guiglo|Séguéla|Soubré|Daloa|Gagnoa|Bouaflé"
+    "|Korhogo|Divo|Yamoussoukro|Ferkessédougou|Bouaké|Toumodi|Dimbokro|Dabou|Agboville|Abidjan|Grand Bassam|Abengourou|Aboi"
+    "sso|Bondoukou|Berekum|Sunyani|Obuasi|Kumasi|Cape Coast|Tamale|Nkawkaw|Winneba|Koforidua|Accra|Yendi|Tema|Ho|Kpalimé|Ba"
+    "ssar|Sotouboua|Atakpamé|Sokodé|Lomé|Djougou|Lokossa|Abomey|Ouidah|Cotonou|Porto-Novo|Parakou|Abeokuta|Lagos|Iseyin|Ije"
+    "bu Ode|Ibadan|Oyo|Iwo|Ogbomosho|Ilorin|Ife|Oshogbo|Ondo|Akure|Ado Ekiti|Owo|Benin City|Sapele|Warri|Ikare|Bida|Minna|I"
+    "dah|Lokoja|Onitsha|Owerri|Orlu|Awka|Aba|Nsukka|Umuahia|Abuja|Enugu|Keffi|Uyo|Oturkpo|Lafia|Makurdi|Jos|Eyumojok|Wukari"
+    "|Wum|Bamenda|Bafang|Bafoussam|Kumbo|Foumban|Jalingo|Numan|Kontcha|Yola|Tibati|Garoua|Ngaoundéré|Mbe|Guider|Meiganga|Pa"
+    "la|Bouar|Kelo|Moundou|Laï|Bozoum|Doba|Bossangoa|Bossembélé|Sarh|Sibut|Kaga Bandoro|N'Délé|Bambari|Bria|Ouadda|Yakossi|"
+    "Zemio|Obo|Aweil|Wau|Gogrial|Rumbek|Bentiu|Bor|Malakal|Nasir|Dembi Dolo|Gore|Gimbi|Nekemte|Jima|Arba Minch|Sodo|Hosaina"
+    "|Hagere Hiywet|Giyon|Dila|Yirga Alem|Awasa|Shashemene|Addis Ababa|Asela|Nazret|Debre Birhan|Negele Boran|Goba|Dire Daw"
+    "a|Harar|Jijiga|Boorama|Gode|Hargeisa|Ferfer|Burco|Dhuusa Mareeb|Laascaanood|Gaalkacyo|Garoowe|Qardho|Eyl|Bandarbeyla|A"
+    "lappuzha|Kollam|Thiruvananthapuram|Nagercoil|Rajapalaiyam|Tirunelveli|Madurai|Tuticorin|Puttalan|Colombo|Moratuwa|Sri "
+    "Jayawardenepura Kotte|Jaffna|Galle|Anuradhapura|Ratnapura|Kilinochchi|Matara|Kandy|Badulla|Trincomalee|Batticaloa|Band"
+    "a Aceh|Lhokseumawe|Phuket|Phangnga|Ranong|Krabi|Surat Thani|Trang|Thung Song|Nakhon Si Thammarat|Satun|Phatthalung|Kan"
+    "gar|George Town|Alor Setar|Butterworth|Hat Yai|Sungai Petani|Songkhla|Pattani|Yala|Narathiwat|Kota Baharu|Kuala Tereng"
+    "ganu|Cà Mau|Bạc Liêu|Sóc Trăng|Tra Vinh|Kota Kinabalu|Sandakan|Lahad Datu|Puerto Princesa|Zamboanga|Pagadian|Ozamis|Il"
+    "igan|Cotabato|Cagayan de Oro|Gingoog|General Santos|Surigao|Butuan|Davao|Tagum|Koror|Melekeok|Palikir|Majuro|Tapachula"
+    "|San Marcos|Retalhuleu|Quetzaltenango|Mazatenango|Totonicapán|Sololá|San Jose|Chimaltenango|Escuintla|Antigua Guatemal"
+    "a|Guatemala City|Cuilapa|El Progreso|Jalapa|Jutiapa|Ahuachapán|Sonsonate|Santa Ana|Chiquimula|Zacapa|Nueva San Salvado"
+    "r|San Salvador|Nueva Ocotepeque|Cojutepeque|Chalatenango|Zacatecoluca|San Vicente|Santa Rosa de Copán|Sensuntepeque|Gr"
+    "acias|Usulután|Santa Bárbara|San Miguel|La Esperanza|San Francisco Gotera|La Unión|La Paz|Comayagua|Nacaome|Tegucigalp"
+    "a|Choluteca|Chinandega|León|Yuscarán|Somoto|Ocotal|Estelí|Managua|Juticalpa|Jinotepe|Masaya|Jinotega|Granada‎|Matagalp"
+    "a|San Juan del Sur|Rivas|Boaco|La Cruz|Liberia|Juigalpa|Cañas|San Carlos|Quesada|Alajuela|Bluefields|San Juan de Nicar"
+    "agua|Bilwi|Limón|San Andrés|Cartagena|Arjona|Sabanalarga|Barranquilla|Soledad|Ciénaga|Santa Marta|Valledupar|Riohacha|"
+    "Machiques|Maracaibo|Santa Rita|Cabimas|Punto Fijo|Carora|Oranjestad|Coro|Barquisimeto|Willemstad|San Felipe|Puerto Cab"
+    "ello|Valencia|Maracay|Los Teques|Maiquetía|Caracas|Ocumare del Tuy|Barcelona|Puerto la Cruz|Cumaná|La Asunción|Porlama"
+    "r|Carúpano|Saint George's|Port-of-Spain|San Fernando|Kingstown|Fort-de-France|Castries|Bridgetown|Praia|Dakar|Thiès|Br"
+    "ikama|Banjul|Fatick|Ziguinchor|Diourbel|Cacheu|Kaolack|Kerewan|Bissau|Mansa Konko|Bolama|Catió|Farim|Fulacunda|Kolda|G"
+    "eorgetown|Bafatá|Bansang|Kamsar|Boké|Gabú|Basse Santa Su|Boffa|Tambacounda|Fria|Koundara|Gaoual|Télimélé|Kindia|Pita|L"
+    "abé|Mali|Dalaba|Kédougou|Mamou|Tongue|Kayes|Satadougou|Dabola|Bafoulabé|Faranah|Dinguiraye|Kouroussa|Kita|Kankan|Sigui"
+    "ri|Kangaba|Kati|Bamako|Koulikoro|Bougouni|Banamba|Ségou|Sokolo|Markala|Sikasso|Koutiala|Orodara|San|Banfora|Djenné|Bob"
+    "o Dioulasso|Mopti|Solenzo|Nouna|Dédougou|Diébougou|Gaoua|Tougan|Wa|Réo|Ouahigouya|Koudougou|Yako|Leo|Sapouy|Djibo|Ouag"
+    "adougou|Kombissiri|Ziniaré|Pô|Kaya|Manga|Bolgatanga|Zorgo|Boulsa|Tenkodogo|Koupéla|Bawku|Gorom Gorom|Bogandé|Dori|Fada"
+    " Ngourma|Mango|Sebba|Ayorou|Natitingou|Tillabéri|Diapaga|Niamey|Kandi|Dosso|Gaya|Birnin Kebbi|Koko|Sokoto|Birni Nkonni"
+    "|Tahoua|Kontagora|Madaoua|Gusau|Niamey|Funtua|Kaduna|Katsina|Zaria|Kano|Zinder|Dutse|Bauchi|Azare|Gouré|Nguru|Gashua|P"
+    "otiskum|Gombe|Kumo|Damaturu|Biu|Diffa|Nguigmi|Maiduguri|Mubi|Bama|Maroua|Bol|N'Djamena|Mao|Bongor|Ati|Mongo|Oum Hadjer"
+    "|Am Timan|Abéché|Biltine|Geneina|Birao|Nyala|El Fasher|Muglad|Babanusa|En Nuhud|Kadugli|Al-Ubayyid|Umm Ruwaba|Melut|Ed"
+    " Dueim|Kosti|El Manaqil|Medani|Sennar|Ad Damazīn|Asosa|Gedaref|Bahir Dar|Gondar|Debre Markos|Aksum|Mendefera|Mekele|Ad"
+    "igrat|Dese|Bati|Dikhil|Ali Sabih|Assab|Tadjoura|Al Hudaydah|Djibouti|Obock|Zabīd|Taizz|Ibb|Dhamar|Rida|Lahij|Aden|Berb"
+    "era|Al Bayda|'Ataq|Maydh|Ceerigaabo|Al Mukalla|Boosaaso|Ash Shihr|Caluula|Hurdiyo|Hadiboh|Kavaratti|Mangaluru|Shivamog"
+    "ga|Kozhikode|Davangere|Kochi|Mysuru|Mandya|Coimbatore|Valparai|Tumakuru|Tiruppur|Hindupur|Bengaluru|Dindigul|Karur|Kol"
+    "ar|Salem|Proddatur|Tiruchirappalli|Tiruvannamalai|Thanjavur|Vellore|Kumbakonam|Tirupati|Kanchipuram|Cuddalore|Puducher"
+    "ry|Nellore|Chennai|Port Blair|Dawei|Myeik|Chumphon|Kanchanaburi|Prachuap Khiri Khan|Ratchaburi|Hua Hin|Phetchaburi|Sam"
+    "ut Songkhram|Nakhon Pathom|Supham Buri|Samut Sakhon|Sing Buri|Ang Thong|Nonthaburi|Bangkok|Pathum Thani|Ayutthaya|Samu"
+    "t Prakan|Lop Buri|Saraburi|Si Racha|Chon Buri|Chachoengsao|Nakhon Nayok|Rayong|Prachin Buri|Chanthaburi|Aranyaprathet|"
+    "Trat|Krong Koh Kong|Sisophon|Battambang|Surin|Siem Reap|Pursat|Kampot|Kampong Spoe|Kompong Chhnang|Takéo|Kampong Thum|"
+    "Phnom Penh|Phnum Tbeng Meanchey|Rạch Giá|Châu Đốc|Prey Veng|Long Xuyen|Kampong Cham|Cao Lãnh|Can Tho|Svay Rieng|Champa"
+    "sak|Vĩnh Long|Stoeng Treng|Kracheh|Tây Ninh|Mỹ Tho|Truc Giang|Tan An|Hon Quan|Thu Dau Mot|Ho Chi Minh City|Biên Hòa|At"
+    "tapu|Lumphat|Vung Tau|Senmonorom|Kon Tum|Play Ku|Buon Me Thuot|Phan Thiet|Da Lat|Phan Rang|Nha Trang|Qui Nhon|Cam Ranh"
+    "|Tuy Hòa|Olongapo|Manila|Pasay City|Batangas|Quezon City|San Pablo|Iloilo|Roxas|Bacolod|Naga|Cadiz|San Carlos|Legazpi|"
+    "Cebu|Calbayog|Ormac|Tacloban|Agana|Kailua-Kona|Hilo|Autlan|Manzanillo|Tecoman|Colima|Ciudad Guzman|Coalcoman|Apatzingá"
+    "n|Zamora|Lázaro Cárdenas|Uruapan|Petatlán|Morelia|Tecpan|Ciudad Altamirano|Ciudad Hidalgo|Atoyac|Acapulco|Toluca|Taxco"
+    "|Iguala|Chilpancingo|Cuernavaca|Mexico City|Zumpango|Ayutla|Nezahualcoyotl|Atlixco|Ometepec|Tlaxcala|Puebla|Acatlan|Hu"
+    "ajuapan de León|Tlaxiaco|Tehuacan|Teziutlán|Orizaba|Puerto Escondido|Córdoba|Xalapa|Oaxaca|Miahuatlán|Pochutla|Mitla|V"
+    "eracruz|Santiago Tuxtla|Tehuantepec|Salina Cruz|Juchitan|Jaltipan|Minatitlán|Coatzacoalcos|Paraíso|Pijijiapan|Tuxtla G"
+    "utiérrez|Villahermosa|Frontera|Escuintla|San Cristobal de Las Casas|Ciudad del Carmen|Balancán|Huehuetenango|Tenosique"
+    "|Santa Cruz Del Quiche|Champotón|Campeche|Cobán|Salamá|La Libertad|Flores|San Luis|El Cayo|Punta Gorda|Belmopan|Living"
+    "ston|Puerto Barrios|Orange Walk|Corozal|Chetumal|Dangriga|Belize City|Felipe Carrillo Puerto|San Pedro Sula|Yoro|La Ce"
+    "iba|Roatán|Trujillo|Brus Laguna|Puerto Lempira|George Town|Lucea|Savanna-la-Mar|Montego Bay|Black River|Falmouth|Mande"
+    "ville|May Pen|Saint Ann's Bay|Spanish Town|Port Maria|Half Way Tree|Kingston|Port Antonio|Port Morant|Jérémie|Les Caye"
+    "s|Port-De-Paix|Gonaïves|Jacmel|Port-au-Prince|Cap-Haïtien|Hinche|Jimaní|Fort-Liberté|Pedernales|Comendador|Dajabón|Mon"
+    "te Cristi|Neiba|Sabaneta|San Juan|Barahona|Mao|Azua|Puerto Plata|Santiago|La Vega|Moca|Salcedo|Bonao|Baní|San Francisc"
+    "o de Macorís|Cotuí|San Cristóbal|Santo Domingo|Nagua|Monte Plata|Samaná|San Pedro de Macorís|Hato Mayor|El Seibo|La Ro"
+    "mana|Higuey|Bávaro|Mayagüez|Arecibo|Ponce|San Juan|Christiansted|Basseterre|Saint John's|Basse-terre|Pointe-à-Pitre|Ro"
+    "seau|Mindelo|Saint-Louis|Louga|Nouakchott|Rosso|Boutilimit|Akjoujt|Bogue|Aleg|Kaédi|Magta Lajar|Sélibaby|Tidjikdja|Kif"
+    "fa|Yélimané|Ayoun el Atrous|Nioro du Sahel|Timbedra|Nara|Nema|Goundam|Araouane|Timbuktu|Bourem|Gao|Aguelhok|Ménaka|Arl"
+    "it|Agadez|Faya Largeau|Fada|Kerma|Dongola|Merowe|Omdurman|Khartoum|Shendi|Ad-Damir|Atbarah|Berber|Haiya|Kassala|Tessen"
+    "ei|Port Sudan|Tokar|Agordat|Keren|Asmara|Massawa|Al Qunfudhah|Abha|Jizan|Hajjah|Sadah|Najran|Sanaa|Marib|Saywun|Sayhut"
+    " al Ghamirah|Al Ghaydah|Salalah|Mirbat|Mumbai|Bhiwandi|Kalyan|Panaji|Pune|Kolhapur|Belagavi|Sangli|Ahmednagar|Hubballi"
+    "|Aurangabad|Vijayapura|Sholapur|Hosapete|Latur|Parbhani|Kalaburagi|Ballari|Nanded|Raichur|Bidar|Kurnool|Nizamabad|Hyde"
+    "rabad|Nandyal|Karimnagar|Chandrapur|Warangal|Ongole|Khammam|Chirala|Guntur|Amaravati|Vijayawada|Machilipatnam|Rajahmun"
+    "dry|Kakinada|Vishakhapatnam|Vizianagaram|Brahmapur|Puri|Kyaukphyu|Labutta|Pathein|Wakema|Pyay|Allanmyo|Hinthada|Yandoo"
+    "n|Phyarpon|Letpadan|Naypyidaw|Yangon|Taungoo|Pyu|Bago|Thongwa|Loikaw|Pa-an|Mawlamyine|Mudon|Ye|Mae Hong Son|Mae Sot|Ch"
+    "iang Mai|Lamphun|Tak|Lampang|Kamphaeng Phet|Sukhothai|Chiang Rai|Phayao|Uthai Thani|Nakhon Sawan|Uttaradit|Chainat|Phr"
+    "ae|Phitsanulok|Phichit|Nan|Phetchabun|Loei|Xaignabouri|Chaiyaphum|Nakhon Ratchasima|Louangphrabang|Bua Yai|Vientiane|N"
+    "ong Khai|Udon Thani|Khon Kaen|Buriram|Phonsavan|Maha Sarakham|Kalasin|Roi Et|Yasothon|Sakhon Nakhon|Sisaket|Savannakhe"
+    "t|Nakhon Phanom|Ubon Ratchathani|Thakhek|Vinh|Thanh Hóa|Pakxe|Hà Tĩnh|Saravan|Đồng Hới|Đông Hà|Quảng Trị|Hue|Da Nang|Q"
+    "uảng Ngãi|Sanya|Dagupan|Vigan|Angeles|Baguio|Tarlac|Laoag|Cabanatuan|Tuguegarao|Capitol Hill|Lihue|Wahiawa|Honolulu|Wa"
+    "iluku|La Paz|Cabo San Lucas|Altata|Culiacán|Eldorado|La Cruz|Mazatlán|Villa Unión|Escuinapa|Tecuala|Papasquiaro|Tuxpan"
+    "|Puerto Vallarta|Santiago Ixcuintla|Compostela|Tepic|Canatlan|Durango|Cuencame|Valparaíso|Juan Aldama|Guadalajara|Vill"
+    "anueva|Fresnillo|Zacatecas|La Barca|Aguascalientes|Lagos de Moreno|León|Irapuato|Guanajuato|Salamanca|San Luis Potosí|"
+    "Celaya|Matehuala|Querétaro|San Juan del Río|Rio Verde|Tula|Cardenas|Linares|Ciudad Victoria|Ciudad Valles|Ciudad Mante"
+    "|Tamazunchale|Tamuín|Pachuca|Pánuco|San Fernando|Aldama|Tampico|Ciudad Madero|Poza Rica de Hidalgo|Tuxpam|Nautla|Halac"
+    "hó|Progreso|Mérida|Ticul|Tekax|Motul|Izamal|Peto|Valladolid|Tizimín|Cozumel|Cancún|Isla Mujeres|Pinar del Rio|Nueva Ge"
+    "rona|Artemisa|San Antonio de los Baños|Havana|Güines|Key West|Matanzas|Colón|Cienfuegos|Sagua la Grande|Santa Clara|Pl"
+    "acetas|Caibarién|Sancti Spíritus|Ciego de Ávila|Morón|Camagüey|Nuevitas|Manzanillo|Las Tunas|Bayamo|Holguín|Palma Sori"
+    "ano|Santiago de Cuba|Banes|Guantánamo|Grand Turk|Nouadhibou|Ad Dakhla|Bir Anzarane|Atar|Fderik|Zouirat|Taoudenni|Tessa"
+    "lit|In Amguel|Tamanrasset|Djanet|Ghat|Djado|Tajarhi|Zouar|Al Jawf|Wadi Halfa|Aswan|Kom Ombo|Berenice|Yanbu al Bahr|Jed"
+    "dah|Medina|Makkah|At Taif|Qal at Bishah|Al Quwayiyah|As Sulayyil|Riyadh|Al Hillah|Al Kharj|Abu Dhabi|Jabal Ali|Al Ayn|"
+    "Ibri|Suhar|Nizwa|Alayat Samail|Seeb|Muscat|Hilf|Sur|Karachi|Porbandar|Bhuj|Rajkot|Diu|Bhavnagar|Ahmedabad|Gandhinagar|"
+    "Surat|Daman|Navsari|Silvassa|Vadodara|Udaipur|Nasik|Malegaon|Dhule|Ratlam|Ujjain|Bhusawal|Indore|Burhanpur|Akola|Bhopa"
+    "l|Amravati|Sagar|Nagpur|Jabalpur|Bhilai|Raipur|Bilaspur|Sambalpur|Aurangabad|Raurkela|Gaya|Ranchi|Bhubaneswar|Cuttack|"
+    "Jamshedpur|Dhanbad|Asansol|Medinipur|Barddhaman|Haldia|Haora|Nawabganj|Kolkata|Bhatpara|Krishnanagar|Rajshahi|Jashore|"
+    "Pabna|Khulna|Tangail|Jamalpur|Barishal|Mymensingh|Dhaka|Narayanganj|Comilla|Agartala|Chattogram|Sylhet|Aizawl|Silchar|"
+    "Sittwe|Hakha|Imphal|Chauk|Yaynangyoung|Magway|Pakokku|Monywa|Myingyan|Shwebo|Sagaing|Mandalay|Taunggyi|Namtu|Ban Houay"
+    "xay|Simao|Louang Namtha|Phongsali|Yuxi|Gejiu|Luan Chau|Mengzi|Sơn La|Lao Chi|Xam Nua|Wenshan|Yên Bái|Ha Giang|Tuyên Qu"
+    "ang|Hoa Binh|Việt Trì|Sơn Tây|Thái Nguyên|Bắc Kạn|Hanoi|Ninh Bình|Nam Định|Bắc Giang|Cao Bằng|Thái Bình|Hai Duong|Bose"
+    "|Haiphong|Lạng Sơn|Pingxiang|Hong Gai|Cẩm Phả|Hechi|Nanning|Qinzhou|Yishan|Beihai|Liuzhou|Yulin|Haikou|Zhanjiang|Maomi"
+    "ng|Wuzhou|Yangjiang|Lianxian|Zhaoqing|Qingyuan|Jiangmen|Foshan|Guangzhou|Macau|Zhuhai|Shaoguan|Dongguan|Shenzhen|Hong "
+    "Kong|Huizhou|Heyuan|Meizhou|Chaozhou|Shantou|Zhangzhou|Xiamen|Quanzhou|Magong|Tainan|Puzi|Kaohsiung|Taibao|Chiayi|Ping"
+    "tung|Changhua|Douliou|Nantou|Taichung|Miaoli|Hsinchu|Zhubei|Taitung|Yangmei|Pingzhen|Zhongli|Bade|Taoyuan|Hualien|Yila"
+    "n|Guerrero Negro|Punta Prieta|Santa Rosalía|Ciudad Constitución|Loreto|Hermosillo|Guaymas|Mazatlán|Esperanza|Ciudad Ob"
+    "regon|Huatabampo|Navajoa|Los Mochis|El Fuerte|Guasave|Guamúchil|Cuauhtémoc|Chihuahua|Santa Barbara|Hidalgo del Parral|"
+    "Delicias|Ciudad Camargo|Ojinaga|Sierra Mojada|Gómez Palacio|Torreón|San Pedro de las Colonias|Parras|Monclova|Nueva Ro"
+    "sita|Saltillo|Del Rio|Allende|Piedras Negras|Eagle Pass|Monterrey|Sabinas Hidalgo|Montemorelos|Nuevo Laredo|Laredo|San"
+    " Antonio|Reynosa|McAllen|Edinburg|Falfurrias|New Braunfels|Alice|San Marcos|Kingsville|Beeville|Harlingen|Matamoros|Br"
+    "ownsville|Corpus Christi|Victoria|Port Lavaca|Bay City|Freeport|Houston|Pasadena|Baytown|Texas City|Galveston|Port Art"
+    "hur|Houma|Metairie|New Orleans|Apalachicola|St. Petersburg|Spring Hill|Sarasota|Tampa|Gainesville|Ocala|Port Charlotte"
+    "|Cape Coral|Leesburg|Ft. Myers|Naples|Winter Haven|Palatka|Kissimmee|Orlando|St. Augustine|Sanford|Palm Coast|Daytona "
+    "Beach|Titusville|Melbourne|Homestead|Vero Beach|Fort Pierce|Coral Gables|Coral Springs|Miami|Fort Lauderdale|Miami Bea"
+    "ch|West Palm Beach|Freeport|Nassau|Santa Cruz de Tenerife|Las Palmas|Lemsid|Arrecife|Laayoune|Dawra|Smara|Bir Mogrein|"
+    "Tan Tan|Goulimine|Tiznit|Bir Lehlou|Tindouf|Chegga|Adrar|Reggane|Timimoun|I-n-Salah|Arak|Illizi|I-n-Amenas|Marzuq|Bira"
+    "k|Sabha|Umm al Abid|Tmassa|Hun|Zillah|Maradah|Awjilah|Al Jaghbub|Siwa|Qasr Farafra|El Qasr|El Kharga|Samalut|El Minya|"
+    "Beni Mazar|Mallawi|El Faiyum|Beni Suef|Asyut|Sohag|Girga|Isna|Luxor|Qena|El Tur|Hurghada|Bur Safaga|Al Aqabah|Al Wajh|"
+    "Tabuk|Dawmat al Jandal|Hail|Rafha|Buraydah|Hafar al Batin|Al Jahra|Kuwait City|Hawalli|Al Ahmadi|Al Mubarraz|Hofuf|Al "
+    "Jubayl|Al-Qatif|Dammam|Az Zahran|Manama|Bandar-e Bushehr|Doha|Shiraz|Marv Dasht|Fasa|Dubai|Sharjah|Umm al Qaywayn|Sirj"
+    "an|Ras al Khaymah|Bandar-e-Abbas|Al Fujayrah|Bam|Chabahar|Zahedan|Gwadar|Turbat|Larkana|Hyderabad|Nawabshah|Sukkur|Mir"
+    "pur Khas|Sadiqabad|Rahim Yar Khan|Bahawalpur|Jodhpur|Pali|Bikaner|Bhilwara|Ajmer|Sirsa|Sikar|Hisar|Tonk|Jaipur|Kota|Bh"
+    "iwani|Rohtak|Alwar|Panipat|Karnal|Gurgaon|Sonipat|New Delhi|Delhi|Faridabad|Ghaziabad|Bharatpur|Saharanpur|Mathura|Mee"
+    "rut|Muzaffarnagar|Hapur|Bulandshahr|Agra|Hathras|Aligarh|Gwalior|Firozabad|Jhansi|Moradabad|Etawah|Rampur|Budaun|Barei"
+    "lly|Pilibhit|Shahjahanpur|Kanpur|Dhangarhi|Dandeldhura|Sitapur|Fatehpur|Lucknow|Bahraich|Nepalganj|Allahabad|Faizabad|"
+    "Salyan|Jumla|Mirzapur|Varanasi|Gorakhpur|Bhairawa|Baglung|Pokhara|Birganj|Hetauda|Patna|Bhimphedi|Kathmandu|Lalitpur|M"
+    "uzaffarpur|Ramechhap|Rajbiraj|Bhagalpur|Biratnagar|Purnia|Ilam|Siliguri|Gangtok|Xigaze|Saidpur|Rangpur|Paro|Alipur Dua"
+    "r|Gyangze|Thimphu|Punakha|Wangdue Prodrang|Lhasa|Dispur|Guwahati|Shillong|Tezpur|Itanagar|Kohima|Jorhat|Nyingchi|Dibru"
+    "garh|Myitkyina|Tengchong|Baoshan|Dali|Lijiang|Chuxiong|Panzhihua|Xichang|Kunming|Fulin|Yaan|Huize|Zhaotang|Leshan|Zhan"
+    "yi|Yibin|Zigong|Liupanshui|Xingyi|Neijiang|Luzhou|Anshun|Chongqing|Guiyang|Zunyi|Tongren|Zhijiang|Guilin|Shaoyang|Yong"
+    "zhou|Changde|Jinshi|Yiyang|Shishou|Hengyang|Xiangtan|Changsha|Chenzhou|Yueyang|Zhuzhou|Zixing|Pingxiang|Puqi|Yichun|Xi"
+    "nyu|Ganzhou|Jian|Fengcheng|Nanchang|Jiujiang|Changting|Linchuan|Longyan|Jingdezhen|Shaowu|Sanming|Shangrao|Nanping|Quz"
+    "hou|Putian|Fuzhou|Ninde|Fuan|Jinhua|Lishui|Wenzhou|Linhai|Huangyan|Jiaojing|New Taipei|Ningbo|Taipei|Keelung|Naha|Sant"
+    "a Maria|Santa Barbara|Los Angeles|Long Beach|Pasadena|Lancaster|Irvine|Riverside|Oceanside|San Bernardino|Victorville|"
+    "San Diego|National City|Tijuana|Barstow|Ensenada|Palm Springs|Vicente Guerrero|San Quintín|El Centro|Mexicali|San Feli"
+    "pe|Yuma|Needles|Lake Havasu City|Gila Bend|Prescott|Glendale|Caborca|Phoenix|Scottsdale|Mesa|Casa Grande|Magdalena|Nog"
+    "ales|Tucson|Cananea|Tombstone|Willcox|Safford|Nacozari de García|Agua Prieta|Douglas|Ascensión|Nuevo Casas Grandes|Dem"
+    "ing|Truth or Consequences|Socorro|Las Cruces|Villa Ahumada|El Paso|Ciudad Juárez|Alamogordo|Van Horn|Roswell|Carlsbad|"
+    "Alpine|Pecos|Clovis|Hobbs|Fort Stockton|Hereford|Odessa|Midland|Lubbock|Big Spring|San Angelo|Childress|Abilene|Vernon"
+    "|Brownwood|Wichita Falls|Lawton|Austin|Killeen|Cleburne|Temple|Ft.  Worth|Waco|Denton|Ardmore|Arlington|Dallas|Sherman"
+    "|Bryan|McAlester|Huntsville|Conroe|Tyler|Longview|Lufkin|Nacogdoches|Beaumont|Texarkana|Shreveport|Lake Charles|Hot Sp"
+    "rings|El Dorado|Alexandria|Little Rock|Monroe|Lafayette|Pine Bluff|New Iberia|Natchez|Baton Rouge|Greenville|Vicksburg"
+    "|Jackson|Southaven|Slidell|Hattiesburg|Laurel|Gulfport|Biloxi|Meridian|Tupelo|Mobile|Florence|Tuscaloosa|Pensacola|Sel"
+    "ma|Birmingham|Huntsville|Crestview|Montgomery|Gadsden|Enterprise|Panama City|Auburn|Dothan|La Grange|Columbus|Dalton|M"
+    "arietta|Atlanta|Tallahassee|Albany|Macon|Athens|Valdosta|Dublin|Douglas|Anderson|Lake City|Greenville|Waycross|Augusta"
+    "|Spartanburg|Aiken|Jacksonville|Brunswick|Savannah|Columbia|Rock Hill|Orangeburg|Beaufort|Sumter|Charleston|Florence|L"
+    "umberton|Myrtle Beach|Wilmington|Jacksonville|Hamilton|Funchal|Agadir|Safi|El Jadida|Marrakesh|Settat|Casablanca|Rabat"
+    "|Kenitra|Ouezzane|Meknes|Fez|Er Rachidia|Taza|Abadla|Béchar|Oujda|Tlimcen|Béni Ounif|Sefra|Saïda|El Bayadh|El Goléa|La"
+    "ghouat|Djelfa|Ghardaia|Ouargla|Biskra|Hassi Messaoud|Touggourt|El Oued|Tozeur|Gafsa|Kebili|Ghadamis|Gabès|Medenine|Dir"
+    "j|Tataouine|Dehibat|Sfax|Nalut|Zarzis|Ben Gardane|Zuwara|Az Zawiyah|Mizdah|Gharyan|Tripoli|Bani Walid|Al Khums|Misrata"
+    "|Surt|As Sidr|El Agheila|Qaminis|Banghazi|Ajdabiya|Al Marj|Al Bayda|Shahhat|Darnah|Tubruq|Salum|Matruh|El Daba|El Alam"
+    "ein|Alexandria|Rashid|Damanhûr|Kafr el Sheikh|Tanta|Shibin el Kom|Benha|Giza|Cairo|El Mansura|Zagazig|Dumyat|Ismaïlia|"
+    "Bur Said|Paphos|Suez|Lemosos|Larnaka|El Arish|Gaza City|Tel Aviv|Beer Sheva|Ramla|Haifa|Al Khalil|Jerusalem|Ramallah|N"
+    "ablus|Nazareth|Saida|Nabatiye et Tahta|Beirut|B'abda|At Tafilah|Al Karak|As Salt|Ma'an|Al Qunaytirah|Ṭarābulus|Irbid|T"
+    "artus|Zahlé|Amman|Az Zarqa|Dar'a|Al Mafraq|Damascus|Douma|As Suwayda|Homs|Ad Nabk|An Nabk|Tadmur|Sakakah|Ar Rutbah|Abu"
+    " Kamal|Arar|Ar Ramadi|Tikrit|Al Fallujah|Samarra|Karbala|Al Musayyib|Najaf|Baghdad|Al Hillah|Baqubah|Ad Diwaniyah|As S"
+    "amawah|Mandali|Qasr-e Shirin|Al Kut|Ash Shatrah|An Nasiriyah|Ilam|Kermanshah|Al Amarah|Az Aubayr|Basra|Abadan|Khorrama"
+    "bad|Dezful|Hamadan|Ahvaz|Borujerd|Malayer|Masjed Soleyman|Arak|Behbehan|Shahrekord|Qom|Khomeini Shahr|Kashan|Yasuj|Isf"
+    "ahan|Qomsheh|Yazd|Kerman|Birjand|Yazdan|Zabol|Zaranj|Farah|Herat|Karokh|Qala i Naw|Lashkar Gah|Chaghcharan|Kandahar|Ta"
+    "rin Kowt|Chaman|Qalat|Quetta|Bamian|Zareh Sharan|Ghazni|Mayda Shahr|Baraki Barak|Kabul|Gardiz|Zhob|Parachinar|Mehtar L"
+    "am|Jalalabad|Bannu|Dera Ghazi Khan|Dera Ismail Khan|Asadabad|Kohat|Multan|Kundian|Peshawar|Mardan|Jhang|Saidu|Sargodha"
+    "|Chiniot|Rawalpindi|Islamabad|Sahiwal|Faisalabad|Abbottabad|Mansehra|Okara|Sheikhu Pura|Gujrat|Abohar|Gujranwala|Lahor"
+    "e|Baramula|Kasur|Sopore|Sialkote|Srinagar|Jammu|Amritsar|Jullundur|Pathankot|Ludhiana|Hoshiarpur|Patiala|Chandigarh|Am"
+    "bala|Simla|Leh|Dehra Dun|Gar|Nagchu|Jyekundo|Chamdo|Rongzhag|Minxian|Chengdu|Deyang|Mianyang|Suining|Guangyuan|Tianshu"
+    "i|Langzhong|Nanchong|Hanzhong|Baoji|Wanzhou|Xianyang|Xian|Ankang|Weinan|Fengjie|Dali|Shiyan|Yunxian|Yichang|Zicheng|Da"
+    "njiangkou|Dengzhou|Xiangyang|Jingmen|Jingzhou|Luoyang|Nanyang|Jianmen|Pingdingshan|Xiantao|Zhengzhou|Anlu|Xuchang|Xiao"
+    "gan|Guangshui|Luohe|Xinyang|Wuhan|Kaifeng|Zhoukou|Macheng|Huangshi|Jieshou|Shangqiu|Fuyang|Shanxian|Luan|Huaibei|Huain"
+    "an|Suzhou|Anqing|Xuzhou|Hefei|Bengbu|Zaozhuang|Tongling|Xinyi|Wuhu|Maanshan|Xuanzhou|Shuyang|Nanjing|Huaiyin|Lianyunga"
+    "ng|Zhenjiang|Yangzhou|Taizhou|Fuyang|Changzhou|Huzhou|Hangzhou|Yancheng|Wuxi|Shaoxing|Suzhou|Jiaxing|Nantong|Shanghai|"
+    "Mokpo|Jeju|Yeosu|Sasebo|Nagasaki|Fukuoka|Kagoshima|Kumamoto|Kitakyūshū|Kanoya|Shimonoseki|Miyazaki|Ōita|Hiroshima|Kure"
+    "|Matsuyama|Kōchi|Okayama|Takamatsu|Tokushima|Wakayama|Kōbe|Ōsaka|Tsu|Hamamatsu|Shizuoka|Mendocino|Ukiah|Santa Rosa|San"
+    " Francisco|San Mateo|Oakland|Berkeley|Vallejo|Santa Cruz|Monterey|San Jose|Chico|Salinas|Yuba City|Sacramento|Stockton"
+    "|Modesto|Paso Robles|San Luis Obispo|Merced|Reno|Fresno|Carson City|Tulare|Visalia|Delano|Bakersfield|Bishop|Tonopah|L"
+    "as Vegas|Ely|Boulder City|Bullhead City|Kingman|St. George|Cedar City|Parowan|Kanab|Grand Canyon|Richfield|Nephi|Flags"
+    "taff|Price|Winslow|Moab|Monticello|Gallup|Grand Junction|Farmington|Durango|Montrose|Glenwood Springs|Gunnison|Albuque"
+    "rque|Los Alamos|Santa Fe|Las Vegas|Denver|Aurora|Colorado Springs|Pueblo|Trinidad|Raton|Tucumcari|Lamar|Dalhart|Dumas|"
+    "Amarillo|Goodland|Guymon|Garden City|Dodge City|Woodward|Hays|Hutchinson|Enid|Salina|Oklahoma City|Norman|Wichita|Ponc"
+    "a City|Stillwater|Shawnee|Manhattan|Emporia|Bartlesville|Tulsa|Topeka|Coffeyville|Muskogee|Lawrence|St. Joseph|Kansas "
+    "City|Kansas City|Joplin|Independence|Fort Smith|Fayetteville|Springfield|Conway|Columbia|Jefferson City|Quincy|Jonesbo"
+    "ro|St. Charles|Paragould|Poplar Bluff|St. Louis|Alton|Memphis|Belleville|Barlett|Springfield|Cape Girardeau|Carbondale"
+    "|Decatur|Jackson|Paducah|Evansville|Madisonville|Hopkinsville|Terre Haute|Clarksville|Owensboro|Columbia|Nashville|Blo"
+    "omington|Bowling Green|Murfreesboro|Indianapolis|New Albany|Louisville|Chattanooga|Richmond|Frankfort|Covington|Lexing"
+    "ton|Cincinnati|Oak Ridge|Dayton|London|Knoxville|Springfield|Columbus|Lancaster|Kingsport|Asheville|Huntington|Johnson"
+    " City|Bristol|Zanesville|Charleston|Parkersburg|Hickory|Beckley|Charlotte|Salisbury|Blacksburg|Clarksburg|White Sulphu"
+    "r Springs|Winston-Salem|Morgantown|Roanoke|Greensboro|Danville|Lynchburg|Durham|Fayetteville|Harrisonburg|Cumberland|R"
+    "aleigh|Charlottesville|Winchester|Goldsboro|Rocky Mount|Hagerstown|Fredericksburg|Richmond|Petersburg|Greenville|Alexa"
+    "ndria|Washington,  D.C.|St. Charles|York|Baltimore|Annapolis|Hampton|Norfolk|Virginia Beach|Kitty Hawk|Wilmington|Dove"
+    "r|Philadelphia|Atlantic City|Horta|Angra do Heroísmo|Ponta Delgada|Lisbon|Setúbal|Leiria|Santarém|Portimão|Faro|Évora|"
+    "Beja|Castelo Branco|Portalegre|Badajoz|Huelva|Mérida|Cádiz|Larache|Seville|Ksar El Kebir|Tangier|Algeciras|Gibraltar|C"
+    "euta|Marbella|Córdoba|Málaga|Toledo|Jaén|Linares|Granada‎|Melilla|Almería|Albacete|Lorca|Murcia|Cartagena|Sidi bel Abb"
+    "es|Oran|Alicante|Valencia|Castello|Mostaganem|Mascara|Tiarat|Chlef|Palma|Médéa|Blida|Algiers|Bouïra|Tizi-Ouzou|M'sila|"
+    "Bordj Bou Arréridj|Béjaïa|Sétif|Jijel|Batna|Constantine|Skikda|Oum el Bouaghi|Guelma|Annaba|Souk Ahras|Tébessa|El Kef|"
+    "Kasserine|Jendouba|Qasserine|Cagliari|Béja|Siliana|Sdid Bouzid|Bizerte|Qairouan|Zaghouan|Tunis|L'Ariana|Sousse|Nabeul|"
+    "Monastir|Mahdia|Marsala|Palermo|Valletta|Ragusa|Catania|Siracusa|Messina|Reggio di Calabria|Vibo Valentia|Catanzaro|Cr"
+    "otone|Kerkira|Sarandë|Ioanina|Agrinio|Pirgos|Patra|Kalamata|Tripoli|Larissa|Sparti|Lamia|Volos|Chalkida|Piraeus|Athens"
+    "|Hania|Ermoupoli|Iraklio|Sitia|Hios|Mitilini|İzmir|Kos|Söke|Manisa|Aydın|Balıkesir|Rodos|Muğla|Denizli|Uşak|Kütahya|Bu"
+    "rdur|Isparta|Eskişehir|Afyon|Antalya|Polatlı|Konya|Ankara|Karaman|Kyrenia|Nicosia|Kırıkkale|Famagusta|Ereğli|Kırşehir|"
+    "Icel|Niğde|Nevşehir|Yozgat|Tarsus|Adana|Kayseri|Latakia|Samandagi|Antakya|İskenderun|Idlib|Hamah|Kahramanmaraş|Sivas|I"
+    "zaz|Kilis|Aleppo|Gaziantep|Manbij|Adıyaman|Malatya|Madinat ath Thawrah|Şanlıurfa|Ar Raqqah|Elâzığ|Erzincan|Tunceli|Day"
+    "r az Zawr|Diyarbakır|Bingöl|Mardin|Al Hasakah|Batman|Nusaybin|Al Qamishli|Erzurum|Muş|Siirt|Bitlis|Tatvan|Tall Afar|Za"
+    "kho|Duhok|Ağrı|Mosul|Van|Hakkâri|Irbil|Kirkuk|Artashat|Khvoy|Urmia|Yeghegnadzor|Naxcivan|As Sulaymaniyah|Mahabad|Marag"
+    "heh|Tabriz|Kapan|Stepanakert|Sanandaj|Ahar|Bijar|Ardabil|Zanjan|Lankaran|Şirvan|Rasht|Qazvin|Saveh|Karaj|Tehran|Varami"
+    "n|Amol|Sari|Celeken|Semnan|Balkanabat|Gorgan|Shahrud|Gonbad-e Kavus|Serdar|Bojnurd|Sabzewar|Buzmeyin|Ashgabat|Kashmar|"
+    "Quchan|Neyshabur|Mashhad|Kaka|Tejen|Torbat-e Jam|Mary|Türkmenabat|Bukhara|Kogon|Meymaneh|Andkhvoy|Atamyrat|Sheberghan|"
+    "Qarshi|Kattaqorgon|Shahrisabz|Balkh|Samarkand|Mazar-i-Sharif|Urgut|Termiz|Denow|Aybak|Kuybyshevskiy|Pol-e Khomri|Baghl"
+    "an|Qurghonteppa|Dushanbe|Kondoz|Leninobod|Uroteppa|Charikar|Mahmud-E Eraqi|Taloqan|Kulob|Feyzabad|Khorugh|Gilgit|Kashg"
+    "ar|Shache|Hotan|Quiemo|Golmud|Yumen|Dulan|Jiayuguan|Zhangye|Guide|Xining|Jinchang|Wuwei|Linxia|Lanzhou|Longxi|Alxa Zuo"
+    "qi|Yinchuan|Pingliang|Shizuishan|Wuhai|Tongchuan|Yulin|Hancheng|Houma|Linfen|Jiexiu|Shuozhou|Taiyuan|Xinzhou|Yuci|Jinc"
+    "heng|Changzhi|Jiaozuo|Yangquan|Xinxiang|Hebi|Anyang|Handan|Shijiazhuang|Xiangtai|Puyang|Dingzhou|Nangong|Heze|Baoding|"
+    "Linqing|Hengshui|Zhuozhou|Liaocheng|Dezhou|Beijing|Jining|Langfang|Cangzhou|Jinan|Taian|Tianjin|Huanghua|Pingyi|Laiwu|"
+    "Hangu|Buizhou|Zibo|Tangshan|Linyi|Yishui|Weifang|Zhucheng|Rizhao|Qinhuangdao|Pingdu|Qingdao|Laiyang|Yantai|Dalian|Wafa"
+    "ngdian|Weihai|Zhuanghe|Changyon|Chongju|Ongjin|Nampo|Sin-Ni|Haeju|Pyongyang|Sariwon|Sunchon|Pyongsan|Kaesong|Incheon|G"
+    "unsan|Bucheon|Goyang|Ansan|Gwangju|Iksan|Seoul|Suwon|Jeonju|Songnam|Munchon|Daejeon|Wonsan|Cheongju|Anbyon|Hamhung|Eum"
+    "seong|Chuncheon|Wonju|Changwon|Sokcho|Daegu|Andong|Gangneung|Busan|Gyeongju|Ulsan|Pohang|Matsue|Tottori|Maizuru|Kyoto|"
+    "Ōtsu|Fukui|Kanazawa|Gifu|Nagoya|Takaoka|Toyama|Matsumoto|Nagano|Kōfu|Nagaoka|Niigata|Maebashi|Hachiōji|Kawagoe|Yokoham"
+    "a|Kawasaki|Tokyo|Tsuruoka|Sakata|Utsunomiya|Akita|Yamagata|Kōriyama|Fukushima|Mito|Sendai|Iwaki|Morioka|Coos Bay|Cresc"
+    "ent City|Eureka|Arcata|Roseburg|Grants Pass|Corvallis|Eugene|Albany|Salem|Springfield|Medford|Redding|Mt. Shasta|Klama"
+    "th Falls|Bend|John Day|Winnemucca|Ontario|Caldwell|Boise|Elko|Twin Falls|Burley|Pocatello|Idaho Falls|Ogden|Salt Lake "
+    "City|Logan|Provo|Montpelier|Vernal|Green River|Cody|Powell|Lander|Riverton|Thermopolis|Craig|Rawlins|Casper|Laramie|Gi"
+    "llette|Douglas|Boulder|Fort Collins|Cheyenne|Greeley|Lead|Scottsbluff|Rapid City|Chadron|Sidney|Alliance|North Platte|"
+    "McCook|Pierre|Kearney|Grand Island|Mitchell|Norfolk|Yankton|Brookings|Sioux Falls|Lincoln|Sioux City|Omaha|Council Blu"
+    "ffs|Spencer|Ft. Dodge|Mankato|Des Moines|Ames|Albert Lea|Faribault|Minneapolis|Lakeville|Mason City|St.  Paul|Kirksvil"
+    "le|Rochester|Ottumwa|Waterloo|Cedar Rapids|Winona|Iowa City|Eau Claire|La Crosse|Burlington|Dubuque|Davenport|Rock Isl"
+    "and|Tomah|Galesburg|Wausau|Peoria|Madison|Rockford|Janesville|Bloomington|Oshkosh|Fond du Lac|Appleton|Aurora|Elgin|Wa"
+    "ukesha|Urbana|West Bend|Joliet|Green Bay|Milwaukee|Kankakee|Waukegan|Racine|Sheboygan|Evanston|Chicago|Gary|Lafayette|"
+    "Benton Harbor|South Bend|Muskegon|Kokomo|Elkhart|Grand Rapids|Marion|Traverse City|Kalamazoo|Cadillac|Muncie|Battle Cr"
+    "eek|Fort Wayne|Lansing|Lima|Saginaw|Bay City|Ann Arbor|Flint|Bowling Green|Toledo|Pontiac|Detroit|Windsor|Mansfield|Sa"
+    "rnia|Cleveland|Akron|Canton|London|Wiarton|Owen Sound|Wheeling|Youngstown|Kitchener|Beaver Falls|Erie|Orangeville|Pitt"
+    "sburgh|Hamilton|Barrie|Orillia|Toronto|Jamestown|Niagara Falls|Johnstown|Buffalo|Oshawa|Altoona|Peterborough|State Col"
+    "lege|Rochester|Belleville|Williamsport|Harrisburg|Elmira|Ithaca|Kingston|Lancaster|Syracuse|Binghamton|Watertown|Wilke"
+    "s-Barre|Brockville|Scranton|Allentown|Utica|Trenton|Newark|Paterson|New York|Schenectady|Poughkeepsie|Saratoga Springs"
+    "|Albany|Stamford|Plattsburgh|Pittsfield|Burlington|Bridgeport|Waterbury|New Haven|Hartford|Springfield|Montpelier|New "
+    "London|Worcester|Concord|Manchester|Providence|Lowell|Newport|Boston|New Bedford|Salem|Portland|Lewiston|Augusta|Water"
+    "ville|Bangor|Bar Harbor|Yarmouth|Digby|Shelburne|Liverpool|Windsor|Halifax|Viana Do Castelo|Vigo|Aveiro|Porto|Santiago"
+    " de Compostela|Coimbra|Braga|La Coruña|Viseu|Ourense|Vila Real|Covilhã|Guarda|Bragança|Oviedo|Salamanca|Gijón|León|Val"
+    "ladolid|Santander|Madrid|Burgos|Guadalajara|Bilbao|Vitoria|Logroño|San Sebastián|Pamplona|Biarritz|Zaragoza|Bordeaux|T"
+    "arbes|Agen|Tarragona|Toulouse|Andorra|Barcelona|Mataró|Perpignan|Béziers|Montpellier|Nîmes|Marseille|Aix-en-Provence|T"
+    "oulon|Nice|Monaco|Asti|Sassari|Ajaccio|Genoa|Bastia|Olbia|Livorno|Parma|Pisa|Modena|Florence|Bologna|Siena|Ferrara|Civ"
+    "itavecchia|Arezzo|Ravenna|Perugia|San Marino|Vatican City|Rome|L'Aquila|Ancona|Pula|Pescara|Naples|Caserta|Campobasso|"
+    "Benevento|Salerno|Zadar|Foggia|Potenza|Šibenik|Barletta|Split|Prijedor|Bari|Banja Luka|Taranto|Mostar|Zenica|Brindisi|"
+    "Dubrovnik|Lecce|Sarajevo|Tuzla|Podgorica|Durrës|Vlorë|Shkodër|Fier|Lezhë|Lushnjë|Krujë|Tirana|Rrëshen|Pukë|Berat|Burre"
+    "l|Tepelenë|Elbasan|Bajram Curri|Gjirokastër|Gramsh|Çorovodë|Pec|Čačak|Përmet|Librazhd|Peshkopi|Kukës|Belgrade|Pogradec"
+    "|Ersekë|Prizren|Korçë|Kragujevac|Tetovo|Pristina|Bitola|Skopje|Niš|Katerini|Drobeta-Turnu Severin|Kyustendil|Thessalon"
+    "iki|Pernik|Montana|Sofia|Polygyros|Seres|Vratsa|Craiova|Slatina|Kavala|Pleven|Lovec|Plovdiv|Xanthi|Pitești|Alexandria|"
+    "Komatini|Târgoviște|Khaskovo|Stara Zagora|Turnovo|Alexandroupoli|Ruse|Giurgiu|Ploiești|Bucharest|Sliven|Çanakkale|Razg"
+    "rad|Edirne|Shumen|Kırklareli|Călărași|Lüleburgaz|Slobozia|Burgas|Tekirdağ|Dobrich|Varna|Constanța|Istanbul|Bursa|İzmit"
+    "|Bilecik|Sakarya|Adapazarı|Bolu|Zonguldak|Karabük|Sevastopol|Çankırı|Kastamonu|Simferopol|Yalta|Corum|Sinop|Amasya|Baf"
+    "ra|Samsun|Tokat|Novorossiysk|Ordu|Gelendzhik|Giresun|Tuapse|Gümüşhane|Trabzon|Sochi|Apsheronsk|Maykop|Rize|Labinsk|Suk"
+    "humi|Batumi|Poti|Artvin|Nevinnomyssk|Cherkessk|Kislovodsk|Kutaisi|Pyatigorsk|Kars|Georgievsk|Nalchik|Gyumri|Zelenokums"
+    "k|Tskhinvali|Ashtarak|Vanadzor|Yerevan|Mozdok|Vladikavkaz|Nazran|Tbilisi|Rustavi|Gavarr|Ijevan|Tovuz|Grozny|Gadabay|Ga"
+    "nca|Goranboy|Buynaksk|Yevlax|Saki|Oğuz|Makhachkala|Kaspiysk|Goycay|Qabala|Derbent|Sumqayt|Baku|Fort Shevchenko|Mangysh"
+    "lak|Aqtau|Zhangaozen|Türkmenbaşy|Qunghirot|Muynoq|Koneurgench|Khujayli|Nukus|Chimboy|Daşoguz|Khiwa|Urgentch|Zarafshon|"
+    "Navoi|Qyzylorda|Shieli|Jizzax|Turkistan|Kentau|Guliston|Arys|Tashkent|Chirchiq|Olmaliq|Shymkent|Khujand|Iskandar|Lenge"
+    "r|Angren|Konibodom|Qaratau|Qoqon|Taraz|Namangan|Fargona|Tash Komur|Talas|Andijan|Qulan|Osh|Toktogul|Jalal Abad|Kok Yan"
+    "gak|Oytal|Shu|Kara Balta|Burylbaytal|Bishkek|Otar|Tokmak|At Bashy|Naryn|Balykchy|Boralday|Almaty|Qapshaghay|Cholpon At"
+    "a|Esik|Karakol|Shonzhy|Zharkent|Aksu|Yining|Kuqa|Shihezi|Korla|Ürümqi|Turpan|Hami|Dunhuang|Anxi|Dalandzadgad|Hanggin H"
+    "ouqi|Wuyuan|Baotou|Bayan Obo|Buyant-Uhaa|Ulaan-Uul|Wuchuan|Hohhot|Erenhot|Jining|Fengzhen|Datong|Shangdu|Zhangjiakou|X"
+    "uanhua|Xilinhot|Changping|Chengde|Linxi|Chifeng|Bairin Zuoqi|Lingyuan|Chaoyang|Beipiao|Jinxi|Jinzhou|Kailu|Fuxin|Tongl"
+    "iao|Yingkow|Anshan|Liaoyang|Shenyeng|Benxi|Tieling|Fushun|Changling|Siping|Dandong|Sinuiju|Liaoyuan|Nongan|Changchun|H"
+    "uanren|Taedong|Liuhe|Tonghua|Chosan|Jiutai|Panshi|Huinan|Manpo|Baishan|Jilin|Kanggye|Linjiang|Shulan|Jiaohe|Kimhyonggw"
+    "on|Hyeson|Dunhua|Helong|Kimchaek|Musan|Kilchu|Ningan|Yanji|Mudangiang|Wangqing|Chongjin|Tumen|Rason|Vladivostok|Ussuri"
+    "ysk|Spassk Dalniy|Nakhodka|Partizansk|Arsenyev|Kavalerovo|Dalnegorsk|Hirosaki|Aomori|Hakodate|Muroran|Otaru|Sapporo|Ha"
+    "chinohe|Tomakomai|Asahikawa|Obihiro|Kitami|Kushiro|Tofino|Courtenay|Powell River|Nanaimo|Tillamook|Astoria|Aberdeen|Vi"
+    "ctoria|Vancouver|Centralia|Longview|Olympia|Portland|Vancouver|Bremerton|Bellingham|Tacoma|Seattle|Abbotsford|Everett|"
+    "Chilliwack|Yakima|Wenatchee|Penticton|Kelowna|Richland|Kennewick|Pendleton|Walla Walla|La Grande|Spokane|Nelson|Lewist"
+    "on|Coeur d'Alene|Creston|Wallace|Cranbrook|Kalispell|Polson|Missoula|Salmon|Lethbridge|Dillon|Butte|Helena|Great Falls"
+    "|Bozeman|Havre|Billings|Hardin|Glasgow|Miles City|Glendive|Weyburn|Williston|Dickinson|Minot|Bismarck|Mobridge|Brandon"
+    "|Devils Lake|Jamestown|Aberdeen|Winnipeg|Grand Forks|Fargo|Moorhead|Steinbach|Crookston|Willmar|Bemidji|Kenora|Brainer"
+    "d|St. Cloud|International Falls|Dryden|Virginia|Duluth|Superior|Ely|Atikokan|Ironwood|Rhinelander|Thunder Bay|Hancock|"
+    "Nipigon|Iron Mountain|Marinette|Marquette|Escanaba|Geraldton|Marathon|Petoskey|Wawa|Sault Ste. Marie|Hearst|Thessalon|"
+    "Alpena|Chapleau|Kapuskasing|Little Current|Timmins|Cochrane|Sudbury|Parry Sound|Cobalt|New Liskeard|North Bay|La Sarre"
+    "|Rouyn-Noranda|Amos|Val d'Or|Matagami|Pembroke|Ottawa|Mont-Laurier|Cornwall|St.-Jerome|Montréal|Joliette|Shawinigan|Tr"
+    "ois-Rivières|Drummondville|Dolbeau|Victoriaville|Sherbrooke|Québec|Chicoutimi|Saint-Georges|Rivière-du-Loup|Rimouski|E"
+    "dmundston|Baie-Comeau|Presque Isle|Houlton|Calais|Cap-Chat|Fredericton|Saint John|Bathurst|Moncton|Gaspé|Port-Menier|A"
+    "mherst|Charlottetown|New Glasgow|Antigonish|Baddeck|Sydney|Channel-Port aux Basques|Stephenville|Trout River|Corner Br"
+    "ook|Deer Lake|Buchans|La Scie|Gander|Argentia|Trepassey|St. John's|Brest|Lorient|St.-Brieuc|Rennes|Cherbourg|Nantes|La"
+    " Rochelle|Angers|Caen|Le Havre|Le Mans|Poitier|Tours|Rouen|Dieppe|Limoges|Brive|Orléans|Versailles|Amiens|Paris|Bourge"
+    "s|Melun|Clermont-Ferrand|Nevers|Vichy|Auxerre|Reims|Roanne|Troyes|Saint-Étienne|Lyon|Dijon|Grenoble|Arlon|Besançon|Ann"
+    "ecy|Luxembourg|Geneva|Diekirch|Metz|Nancy|Grevenmacher|Lausanne|Neuchâtel|Saarbrücken|Fribourg|Biel|Aosta|Delémont|Sio"
+    "n|Mulhouse|Bern|Solothurn|Basel|Turin|Liestal|Strasbourg|Freiburg|Aarau|Sarnen|Mainz|Luzern|Stans|Karlsruhe|Mannheim|Z"
+    "ug|Zürich|Novara|Schaffhausen|Altdorf|Schwyz|Heidelberg|Frauenfeld|Lugano|Bellinzona|Glarus|Como|Milan|Stuttgart|Heris"
+    "au|Saint Gallen|Appenzell|Chur|Vaduz|Bergamo|Bregenz|Würzburg|Ulm|Augsburg|Verona|Fürth|Nürnberg|Trento|Bolzano|Innsbr"
+    "uck|Ingolstadt|Munich|Regensburg|Rosenheim|Treviso|Venice|Salzburg|Udine|Pizen|Passau|Trieste|Linz|Klagenfurt|Rijeka|Č"
+    "eské Budějovice|Ljubljana|Graz|Karlovac|Jihlava|Maribor|Zagreb|Wiener Neustadt|Vienna|Eisenstadt|Brno|Szombathely|Zala"
+    "egerszeg|Bratislava|Olomouc|Trnava|Győr|Zlín|Kaposvár|Veszprém|Slavonski Brod|Pécs|Ostrava|Székesfehérvár|Tatabánya|Os"
+    "ijek|Szekszárd|Žilina|Budapest|Vác|Zvolen|Banská Bystrica|Subotica|Kecskemét|Salgótarján|Novi Sad|Szeged|Szolnok|Eger|"
+    "Zrenjanin|Miskolc|Békéscsaba|Timișoara|Prešov|Košice|Arad|Debrecen|Nyíregyháza|Reșița|Oradea|Uzhgorod|Satu Mare|Deva|Z"
+    "alău|Târgu Jiu|Drohobych|Alba Lulia|Baia Mare|Cluj-Napoca|Lviv|Sibiu|Rimnicu Vilcea|Bistrița|Tirgu Mures|Ivano-Frankiv"
+    "sk|Miercurea Cuic|Ternopil|Brașov|Sfintu-Gheorghe|Chernivtsi|Suceava|Piatra-Neamt|Kamyanets-Podilskyy|Botoșani|Buzău|B"
+    "acău|Khmelnytskyy|Focșani|Iași|Vaslui|Bălți|Brăila|Galați|Cahul|Vinnytsya|Tulcea|Izmayil|Chișinău|Dubăsari|Tiraspol|Bi"
+    "la Tserkva|Uman|Illichivsk|Odessa|Voznesensk|Mykolayiv|Cherkasy|Kirovohrad|Kherson|Kryvyy Rih|Yevpatoriya|Kremenchuk|D"
+    "zhankoy|Nikopol|Poltava|Dnipro|Zaporizhzhya|Melitopol|Kerch|Berdyansk|Kramatorsk|Mariupol|Kupyansk|Donetsk|Makiyivka|H"
+    "orlivka|Yeysk|Lysychansk|Taganrog|Timashevsk|Krasnodar|Luhansk|Rostov|Bataysk|Novoshakhtinsk|Novocherkassk|Tikhoretsk|"
+    "Kamensk Shakhtinskiy|Shakhty|Millerovo|Kropotkin|Belaya Kalitva|Armavir|Salsk|Stavropol|Volgodonsk|Blagodarnyy|Frolovo"
+    "|Elista|Volgograd|Volzhskiy|Akhtubinsk|Zhanibek|Astrakhan|Makhambet|Balyqshy|Atyrau|Maqat|Qulsary|Beyneu|Bayghanin|Alg"
+    "ha|Oktyabrsk|Embi|Shalqar|Aral|Qazaly|Baykonur|Turgay|Zhosaly|Zhezqazghan|Qarazhal|Atasu|Aqadyr|Qaraghandy|Saryshaghan"
+    "|Balqash|Qarqaraly|Ushtobe|Taldyqorghan|Sarqan|Ayakoz|Shar|Urzhar|Oskemen|Tacheng|Serebryansk|Zyryanovsk|Karamay|Zaysa"
+    "n|Altay|Koktokay|Olgiy|Dund-Us|Ulaangom|Altai|Hodrogo|Uliastay|Mörön|Bayankhongor|Tsetserleg|Arvaikheer|Bulgan|Erdenet"
+    "|Darkhan|Mandalgovi|Züünkharaa|Ulaanbaatar|Dzuunmod|Öndörkhaan|Baruun-Urt|Choibalsan|Manzhouli|Hailar|Arxan|Yakeshi|Bu"
+    "gt|Ulan Hot|Zalantun|Taonan|Baicheng|Longjiang|Tailai|Gannan|Hulan Ergi|Angangxi|Qiqihar|Daan|Songyuan|Nehe|Daqing|Nen"
+    "jiang|Yian|Anda|Keshan|Zhaodong|Baiquan|Qinggang|Shuangcheng|Lanxi|Bei'an|Harbin|Hailun|Suihua|Suileng|Qingan|Shangzhi"
+    "|Tieli|Yichun|Nancha|Xinqing|Progress|Linkou|Hegang|Jiamusi|Boli|Jixi|Qitaihe|Obluchye|Shuangyashan|Mishan|Fujin|Birob"
+    "idzhan|Hulin|Lesozavodsk|Dalnerechensk|Bikin|Vyazemskiy|Khabarovsk|Vanino|Sovetskaya Gavan|Nevelsk|Uglegorsk|Kholmsk|K"
+    "rasnogorsk|Yuzhno Sakhalinsk|Korsakov|Dolinsk|Makarov|Poronaysk|Atka|Nikolski|Unalaska|False Pass|Sandspit|Prince Rupe"
+    "rt|Terrace|Bella Bella|Port Hardy|Smithers|Burns Lake|Campbell River|Prince George|Quesnel|Williams Lake|Lillooet|Kaml"
+    "oops|Revelstoke|Jasper|Hinton|Lake Louise|Banff|Calgary|Red Deer|Edmonton|Wetaskiwin|Athabasca|Camrose|Stettler|Vegrev"
+    "ille|Lac La Biche|Brooks|Medicine Hat|Kindersley|Meadow Lake|North Battleford|Biggar|Swift Current|Saskatoon|Prince Al"
+    "bert|Moose Jaw|Regina|Melville|Yorkton|Hudson Bay|Flin Flon|The Pas|Dauphin|Norway House|Berens River|Gimli|Selkirk|Ox"
+    "ford House|Island Lake|Deer Lake|Red Lake|Sioux Lookout|Cat Lake|Big Beaver House|Lansdowne House|Attawapiskat|Moosone"
+    "e|Eastmain|Radisson|Mistassini|Labrador City|Schefferville|Sept-Îles|Mingan|Churchill Falls|Natashquan|Happy Valley - "
+    "Goose Bay|Chevery|St-Augustin|Rigolet|Cartwright|Forteau|Port Hope Simpson|St. Anthony|Tralee|Killarney|Galway|Shannon"
+    "|Limerick|Sligo|Cork|Ros Comain|Donegal|Omagh|Kilkenny|Waterford|Muineachan|Dundalk|Drogheda|Dublin|Lisburn|Belfast|Pe"
+    "nzance|Douglas|Plymouth|Swansea|Exeter|Cardiff|Blackpool|Liverpool|Carlisle|Chester|Bristol|Bath|Manchester|Stoke|Birm"
+    "ingham|Bournemouth|Bradford|Newcastle|Leeds|Coventry|Sheffield|Southampton|Sunderland|Oxford|Middlesbrough|Nottingham|"
+    "Leicester|Portsmouth|York|Reading|Scarborough|Luton|Kingston upon Hull|Peterborough|Brighton|London|Cambridge|Southend"
+    "-on-Sea|Ipswich|Dover|Norwich|Calais|Arras|Lille|Brugge|Middelburg|Gent|Mons|The Hague|Brussels|Antwerpen|Charleroi|Ro"
+    "tterdam|Haarlem|Namur|Amsterdam|Utrecht|'s-Hertogenbosch|Hasselt|Eindhoven|Liège|Maastricht|Leeuwarden|Arnhem|Zwolle|A"
+    "ssen|Groningen|Duisburg|Düsseldorf|Cologne|Essen|Bonn|Wuppertal|Emden|Dortmund|Koblenz|Münster|Osnabrück|Oldenburg|Wie"
+    "sbaden|Bielefeld|Bremerhaven|Gießen|Frankfurt|Bremen|Flensburg|Kassel|Hanover|Göttingen|Hamburg|Kiel|Braunschweig|Lübe"
+    "ck|Coburg|Erfurt|Schwerin|Jena|Magdeburg|Hof|Gera|Rostock|Leipzig|Chemnitz|Potsdam|Stralsund|Berlin|Dresden|Usti Nad L"
+    "abem|Cottbus|Prague|Szczecin|Liberec|Zielona Góra|Pardubice|Hradec Králové|Koszalin|Poznań|Wrocław|Opole|Bydgoszcz|Ino"
+    "wrocław|Gdynia|Gdańsk|Gliwice|Grudziądz|Bytom|Katowice|Elbląg|Łódź|Kraków|Olsztyn|Kaliningrad|Kielce|Warsaw|Chernyakho"
+    "vsk|Rzeszów|Ełk|Lublin|Białystok|Brest|Hrodna|Kaunas|Kovel|Lida|Vilnius|Lutsk|Baranavichy|Pinsk|Rivne|Maladzyechna|Min"
+    "sk|Barysaw|Korosten|Zhytomyr|Babruysk|Mazyr|Mahilyow|Orsha|Kyiv|Brovary|Homyel|Chernihiv|Nizhyn|Novozybkov|Smolensk|Kl"
+    "intsy|Roslavl|Konotop|Shostka|Kirov|Dyatkovo|Bryansk|Sumy|Lgov|Zheleznogorsk|Orel|Kursk|Kharkiv|Kaluga|Mtsensk|Belgoro"
+    "d|Shebekino|Aleksin|Gubkin|Serpukhov|Shchekino|Livny|Tula|Starsy Oskol|Valuyki|Bogoroditsk|Yefremov|Novomoskovsk|Yelet"
+    "s|Alekseyevka|Voronezh|Lipetsk|Ryazan|Gryazi|Michurinsk|Kasimov|Tambov|Kotovsk|Morshansk|Sasovo|Uryupinsk|Borisoglebsk"
+    "|Kirsanov|Balashov|Mikhaylovka|Kamenka|Serdobsk|Ruzayevka|Atkarsk|Penza|Saransk|Kamyshin|Nikolayevsk|Krasnoarmeysk|Sar"
+    "atov|Engels|Kuznetsk|Alatyr|Pallasovka|Volsk|Balakovo|Ulyanovsk|Syzran|Pugachev|Tolyatti|Dimitrovgrad|Chapayevsk|Novok"
+    "uybishevsk|Samara|Chapaev|Oral|Otradnyy|Buzuluk|Almetyevsk|Buguruslan|Leninogorsk|Bugulma|Aqsay|Oktyabrskiy|Tuymazy|Be"
+    "lebey|Rayevskiy|Sol-lletsk|Orenburg|Kumertau|Salavat|Sterlitamak|Ufa|Aqtobe|Mednogorsk|Novotroitsk|Khromtau|Gay|Orsk|S"
+    "ibay|Bakal|Magnitogorsk|Dombarovskiy|Kartaly|Plast|Zhetiqara|Yemanzhelinsk|Troitsk|Komsomolets|Tobol|Rudniy|Oostanay|K"
+    "urtamysh|Qusmuryn|Derzhavinsk|Esil|Arqalyq|Atbasar|Petropavlovsk|Kokshetau|Tayynsha|Zhaltyr|Makinsk|Bulaevo|Isikul|Nur"
+    "-Sultan|Zholymbet|Aqsu|Kishkenekol|Osakarovka|Temirtau|Erymentau|Bestobe|Omsk|Cherlak|Ekibastuz|Ertis|Kachiry|Pavlodar"
+    "|Kupina|Karasuk|Sharbaqty|Slavgorod|Kulunda|Semey|Rubtsovsk|Kamenna Obi|Gornyak|Shemonaikha|Zmeinogorsk|Aleysk|Iskitim"
+    "|Cherepanovo|Ridder|Barnaul|Novoaltaysk|Biysk|Guryevsk|Gorno Altaysk|Leninsk Kuznetsky|Kiselevsk|Prokopyevsk|Novokuzne"
+    "tsk|Mundybash|Tashtagol|Shira|Abaza|Teeli|Chernogorsk|Sayanogorsk|Abakan|Artemovsk|Kyzyl|Nizhneudinsk|Tulun|Zima|Chere"
+    "mkhovo|Usolye Sibirskoye|Slyudyanka|Angarsk|Irkutsk|Ust' Ordynskiy|Suchboatar|Kyakhta|Gusinoozyorsk|Ulan-Ude|Petrovsk "
+    "Zabaykalskiy|Khilok|Chita|Bagdarin|Aginskoye|Olovyannaya|Shilka|Sherlovaya Gora|Borzya|Nerchinsk|Bukachacha|Krasnokame"
+    "nsk|Mogocha|Yitulihe|Genhe|Orongen Zizhiqi|Skovorodino|Magdagachi|Zeya|Heihe|Blagoveshchensk|Shimanovsk|Svobodnyy|Belo"
+    "gorsk|Chegdomyn|Chumikan|Amursk|Komsomolsk na Amure|Nikolayevsk na Amure|De-Kastri|Aleksandrovsk Sakhalinskiy|Okha|Nog"
+    "liki|Severo Kurilsk|Oktyabrsky|Bol'sheretsk|Petropavlovsk-Kamchatsky|Cold Bay|Quinhagak|Goodnews Bay|Sand Point|Togiak"
+    "|Perryville|Port Heiden|Dillingham|Chignik|Pilot Point|King Salmon|Newhalen|Karluk|Kodiak|Homer|Yakutat|Hoonah|Sitka|S"
+    "kagway|Juneau|Hydaburg|Wrangell|Ketchikan|Dease Lake|Fort Nelson|Fort St. John|Dawson Creek|Grand Prairie|Meander Rive"
+    "r|Peace River|Fort McMurray|Fort Chipewyan|Uranium City|Stony Rapids|La Ronge|Brochet|Pukatawagan|Lynn Lake|Nelson Hou"
+    "se|Thompson|Gillam|Churchill|Shamattawa|Fort Severn|Inukjuak|Kuujjuarapik|Kuujjuaq|Nain|Hopedale|Londonderry/Derry|For"
+    "t William|Greenock|Ayr|Glasgow|Inverness|Dumfries|Perth|Edinburgh|Wick|Dundee|Kirkwall|Aberdeen|Haugesund|Stavanger|Sa"
+    "ndnes|Kristiansand|Esbjerg|Arendal|Viborg|Vejle|Skien|Aalborg|Drammen|Århus|Odense|Tønsberg|Frederikshavn|Svendborg|Mo"
+    "ss|Oslo|Bærum|Sorø|Göteborg|Roskilde|Trollhättan|Hillerød|Vannersborg|København|Helsingborg|Halmstad|Borås|Malmö|Karls"
+    "tad|Mariestad|Kristianstad|Jönköping|Växjö|Örebro|Karlskrona|Linköping|Norrköping|Kalmar|Västerås|Nyköping|Uppsala|Sto"
+    "ckholm|Visby|Liepaga|Klaipėda|Ventspils|Sovetsk|Šiauliai|Haapsalu|Jelgava|Riga|Panevežys|Pärnu|Tallinn|Viljandi|Daugav"
+    "pils|Tartu|Kohtla-Järve|Rēzekne|Slantsy|Narva|Pskov|Polatsk|Luga|Gatchina|Vitsyebsk|St.  Petersburg|Velikiye Luki|Kolp"
+    "ino|Velikiy Novgorod|Staraya Russa|Volkhov|Nelidovo|Safonovo|Tikhvin|Borovichi|Bologoye|Vyazma|Rzhev|Vyshnniy Volochek"
+    "|Torzhok|Tver|Obninsk|Bezhetsk|Klin|Solnechnogorsk|Kimry|Podolsk|Moscow|Cherepovets|Sergiyev Posad|Uglich|Noginsk|Kolo"
+    "mna|Rybinsk|Orekhovo-Zuevo|Yegoryevsk|Rostov|Yaroslavl|Vologda|Sokol|Vladimir|Kostroma|Ivanovo|Kovrov|Shuya|Buy|Vichug"
+    "a|Murom|Kineshma|Vyska|Dzerzhinsk|Balakhna|Arzamas|Nizhny Novgorod|Sharya|Shumerlya|Cheboksary|Kanash|Yoshkar Ola|Kote"
+    "lnich|Zelenodolsk|Sovetsk|Kazan|Kirov|Kirovo-Chepetsk|Slobodskoy|Chistopol|Nizhnekamsk|Omutninsk|Mozhga|Kirs|Naberezhn"
+    "yye Chelny|Glazov|Izhevsk|Sarapul|Votkinsk|Neftekamsk|Kudymkar|Birsk|Krasnokamsk|Perm|Solikamsk|Berezniki|Kungur|Asha|"
+    "Gubakha|Kizel|Krasnoufimsk|Chusovoy|Zlatoust|Nizhnyaya Tura|Pervouralsk|Nizhny Tagil|Karpinsk|Krasnouralsk|Miass|Polev"
+    "skoy|Nevyansk|Krasnoturinsk|Verkhniy Ufaley|Verkhnyaya Salda|Kyshtym|Serov|Yekaterinburg|Chelyabinsk|Asbest|Alapayevsk"
+    "|Artemovskiy|Kamensk Uralskiy|Shadrinsk|Tavda|Kurgan|Tyumen|Yalutorovsk|Tobolsk|Golyshmanovo|Ishim|Nazyvayevsk|Tara|Ka"
+    "lachinsk|Tatarsk|Barabinsk|Kargat|Ob|Kolpashevo|Novosibirsk|Toguchin|Yurga|Timiryazevskiy|Tomsk|Topki|Anzhero Sudzhens"
+    "k|Kemerovo|Asino|Mariinsk|Bogotol|Uzhur|Achinsk|Yeniseysk|Lesosibirsk|Krasnoyarsk|Uyar|Zaozernyy|Kansk|Biryusinsk|Tays"
+    "het|Kodinskiy|Vikhorevka|Bratsk|Ust-Ilimsk|Zheleznogorsk Ilimskiy|Ust-Kut|Ulkan|Kirensk|Severobaykalsk|Novyy Uoyin|Vit"
+    "im|Bodaybo|Taksimo|Nyukzha|Tynda|Neryungri|Aldan|Khakhar|Ayan|Tukchi|Okhotsk|Magadan|Siglan|Utkholok|Palana|Klyuchi|Us"
+    "t-Kamchatsk|Il'pyrskiy|Provideniya|Gambell|Mekoryuk|Hooper Bay|Nome|Tununak|Emmonak|Mountain Village|Kotlit|Bethel|Koy"
+    "uk|Unalakleet|Nyac|Aniak|Kaltag|Koyukuk|Red Devil|Galena|McGrath|Lake Minchumina|Kenai|Talkeetna|Montana|Anchorage|Sew"
+    "ard|Wasilla|Palmer|Nenana|Cantwell|Denali Park|Whittier|Fairbanks|Valdez|Big Delta|Cordova|Gulkana|Tanacross|Eagle|Daw"
+    "son City|Burwash Landing|Whitehorse|Watson Lake|Fort Simpson|Hay River|Yellowknife|Fort Resolution|Fort Smith|Lutselke"
+    "|Baker Lake|Arviat|Rankin Inlet|Chesterfield Inlet|Coral Harbour|Ivugivik|Cape Dorset|Salluit|Kangirsuk|Kimmirut|Iqalu"
+    "it|Port Burwell|Nuuk|Paamiut|Qaqortoq|Narsarsuaq|Timmiarmiut|Keflavík|Reykjavík|Borgarnes|Selfoss|Höfn|Tórshavn|Klaksv"
+    "ík|Lerwick|Bergen|Ålesund|Vossavangen|Leikanger|Molde|Trondheim|Lillehammer|Gjøvik|Hamar|Rørvik|Steinkjer|Namsos|Öster"
+    "sund|Borlänge|Falun|Bollnäs|Gävle|Sundsvall|Härnösand|Örnsköldsvik|Mariehamn|Umeå|Skellefteå|Vaasa|Pori|Turku|Kokkola|"
+    "Tampere|Hämeenlinna|Helsinki|Lahti|Porvoo|Jyväskylä|Kouvola|Mikkeli|Kuopio|Lappeenranta|Vyborg|Savonlinna|Svetogorsk|J"
+    "oensuu|Kondopoga|Segezha|Petrozavodsk|Kem|Belomorsk|Onega|Severodvinsk|Archangel|Velsk|Velikiy Ustyug|Kotlas|Syktyvkar"
+    "|Ukhta|Sosnogorsk|Severouralsk|Ivdel|Saranpaul|Igrim|Uray|Peregrebnoye|Nyagan|Khanty Mansiysk|Numto|Nefteyugansk|Surgu"
+    "t|Kogalym|Noyabrsk|Megion|Nizhenvartovsk|Strezhevoy|Laryak|Komsa|Podkamennaya Tunguska|Noginsk|Tura|Yerema|Chernyshevs"
+    "ky|Mirny|Lensk|Suntar|Verkhnevilyuysk|Olyokminsk|Terbyas|Vilyuysk|Tunguskhaya|Sangar|Pokrovsk|Yakutsk|Chagda|Ust-Maya|"
+    "Eldikan|Khandyga|Oymyakon|Ust-Nera|Omchak|Susuman|Palatka|Karamken|Strelka|Omsukchan|Evensk|Manily|Korf|Pakhachi|Anady"
+    "r|Ugolnye Kopi|Beringovskiy|Mys Shmidta|Egvekinot|Enurmino|Lavrentiya|Uelen|Wales|Point Hope|Teller|Shishmaref|Kivalin"
+    "a|Kotzebue|Selawik|Ambler|Kobuk|Hughes|Allakaket|Tanana|Wiseman|Fort Yukon|Circle|Fort McPherson|Tsiigehtchic|Inuvik|T"
+    "uktoyaktuk|Fort Good Hope|Norman Wells|Paulatuk|Doline|Kugluktuk|Cambridge Bay|Gjoa Haven|Taloyoak|Naujaat|Igloolik|Ha"
+    "ll Beach|Pangnirtung|Sisimiut|Qeqertasuaq|Qasigiannguit|Ilulissat|Kangerlussuaq|Tasiilaq|Kulusuk|Ísafjörður|Sauðárkrók"
+    "ur|Akureyri|Egilsstaðir|Mo i Rana|Bodø|Svolvær|Harstad|Narvik|Finnsnes|Tromsø|Kiruna|Luleå|Alta|Kemi|Oulu|Rovaniemi|So"
+    "dankylä|Kemijärvi|Kirkenes|Nikel|Kandalaksha|Monchegorsk|Kovda|Murmansk|Apatity|Severomorsk|Polyarnyy|Kirovsk|Umba|Sho"
+    "yna|Mezen|Indiga|Bugrino|Naryan Mar|Pechora|Usinsk|Varnek|Inta|Amderma|Vorkuta|Severnyy|Salekhard|Nadym|Novy Port|Yamb"
+    "urg|Novy Urengoy|Nakhodka|Tazovsky|Dudinka|Igarka|Turukhansk|Norilsk|Yessey|Put Lenina|Udachny|Olenyok|Menkere|Zhigans"
+    "k|Natara|Verkhoyansk|Batagay|Zyryanka|Srednekolymsk|Omolon|Chersky|Mikhalkino|Bilibino|Pevek|Mukhomornoye|Zvëzdnyj|Wai"
+    "nwright|Atqasuk|Utqiaġvik|Prudhoe Bay|Kaktovik|Holman|Resolute|Arctic Bay|Pond Inlet|Kullorsuaq|Nuussuaq|Upernavik|Tas"
+    "iusaq|Kangersuatsiaq|Uummannaq|Ittoqqortoormiit|Hammerfest|Vadsø|Krasino|Rusanovo|Matočkin Šar|Gyda|Dikson|Vorontsovo|"
+    "Agapa|Boyarka|Khatanga|Starorybnoye|Khorgo|Zhilinda|Saskylakh|Ust-Olenyok|Govorovo|Sagastyr|Trofimovsk|Tiksi|Ust Kuyga"
+    "|Nizhneyansk|Zemlya Bunge|Shalaurova|Chokurdakh|Grise Fiord|Qaanaaq|Savissivik|Longyearbyen|Mikhaylova|Chelyuskin|Aler"
+    "t|Nord\"}}"
 )
 
 

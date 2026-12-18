@@ -2321,8 +2321,9 @@ class TestTypoAndPhone(unittest.TestCase):
         self.assertIn("Telekom", out)
 
 
-def make_exif_jpeg(le=True, gps=True, south_west=False):
-    """Minimal JPEG with an EXIF APP1 block (IFD0 -> Exif IFD + GPS IFD), built by hand."""
+def make_exif_jpeg(le=True, gps=True, south_west=False, dto="2023:04:30 18:22:05", offset=None, gps_when=None):
+    """Minimal JPEG with an EXIF APP1 block (IFD0 -> Exif IFD + GPS IFD), built by hand.
+    offset: OffsetTimeOriginal text such as "+02:00"; gps_when: ("2024:07:01", (h, m, s)) for GPSDateStamp + GPSTimeStamp."""
     import struct
     e = "<" if le else ">"
 
@@ -2343,10 +2344,12 @@ def make_exif_jpeg(le=True, gps=True, south_west=False):
     rat = lambda *pairs: (5, len(pairs), b"".join(struct.pack(e + "II", a, b) for a, b in pairs))
     short = lambda v: (3, 1, struct.pack(e + "H", v))
     exif_entries = [(0x829A,) + rat((1, 250)), (0x829D,) + rat((56, 10)), (0x8827,) + short(400),
-                    (0x9003,) + asc("2023:04:30 18:22:05"), (0xA434,) + asc("EF50mm f/1.8 STM")]
+                    (0x9003,) + asc(dto), (0xA434,) + asc("EF50mm f/1.8 STM")]
+    if offset: exif_entries.insert(4, (0x9011,) + asc(offset))
     gps_entries = [(1,) + asc("S" if south_west else "N"), (2,) + rat((47, 1), (29, 1), (528, 10)),
                    (3,) + asc("W" if south_west else "E"), (4,) + rat((19, 1), (2, 1), (24, 1)),
                    (5, 1, 1, b"\0"), (6,) + rat((1205, 10))]
+    if gps_when: gps_entries += [(7,) + rat(*((v, 1) for v in gps_when[1])), (29,) + asc(gps_when[0])]
     # layout: header(8) | IFD0 | Exif IFD | GPS IFD
     def build(exif_off, gps_off):
         entries = [(0x010F,) + asc("Canon"), (0x0110,) + asc("EOS 80D Ő"), (0x0112,) + short(1),
@@ -4736,7 +4739,7 @@ def _globe_countries():
             r |= (b & 127) << s; s += 7
             if not b & 128: break
         return -((r + 1) >> 1) if r & 1 else r >> 1
-    for name, iso, lx, ly, lens in d["c"]:
+    for name, iso, lx, ly, lens, *_a3 in d["c"]:
         rings = []
         for n in lens:
             x = y = 0; ring = []
@@ -4749,7 +4752,8 @@ def _globe_countries():
 
 
 def _globe_towns():
-    """Decode the populated places (GLOBE_DATA["t"]) like the page: (dlon, dlat) zigzag varints, then a population byte."""
+    """Decode the populated places (GLOBE_DATA["t"]) like the page: (dlon, dlat) zigzag varints, a class byte (+64 =
+    capital), the population as a zigzag varint; the names, in the same order, joined with "|" in "m"."""
     import base64, json as _json
     t = _json.loads(dork.GLOBE_DATA)["t"]
     buf, i, x, y, out = base64.b64decode(t["p"]), 0, 0, 0, []
@@ -4763,8 +4767,9 @@ def _globe_towns():
             if not b & 128: break
         return -((r + 1) >> 1) if r & 1 else r >> 1
     while i < len(buf):
-        x += rd(); y += rd(); out.append((x / t["q"], y / t["q"], buf[i])); i += 1
-    return out, t["n"]
+        x += rd(); y += rd(); c = buf[i]; i += 1
+        out.append((x / t["q"], y / t["q"], c & 63, bool(c & 64), rd()))
+    return out, t["m"].split("|"), t["q"]
 
 
 def _inside(rings, lon, lat):
@@ -4795,23 +4800,25 @@ class TestGlobe(unittest.TestCase):
 
     def test_city_lights_data(self):
         import math
-        towns, names = _globe_towns()
+        towns, names, q = _globe_towns()
+        self.assertEqual(q, 100)                                                  # positions to 0.01 degree
         self.assertGreater(len(towns), 7000)
-        self.assertTrue(all(-180 <= lo <= 180 and -90 <= la <= 90 and 0 <= c <= 63 for lo, la, c in towns))
-        by = {n[0]: n for n in names}
-        for city, lon, lat, cap in (("Budapest", 19.04, 47.5, 1), ("Tokyo", 139.75, 35.69, 1), ("New York", -74.0, 40.75, 0),
-                                    ("São Paulo", -46.63, -23.56, 0), ("Canberra", 149.13, -35.28, 1)):
-            _, idx, pop, c = by[city]
-            lo, la, cls = towns[idx]
-            self.assertAlmostEqual(lo, lon, delta=.3, msg=city); self.assertAlmostEqual(la, lat, delta=.3, msg=city)
-            self.assertEqual(c, cap, city)
-            self.assertEqual(cls, max(0, min(63, round((math.log10(pop) - 3) * 13))), city)
-        pops = [n[2] for n in names]
-        self.assertEqual(pops, sorted(pops, reverse=True))                     # largest first: labels go to big cities
-        self.assertTrue(all(n[2] >= 1000000 or n[3] for n in names))           # only large cities and capitals are named
-        self.assertGreaterEqual(sum(n[3] for n in names), 190)
-        self.assertEqual(len({n[1] for n in names}), len(names))
-        self.assertTrue(_inside(self.c["Hungary"][3], *towns[by["Budapest"][1]][:2]))      # and the dot lies inside Hungary
+        self.assertEqual(len(names), len(towns))                                  # every place has its name
+        self.assertTrue(all(names))
+        self.assertTrue(all(-180 <= lo <= 180 and -90 <= la <= 90 and 0 <= c <= 63 and pop > 0 for lo, la, c, cap, pop in towns))
+        self.assertTrue(all(c == max(0, min(63, round((math.log10(max(pop, 1000)) - 3) * 13))) for lo, la, c, cap, pop in towns))
+        by = {}
+        for k, n in enumerate(names):
+            if n not in by or towns[k][4] > towns[by[n]][4]: by[n] = k
+        for city, lon, lat, cap in (("Budapest", 19.08, 47.5, True), ("Tokyo", 139.75, 35.69, True), ("New York", -74.0, 40.72, False),
+                                    ("São Paulo", -46.63, -23.56, False), ("Canberra", 149.13, -35.28, True), ("Eger", 20.38, 47.9, False),
+                                    ("Vaduz", 9.52, 47.13, True)):
+            lo, la, c, cp, pop = towns[by[city]]
+            self.assertAlmostEqual(lo, lon, delta=.011, msg=city); self.assertAlmostEqual(la, lat, delta=.011, msg=city)
+            self.assertEqual(cp, cap, city)
+        self.assertEqual(towns[by["Budapest"]][4], 1679000)
+        self.assertGreaterEqual(sum(t[3] for t in towns), 190)                    # capitals are flagged
+        self.assertTrue(_inside(self.c["Hungary"][3], *towns[by["Budapest"]][:2]))      # and the dot lies inside Hungary
 
     def test_build_tool_embeds_text_safely(self):
         import importlib.util
@@ -4822,6 +4829,12 @@ class TestGlobe(unittest.TestCase):
             ns = {}
             exec(tool.python_block(text, width), ns)
             self.assertEqual(ns["GLOBE_DATA"], text, width)
+
+    def test_alpha3_codes(self):
+        a3 = dork._globe_a3()
+        self.assertEqual((a3["HUN"], a3["USA"], a3["FRA"], a3["NOR"], a3["XKX"]), ("Hungary", "United States of America", "France", "Norway", "Kosovo"))
+        self.assertGreaterEqual(len(a3), 235)
+        self.assertTrue(all(len(k) == 3 and k.isupper() for k in a3))
 
     def test_iso_codes(self):
         isos = dork._globe_isos()
@@ -4951,3 +4964,189 @@ class TestGlobe(unittest.TestCase):
         self.assertIn('" Show on globe"', page)
         for hook in ('src: "Coordinates"', 'src: "IBAN"', 'src: "EXIF"', 'src: "Phone number"', 'src: "Sun & shadow"'):
             self.assertIn(hook, page)
+
+
+class TestPhotoClue(unittest.TestCase):
+    """Photo -> globe: the capture time from EXIF, the countries whose clocks showed its UTC offset, image search pages."""
+
+    def test_capture_time_from_camera_clock_and_offset(self):
+        ex = dork.parse_exif(make_exif_jpeg(gps=False, dto="2024:07:01 12:00:00", offset="+02:00"))
+        self.assertEqual(ex["when"], {"local": "2024-07-01 12:00:00", "offset": "+02:00", "utc": "2024-07-01T10:00:00Z",
+                                      "source": "camera clock and its UTC offset", "gps_utc": None})
+        self.assertIsNone(ex["gps"])
+
+    def test_capture_time_from_gps_clock(self):
+        w = dork.parse_exif(make_exif_jpeg(dto="2024:07:01 21:40:00", gps_when=("2024:07:01", (19, 40, 3))))["when"]
+        self.assertEqual((w["utc"], w["source"], w["gps_utc"], w["offset"]),
+                         ("2024-07-01T19:40:03Z", "GPS clock (UTC)", "2024-07-01T19:40:03Z", None))
+        # with both clocks the camera's own offset gives the time and the GPS time stays as a cross-check
+        w = dork.parse_exif(make_exif_jpeg(le=False, dto="2024:07:01 21:40:00", offset="+02:00", gps_when=("2024:07:01", (19, 40, 3))))["when"]
+        self.assertEqual((w["utc"], w["gps_utc"], w["source"]), ("2024-07-01T19:40:00Z", "2024-07-01T19:40:03Z", "camera clock and its UTC offset"))
+
+    def test_capture_time_rejects_nonsense(self):
+        for dto, off in (("2024:13:01 12:00:00", "+02:00"), ("0000:00:00 00:00:00", "+02:00")):
+            self.assertIsNone(dork.parse_exif(make_exif_jpeg(gps=False, dto=dto, offset=off))["when"], dto)
+        for off in ("+15:00", "+02:75", "02:00", "+٠٢:٠٠"):
+            w = dork.parse_exif(make_exif_jpeg(gps=False, dto="2024:07:01 12:00:00", offset=off))["when"]
+            self.assertEqual((w["local"], w["offset"], w["utc"]), ("2024-07-01 12:00:00", None, None), off)
+        w = dork.parse_exif(make_exif_jpeg(dto="2024:07:01 12:00:00", gps_when=("2024:07:01", (25, 0, 0))))["when"]
+        self.assertEqual((w["gps_utc"], w["utc"]), (None, None))
+
+    def test_utc_offset_parsing(self):
+        cases = {"+02:00": 120, "+0200": 120, "UTC+2": 120, "gmt-3:30": -210, "+5.75": 345, "Z": 0, "\u221205:00": -300,
+                 "+14:00": 840, "+14:30": None, "+02:60": None, "2": None, "+\u0662": None, "": None, "banana": None}
+        for text, want in cases.items():
+            self.assertEqual(dork.parse_utc_offset(text), want, text)
+        self.assertEqual([dork.fmt_utc_offset(m) for m in (0, 120, -210, 345)], ["+00:00", "+02:00", "-03:30", "+05:45"])
+
+    def test_countries_by_offset(self):
+        import datetime
+        at = datetime.datetime(2024, 7, 1, 10, 0, tzinfo=datetime.timezone.utc)
+        try:
+            d = dork.tz_countries(120, at)
+        except LookupError:
+            self.skipTest("no time-zone database on this system")
+        by = {c["cc"]: c for c in d["countries"]}
+        self.assertEqual((d["offset"], d["at"], d["count"]), ("+02:00", "2024-07-01T10:00:00Z", len(d["countries"])))
+        self.assertTrue(by["HU"]["all"]); self.assertTrue(by["ZA"]["all"])      # summer time in Hungary, standard time in South Africa
+        self.assertFalse(by["ES"]["all"])                                        # Madrid and Ceuta yes, the Canaries no
+        self.assertIn("Europe/Madrid", [z["zone"] for z in by["ES"]["zones"]])
+        self.assertNotIn("GB", by); self.assertNotIn("PT", by)
+        flags = [c["all"] for c in d["countries"]]
+        self.assertEqual(flags, sorted(flags, reverse=True))                     # whole countries first
+        winter = {c["cc"] for c in dork.tz_countries(120, at.replace(month=1))["countries"]}
+        self.assertNotIn("HU", winter); self.assertIn("FI", winter)
+        self.assertEqual({c["cc"] for c in dork.tz_countries(330, at)["countries"]}, {"IN", "LK"})
+
+    def test_route_and_cli(self):
+        st, ct, body, _ = dork.web_route("/api/tzcountries?offset=%2B05:30&at=2024-07-01T10:00:00Z")
+        if st == 503: self.skipTest("no time-zone database on this system")
+        self.assertEqual(st, 200)
+        self.assertEqual({c["cc"] for c in json.loads(body)["countries"]}, {"IN", "LK"})
+        self.assertEqual(dork.web_route("/api/tzcountries?offset=banana")[0], 400)
+        self.assertEqual(dork.web_route("/api/tzcountries?offset=%2B01:00&at=not-a-time")[0], 400)
+        r = run(["--tzcountries", "+05:30", "2024-07-01T10:00:00Z"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("India", r.stdout.decode()); self.assertIn("Sri Lanka", r.stdout.decode())
+        self.assertNotEqual(run(["--tzcountries", "+99:00"]).returncode, 0)
+
+    def test_image_search_pages(self):
+        page = dork.web_route("/")[2].decode()
+        m = re.search(r"const IMG_UPLOAD = (\[.*?\]\]);", page, re.S)
+        self.assertEqual(json.loads(m.group(1)), [list(p) for p in dork.IMAGE_UPLOAD_PAGES])      # page and CLI list the same pages
+        r = dork.reverse_image_search(image_data=make_exif_jpeg())
+        self.assertEqual([x["url"] for x in r["services"]], [u for _, u in dork.IMAGE_UPLOAD_PAGES])
+        self.assertIn("does not send it anywhere", r["note"])
+        r = dork.reverse_image_search(image_url="https://example.com/a.jpg")
+        self.assertTrue(r["services"] and all("example.com%2Fa.jpg" in x["url"] for x in r["services"]))
+        self.assertIn("error", dork.reverse_image_search(image_url="ftp://x"))
+        self.assertIn("error", dork.reverse_image_search())
+
+    def test_page_has_photo_clue(self):
+        page = dork.web_route("/")[2].decode()
+        for s in ("function photoToGlobe", "function gbPhotoFile", "function gbClueApply", "function gbClueClear", "function exifWhen",
+                  "function photoPlaceCard", 'id="globe-photo"', 'id="globe-photo-file"', 'id="globe-when"', "/api/tzcountries?offset="):
+            self.assertIn(s, page)
+
+
+_REGIONS_GJ = {"type": "FeatureCollection", "features": [
+    {"type": "Feature", "properties": {"shapeName": "Alpha", "shapeISO": "XX-A"},
+     "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]],
+                                                      [[3, 3], [7, 3], [7, 7], [3, 7], [3, 3]]]}},
+    {"type": "Feature", "properties": {"shapeName": "  Beta \n Island ", "shapeISO": None},
+     "geometry": {"type": "MultiPolygon", "coordinates": [[[[20, 0], [22, 0], [22, 2], [20, 2], [20, 0]]],
+                                                           [[[30, 0], [31, 0], [31, 1], [30, 1], [30, 0]]]]}},
+    {"type": "Feature", "properties": {"shapeName": "Nothing"}, "geometry": None}]}
+
+
+def _unpack_regions(d):
+    """Decode pack_regions() output like the page's gbRegionsDecode (zigzag-varint deltas, restarting per ring)."""
+    import base64
+    buf, i, out = base64.b64decode(d["p"]), 0, []
+
+    def rd():
+        nonlocal i
+        r = s = 0
+        while True:
+            b = buf[i]; i += 1
+            r |= (b & 127) << s; s += 7
+            if not b & 128: break
+        return -((r + 1) >> 1) if r & 1 else r >> 1
+    for name, code, lx, ly, lens in d["r"]:
+        rings = []
+        for n in lens:
+            x = y = 0; ring = []
+            for _ in range(n):
+                x += rd(); y += rd(); ring.append((x / d["q"], y / d["q"]))
+            rings.append(ring)
+        out.append((name, code, lx, ly, rings))
+    assert i == len(buf), "trailing bytes"
+    return out
+
+
+class TestRegions(unittest.TestCase):
+    """A country's regions on request: one country's geoBoundaries file, packed small, kept on this computer."""
+
+    def test_pack_round_trip(self):
+        d = dork.pack_regions(_REGIONS_GJ)
+        u = _unpack_regions(d)
+        self.assertEqual([(n, c) for n, c, *_ in u], [("Alpha", "XX-A"), ("Beta Island", "")])
+        self.assertEqual(u[0][4], [[(0, 0), (10, 0), (10, 10), (0, 10)], [(3, 3), (7, 3), (7, 7), (3, 7)]])
+        self.assertEqual((u[0][2], u[0][3]), (8.5, 5.0))            # the centroid falls in the hole: the label moves beside it
+        self.assertEqual(len(u[1][4]), 2)                            # both parts of a MultiPolygon
+        self.assertEqual(d["points"], sum(len(r) for x in u for r in x[4]))
+        with self.assertRaises(ValueError):
+            dork.pack_regions({"features": [{"geometry": None}]})
+
+    def test_pack_simplifies_to_the_budget(self):
+        import math
+        ring = [[math.cos(k / 500 * math.tau) * (5 + .01 * (k % 3)), math.sin(k / 500 * math.tau) * 5] for k in range(500)]
+        d = dork.pack_regions({"features": [{"properties": {"shapeName": "Round"}, "geometry": {"type": "Polygon", "coordinates": [ring + ring[:1]]}}]},
+                              max_points=60)
+        self.assertLessEqual(d["points"], 60); self.assertGreaterEqual(d["points"], 8)
+        (name, code, lx, ly, rings), = _unpack_regions(d)
+        self.assertTrue(abs(lx) < .2 and abs(ly) < .2)
+
+    def test_download_once_then_offline(self):
+        meta = json.dumps({"boundaryCanonical": "County", "boundaryLicense": "CC0 1.0", "boundarySource": "Test", "boundaryYear": "2011"})
+        calls = []
+
+        def fake_get(url, **kw):
+            calls.append(url)
+            return (meta if url.endswith("-metaData.json") else json.dumps(_REGIONS_GJ)), None
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"OSINT_VAULT_DIR": tmp}):
+            d = dork.country_regions("hun", _get=fake_get)
+            self.assertNotIn("error", d)
+            self.assertEqual((d["iso3"], d["country"], d["kind"], d["license"], d["year"], d["cached"]), ("HUN", "Hungary", "County", "CC0 1.0", "2011", False))
+            base = dork.GB_FILES.format("HUN")
+            self.assertEqual(calls, [base + "-metaData.json", base + "_simplified.geojson"])   # only this country's two files
+            self.assertTrue(base.startswith("https://media.githubusercontent.com/media/wmgeolab/geoBoundaries/"))
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "maps", "HUN-ADM1.json")))
+            again = dork.country_regions("HUN", cached_only=True, _get=lambda *a, **k: self.fail("downloaded twice"))
+            self.assertTrue(again["cached"]); self.assertEqual(again["r"], d["r"])
+            st, ct, body, _ = dork.web_route("/api/regions?iso3=HUN&cached=1")       # the kept copy, without any download
+            self.assertEqual(st, 200); self.assertTrue(json.loads(body)["cached"])
+            st, ct, body, _ = dork.web_route("/api/regions?iso3=AUT&cached=1")
+            self.assertEqual(st, 404); self.assertIn("not been downloaded", json.loads(body)["error"])
+
+    def test_errors(self):
+        for bad in ("XYZ", "../etc", "", "HU"):
+            self.assertEqual(dork.country_regions(bad, _get=lambda *a, **k: self.fail("no download for " + bad))["error"], "Choose a country on the map.")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"OSINT_VAULT_DIR": tmp}):
+            nf = dork.country_regions("HUN", _get=lambda url, **k: (None, "The service returned an error (HTTP 404)."))
+            self.assertEqual(nf["error"], "geoBoundaries has no region map for Hungary.")
+            junk = dork.country_regions("HUN", _get=lambda url, **k: ("not json", None))
+            self.assertIn("cannot read", junk["error"])
+            self.assertFalse(os.path.exists(os.path.join(tmp, "maps", "HUN-ADM1.json")))
+            with open(os.path.join(tmp, "x"), "w") as f: f.write("")
+            os.makedirs(os.path.join(tmp, "maps"))
+            with open(os.path.join(tmp, "maps", "HUN-ADM1.json"), "w") as f: f.write("{broken")
+            self.assertTrue(dork.country_regions("HUN", cached_only=True).get("missing"))   # a damaged copy is not served
+        self.assertEqual(dork.web_route("/api/regions?iso3=XYZ")[0], 400)
+
+    def test_page_has_regions_and_close_up(self):
+        page = dork.web_route("/")[2].decode()
+        for s in ("function gbRegionsGet", "function gbRegionsDecode", "function gbRegionAt", "function gbRasterBox", "function gbDetail",
+                  "function gbIdPick", "function gbFree", 'id="gl-regions"', "/api/regions?iso3=", "uDetMask", "GB_ZMAX = 24",
+                  "media.githubusercontent.com"):
+            self.assertIn(s, page)

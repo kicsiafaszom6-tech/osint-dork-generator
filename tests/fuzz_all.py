@@ -26,8 +26,8 @@ socket.getaddrinfo = lambda *a, **k: (_ for _ in ()).throw(socket.gaierror("offl
 
 ROUTES = ("dns mailsec whois subdomains wayback robots version build decode dorks emails encode hash iocs ip lint meta phone "
           "recon reference time typo url username webcheck report idtime textinspect pwned mailheaders geo crypto iban imgsearch "
-          "archivelinks useragent health takeover tls favicon emailcheck puzzle runes pgp").split()
-KEYS = "domain name q target u mode type kind text op prefix key to net fix".split()
+          "archivelinks useragent health takeover tls favicon emailcheck puzzle runes pgp tzcountries regions").split()
+KEYS = "domain name q target u mode type kind text op prefix key to net fix offset at iso3 cached".split()
 PIECES = list("[]{}()<>\"'`%:/\\?#&=@.-_ \t\n\x00\x01é€😀0aZᚠᛝ•") + [
     "http://", "https://[", "::", "1.2.3.4", "999999999999999999999", "-1", "1e309", "nan", "site:", "example.com", "%ff", "%zz",
     "..", "/..", "\ud800", "a" * 300, "0x", "ftp://", "+36", "Received: from a ([1.2.3.4]) by b; Mon, 2 Dec 2024 10:00:00 +0000\n",
@@ -35,11 +35,11 @@ PIECES = list("[]{}()<>\"'`%:/\\?#&=@.-_ \t\n\x00\x01é€😀0aZᚠᛝ•") + [
     "bc1q", "1A1zP1", "HU42", "DE89370400440532013000", "Mozilla/5.0 (", "Android 13; ", "5BAA6", "175928847299117063",
     "https://x.com/a/status/1585341984679469056", "​", "‮", "\U000e0041", "xn--", "а", "2026-13-45T25:61",
     "1700000000000000000", "-----BEGIN PGP SIGNATURE-----\n", "-----END PGP SIGNATURE-----", "-----BEGIN PGP SIGNED MESSAGE-----\n",
-    "=AAAA\n", "mQ", "SGVsbG8=", "... --- ...", "01001000", "<~87cURD]i~>", "Uryyb", "a@b.com", "info@", "+tag@gmail.com", "@@"]
+    "=AAAA\n", "+02:00", "UTC-3:30", "+5.75", "HUN", "1", "mQ", "SGVsbG8=", "... --- ...", "01001000", "<~87cURD]i~>", "Uryyb", "a@b.com", "info@", "+tag@gmail.com", "@@"]
 FUNCS = ("defang refang extract_iocs lint_dork analyze_url parse_time phone_info typo_domains username_variants email_permutations "
          "parse_email_headers parse_coords crypto_address iban_check reverse_image_links archive_links parse_user_agent "
          "password_strength plus_decode decode_id inspect_text cipher_lab runes_info latin_to_runes pgp_parse email_check "
-         "text_score _decoders find_secrets normalize_domain").split()
+         "text_score _decoders find_secrets normalize_domain parse_utc_offset").split()
 FUNCS = [f for f in FUNCS if hasattr(dork, f)]
 LETTERS = "abcdefghijklmnopqrstuvwxyz"
 
@@ -108,7 +108,7 @@ def main():
             f"{rnd.choice(KEYS)}={urllib.parse.quote(v, safe=rnd.choice(['', '%&=']), errors='replace')}" for _ in range(rnd.randint(0, 3)))
         try:
             st = dork.web_route(path)[0]
-            if st not in (200, 400, 404, 413, 429, 502): raise AssertionError(f"HTTP {st}")
+            if st not in (200, 400, 404, 413, 429, 502, 503): raise AssertionError(f"HTTP {st}")
         except Exception as e:
             crashes += 1
             if crashes < 10: print("ROUTE", repr(path), type(e).__name__, e)
