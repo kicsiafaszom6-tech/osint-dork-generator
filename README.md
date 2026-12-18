@@ -33,7 +33,7 @@ python3 dork.py --help   # all options
 | `--target <domain>` | 25 | tailors all 28 dorks to one domain; can also be combined with `--list`, `--category` and `--export` |
 | `--recon <domain>` | 26 | 12 passive recon links (Wayback, crt.sh, Shodan, Censys, VirusTotal, WHOIS …) |
 | `--username <name>` | 27 | profile links on 14 platforms (GitHub, X, Instagram, TikTok, Reddit …); does not check whether the profile exists |
-| `--userscan <name> [--cat k]` | – | **a real check across ~600 sites**: whether the account exists (based on the open WhatsMyName list, CC BY-SA 4.0); in the web UI on the Username page |
+| `--userscan <name> [--cat k]` | – | **a real check across 500+ sites**: whether the account exists (based on the open WhatsMyName list, CC BY-SA 4.0); in the web UI on the Username page |
 | `--sun <lat,lon> <date> [hh:mm]` | – | **Sun and shadow** (Bellingcat method): sunrise, sunset, golden hour, the sun's direction and elevation, shadow length; in the web UI it works backwards from object height + shadow length to estimate what time a photo was taken. Computes it with no external service |
 | `--find <word>` | 28 | search across the dorks, descriptions and operators |
 | `--export <file>` | 29 | save to a `.txt`, `.md`, `.csv` or `.json` file (CSV/JSON also include the ready search link) |
