@@ -109,7 +109,7 @@ class ChunkSock:
 
 def prop(rnd):
     """One random property that must always hold. Returns None or a failure message."""
-    k = rnd.randrange(10)
+    k = rnd.randrange(11)
     if k == 0:
         t = "".join(rnd.choice(LETTERS + LETTERS.upper() + " .,!0123") for _ in range(rnd.randint(0, 60)))
         key = "".join(rnd.choice(LETTERS) for _ in range(rnd.randint(1, 12)))
@@ -186,6 +186,34 @@ def prop(rnd):
             if len(h) != 62: return f"jarm hash length {len(h)}"
         except (ValueError, IndexError):
             pass                                        # an unencodable version: jarm_fingerprint reports it as such
+    elif k == 9:
+        # the subdomain and archive readers: whatever a source sends, every name they keep is under the domain, and a
+        # token is never shown in full
+        dom = rnd.choice(("example.com", "a-b.co.uk", "xn--bcher-kva.de"))
+        bit = lambda: rnd.choice(PIECES + [dom, "." + dom, "www", "dev.", "?", "&", "=", "token=", "sid=", "password=",
+                                           "a8F3kq9ZpL2mXv7RtY4w", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.x", "/.env", ".sql", ".bak",
+                                           "https://", "*.", "%2F", "%2e", "..", "/"])
+        txt = "".join(bit() for _ in range(rnd.randint(0, 40)))
+        for x in dork._hosts_text(txt, dom):
+            if not (x["name"] == dom or x["name"].endswith("." + dom)): return f"hosts_text kept {x['name']!r} for {dom}"
+        name, _w = dork._sub_clean(txt, dom)
+        if name is not None and not (name == dom or name.endswith("." + dom)): return f"sub_clean kept {name!r}"
+        out = []
+        dork._hosts_in(rnd.choice(([txt, {"a": [txt, {"b": txt}]}], {"data": txt}, txt, [None, 5, txt])), dom, out)
+        for x in out:
+            n = x if isinstance(x, str) else x.get("name") if isinstance(x, dict) else None
+            if isinstance(n, str) and not (n == dom or n.endswith("." + dom)): return f"hosts_in kept {n!r}"
+        rows = [[rnd.choice(("20200101000000", "2020", "", "x")), "https://" + "".join(bit() for _ in range(rnd.randint(0, 12)))]
+                for _ in range(rnd.randint(0, 20))]
+        pages, top, leaks = dork._param_pages(rows, dom)
+        for g in pages:
+            if not (g["host"] == dom or g["host"].endswith("." + dom)): return f"param page host {g['host']!r}"
+        for x in leaks:
+            if not x["shown"].endswith("…") or len(x["shown"]) > len(x["host"]) + len(x["path"]) + len(x["param"]) + 6:
+                return f"leak shown in full: {x['shown']!r}"
+        if dork._file_kind(txt) not in [k for k, _rx in dork._FILE_KINDS] + ["other"]: return "file kind"
+        if not isinstance(dork._looks_secret(bit(), txt), bool): return "looks_secret"
+        json.dumps([pages, top, leaks])
     else:
         data = bytes(rnd.randrange(256) for _ in range(rnd.randint(0, 3000)))
         if rnd.random() < 0.5: data = rnd.choice((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF89a", b"%PDF-1.4")) + data

@@ -783,8 +783,9 @@ def action_help():
         ("--note <text>", "add an entry to the investigation journal (--notes: print it)"),
         ("--webcheck <url>", "website security check: only verified issues, with evidence"),
         ("--screenshot <url> [file]", "screenshot of a website (made by a free external service)"),
-        ("--subdomains <domain>", "subdomains from certificate logs (crt.sh)"),
-        ("--wayback <domain>", "Wayback Machine: first/last snapshot, years, forgotten files"),
+        ("--subdomains <domain> [--resolve]", "subdomains from 6 public sources (certificate logs, DNS records, scans); "
+                                              "--resolve: which of them exist now"),
+        ("--wayback <domain>", "archives: first/last snapshot, years, forgotten files, pages with parameters, tokens in URLs"),
         ("--robots <url>", "robots.txt rules + sitemap URLs, interesting paths"),
         ("--dns <domain>", "DNS records (A, AAAA, MX, NS, TXT, CAA, SOA) + DNSSEC"),
         ("--mailsec <domain>", "e-mail security: SPF, DMARC, DKIM - can the sender be spoofed"),
@@ -799,7 +800,7 @@ def action_help():
         ("--evidence <file> [description]", "evidence preservation: hash + metadata manifest (.evidence.json)"),
         ("--verify <manifest>", "verify the file has not changed since"),
         ("--archive <url>", "archive a website (Wayback, archive.today)"),
-        ("--report <domain> [file]", "full domain report in Markdown (WHOIS, DNS, e-mail, web, subdomains, archive)"),
+        ("--report <domain> [file]", "full domain report in Markdown (WHOIS, DNS, e-mail, web, TLS, subdomains, archive)"),
         ("--idtime <ID|link>", "creation time from a Discord / X / Instagram / TikTok ID"),
         ("--textinspect <text|->", "invisible characters, look-alike letters, hidden text, punycode"),
         ("--takeover <domain>", "subdomain takeover: dangling CNAME across all active subdomains"),
@@ -9074,7 +9075,36 @@ def _ts_date(ts: str) -> str:
     return f"{ts[:4]}-{ts[4:6]}-{ts[6:8]}" if len(ts) >= 8 and ts[:8].isdigit() else ts
 
 
-_ARCHIVE_FILES = r"original:.*\.(pdf|docx?|xlsx?|pptx?|csv|txt|sql|bak|zip|rar|7z|tar|gz|env|log|conf|cfg|ini|xml|json|old|backup)$"
+# Two archive queries, so a site with thousands of public documents cannot crowd out its one forgotten backup: the
+# filters run on the urlkey (the address in lower case), so .SQL and .sql both match.
+_FILES_RISKY = (r"urlkey:.*(\.(sql|bak|old|backup|orig|save|swp|env|log|conf|cfg|ini|config|ya?ml|properties|db|sqlite3?|mdb|"
+                r"key|pem|p12|pfx|ppk|kdbx|htpasswd|ovpn)|/\.(git|svn|hg)/.*|/\.ds_store|/id_(rsa|dsa|ecdsa|ed25519)|"
+                r"/[^/?]*(passw|credential|secret|dump|backup|config|settings)[^/?]*\.(txt|json|xml)|"
+                r"/([^/?]*[^a-z/?])?(backup|bak|dump|database|db|sql|site|www|htdocs|public_html|wwwroot)([^a-z/?][^/?]*)?"
+                r"\.(zip|rar|7z|tar|gz|tgz|bz2|xz))$")
+_FILES_DOCS = r"urlkey:.*\.(pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|csv)$"
+_FILES_MAX = 300
+_FILE_KINDS = (
+    ("key or password", re.compile(r"\.(env|key|pem|p12|pfx|ppk|kdbx|htpasswd|ovpn)$|/id_(rsa|dsa|ecdsa|ed25519)$|"
+                                   r"/[^/?]*(passw|credential|secret)[^/?]*\.(txt|json|xml)$")),
+    ("database", re.compile(r"\.(sql|db|sqlite3?|mdb)(\.(gz|zip|bz2|xz|7z))?$|/[^/?]*dump[^/?]*\.(txt|json|xml)$")),
+    ("source control", re.compile(r"/\.(git|svn|hg)/|/\.ds_store$")),
+    ("backup", re.compile(r"\.(bak|old|backup|orig|save|swp|zip|rar|7z|tar|gz|tgz|bz2|xz)$|/[^/?]*backup[^/?]*\.(txt|json|xml)$")),
+    ("config", re.compile(r"\.(conf|cfg|ini|config|ya?ml|properties)$|/[^/?]*(config|settings)[^/?]*\.(txt|json|xml)$")),
+    ("log", re.compile(r"\.log$")),
+    ("spreadsheet", re.compile(r"\.(xlsx?|ods|csv)$")),
+    ("document", re.compile(r"\.(pdf|docx?|pptx?|odt|odp|rtf)$")),
+)
+_RISKY_KINDS = ("key or password", "database", "source control", "backup", "config", "log")
+
+
+def _file_kind(url: str) -> str:
+    """What an archived file is, from its address: one of _FILE_KINDS, or "other"."""
+    rest = url.lower().split("://", 1)[-1]
+    rest = rest[rest.find("/"):] if "/" in rest else "/"
+    for kind, rx in _FILE_KINDS:
+        if rx.search(rest): return kind
+    return "other"
 
 
 _PARAM_MAX = 3000
@@ -9083,12 +9113,28 @@ _PARAM_KIND = (
                             r"destination|continue|callback|target|forward|out|view)$")),
     ("file", re.compile(r"(?i)^(file|filename|path|filepath|dir|folder|template|include|inc|doc|document|load|read|"
                         r"download|attachment)$")),
-    ("secret", re.compile(r"(?i)^(token|access_?token|auth_?token|id_?token|api_?key|apikey|secret|client_?secret|password|"
-                          r"passwd|pwd|pass|session|session_?id|sessionid|sid|phpsessid|jsessionid|auth|x-amz-signature|"
-                          r"signature|sig)$")),
+    ("secret", re.compile(r"(?i)^(token|access_?token|auth_?token|id_?token|refresh_?token|api_?key|apikey|key|access_?key|"
+                          r"private_?key|secret|client_?secret|password|passwd|pwd|pass|session|session_?id|sessionid|sid|"
+                          r"phpsessid|jsessionid|auth|x-amz-signature|signature|sig)$")),
     ("debug", re.compile(r"(?i)^(debug|cmd|exec|command|shell|eval|query|sql|admin|test)$")),
 )
-_SECRET_VALUE = re.compile(r"[A-Za-z0-9_\-.%+/=]{8,}")
+_SECRET_VALUE = re.compile(r"[A-Za-z0-9_\-.%+/=~:]{6,2048}")
+_PASSWORD_PARAM = re.compile(r"(?i)^(password|passwd|pwd|pass)$")
+_JWT = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*$")
+_PLACEHOLDER = re.compile(r"(?i)^(null|none|nil|undefined|true|false|test|testing|example|demo|sample|changeme|password|"
+                          r"passwd|secret|token|x+|\*+|0+|1+)$")
+
+
+def _looks_secret(name: str, value: str) -> bool:
+    """Does this parameter value look like a real token, session ID or password, not a tracking ID, a word or a
+    placeholder? A password needs 6+ characters; a token 16+, two of lower case / upper case / digits, and some
+    randomness (or the shape of a JWT)."""
+    v = (value or "").strip()
+    if not _SECRET_VALUE.fullmatch(v) or _PLACEHOLDER.match(v): return False
+    if _JWT.match(v): return True
+    if _PASSWORD_PARAM.match(name or ""): return True
+    if len(v) < 16 or sum(bool(re.search(p, v)) for p in ("[a-z]", "[A-Z]", "[0-9]")) < 2: return False
+    return _shannon(v.encode()) >= 3.0
 
 
 def _param_kind(name: str) -> Optional[str]:
@@ -9099,7 +9145,7 @@ def _param_kind(name: str) -> Optional[str]:
 
 def _param_pages(rows, domain: str):
     """Archived URLs that took query parameters -> (pages grouped by host + path + parameter names, the most
-    common parameter names, archived URLs whose address carries a token or password)."""
+    common parameter names, archived URLs with a parameter that looks like a token, session ID or password)."""
     snap = lambda ts, url: f"https://web.archive.org/web/{ts}/{url}"
     groups, names, leaks = {}, {}, []
     for r in rows:
@@ -9124,7 +9170,7 @@ def _param_pages(rows, domain: str):
             for k in keys: names[k] = names.get(k, 0) + 1
         g["count"] += 1
         for k, v in pairs:
-            if _param_kind(k) == "secret" and _SECRET_VALUE.fullmatch(v) and len(leaks) < 50 \
+            if _param_kind(k) == "secret" and _looks_secret(k, v) and len(leaks) < 50 \
                     and not any(x["host"] == host and x["path"] == path and x["param"] == k for x in leaks):
                 leaks.append({"host": host, "path": path, "param": k, "date": _ts_date(ts), "url": snap(ts, u),
                               "shown": f"{host}{path}?{k}={v[:3]}…"})
@@ -9157,18 +9203,18 @@ def _archive_scans(domain: str):
 
 def wayback(domain: str) -> dict:
     """What the archives kept of a domain: first/last capture and one capture per year (Wayback Machine), archived
-    documents, backups and config files on the domain and its subdomains, pages that took parameters (and the ones
-    whose address kept a token), and urlscan.io scans with a screenshot."""
+    backups, databases, config and key files, documents and spreadsheets on the domain and its subdomains, pages that
+    took parameters (and the ones whose address kept something that looks like a token), and urlscan.io scans with a
+    screenshot."""
     q = urllib.parse.quote(domain)
     every = urllib.parse.quote("*." + domain + "/*")
     snap = lambda ts, url: f"https://web.archive.org/web/{ts}/{url}"
     base = f"url={q}&output=json&fl=timestamp,original,statuscode"
-    files_q = (f"&output=json&fl=timestamp,original,mimetype&collapse=urlkey&limit=300"
-               f"&filter=statuscode:200&filter={urllib.parse.quote(_ARCHIVE_FILES)}")
+    files_q = f"url={every}&output=json&fl=timestamp,original,mimetype&collapse=urlkey&limit={_FILES_MAX}&filter=statuscode:200&filter="
     r = _pool({"first": (_cdx, base + "&limit=1"), "last": (_cdx, base + "&limit=-1"),
                "years": (_cdx, base + "&collapse=timestamp:4"),
-               "files": (_cdx, f"url={q}/*&matchType=prefix" + files_q),
-               "files_sub": (_cdx, f"url={every}" + files_q),
+               "files_risky": (_cdx, files_q + urllib.parse.quote(_FILES_RISKY)),
+               "files_docs": (_cdx, files_q + urllib.parse.quote(_FILES_DOCS)),
                "params": (_cdx, f"url={every}&output=json&fl=timestamp,original&collapse=urlkey&limit={_PARAM_MAX}&filter="
                           + urllib.parse.quote(r"original:.*\?.+=.*")),
                "scans": (_archive_scans, domain)})
@@ -9177,6 +9223,7 @@ def wayback(domain: str) -> dict:
     first, last, years = r["first"][0], r["last"][0], r["years"][0]
     out = {"domain": domain, "first": None, "last": None, "years": [], "files": [], "params": [], "param_names": [],
            "leaks": [], "scans": r["scans"][0] or [], "unknown": [], "params_partial": False,
+           "files_partial": any(len(r[k][0] or []) >= _FILES_MAX for k in ("files_risky", "files_docs")),
            "links": {"Calendar (archive.org)": f"https://web.archive.org/web/*/{domain}",
                      "All archived URLs": f"https://web.archive.org/web/*/{domain}/*",
                      "Subdomains' archived URLs": f"https://web.archive.org/web/*/*.{domain}*",
@@ -9187,20 +9234,24 @@ def wayback(domain: str) -> dict:
     for row in years or []:
         if len(row) >= 2: out["years"].append({"year": row[0][:4], "date": _ts_date(row[0]), "url": snap(row[0], row[1])})
     seen = set()
-    for row in (r["files"][0] or []) + (r["files_sub"][0] or []):
+    for row in (r["files_risky"][0] or []) + (r["files_docs"][0] or []):
         if len(row) < 3 or row[1] in seen: continue
         seen.add(row[1])
         try:
-            host = (urllib.parse.urlsplit(row[1]).hostname or "").lower()
+            host = (urllib.parse.urlsplit(row[1]).hostname or "").lower().rstrip(".")
         except ValueError:
-            host = ""
+            continue
+        if not (host == domain or host.endswith("." + domain)): continue
         out["files"].append({"name": row[1], "date": _ts_date(row[0]), "type": row[2], "url": snap(row[0], row[1]),
-                             "host": host})
+                             "host": host, "kind": _file_kind(row[1]),
+                             "html": row[2].lower().startswith("text/html")})   # saved as a web page: an error or login page
+    rank = {k: i for i, k in enumerate(_RISKY_KINDS + ("spreadsheet", "document", "other"))}
+    out["files"].sort(key=lambda f: (f["html"], rank.get(f["kind"], 99)))
     if r["params"][0] is not None:
         out["params"], out["param_names"], out["leaks"] = _param_pages(r["params"][0], domain)
         out["params_partial"] = len(r["params"][0]) >= _PARAM_MAX
     for key, what in (("first", "first capture"), ("last", "last capture"), ("years", "captures per year"),
-                      ("files", "archived files on the domain"), ("files_sub", "archived files on the subdomains"),
+                      ("files_risky", "archived backup, config and key files"), ("files_docs", "archived documents"),
                       ("params", "pages with parameters"), ("scans", "urlscan.io scans")):
         if key in errs: out["unknown"].append(f"{what}: {errs[key]}")
     return out
@@ -9351,10 +9402,20 @@ def action_wayback(domain: Optional[str] = None, r: Optional[dict] = None):
         for y in r["years"]: print(f"    {y['year']}  {y['url']}")
     if r["leaks"]:
         print()
-        warn(f"{len(r['leaks'])} archived address(es) carry a token, session or password in the URL:")
+        warn(f"{len(r['leaks'])} archived address(es) with a parameter that looks like a token, session ID or password:")
         for x in r["leaks"][:10]: print(f"    {x['date']}  {x['shown']}  {C.GRAY}({x['param']}) {x['url']}{C.RESET}")
-    print(f"\n  {C.BOLD}Archived files ({len(r['files'])}){C.RESET}")
-    for f in r["files"][:100]: print(f"    {f['date']}  {f['name']}  {C.GRAY}{f['url']}{C.RESET}")
+    risky = [f for f in r["files"] if f["kind"] in _RISKY_KINDS and not f["html"]]
+    rest = [f for f in r["files"] if f not in risky]
+    if risky:
+        print(f"\n  {C.BOLD}{C.YELLOW}Backups, databases, config and key files ({len(risky)}){C.RESET}")
+        for f in risky[:60]: print(f"    {f['date']}  {f['kind']:<16} {f['name']}  {C.GRAY}{f['url']}{C.RESET}")
+        if len(risky) > 60: print(f"    {C.GRAY}… and {len(risky) - 60} more{C.RESET}")
+    counts: Dict[str, int] = {}
+    for f in rest: counts["saved as a web page" if f["html"] else f["kind"]] = counts.get("saved as a web page" if f["html"] else f["kind"], 0) + 1
+    print(f"\n  {C.BOLD}Other archived files ({len(rest)}){C.RESET}" + (f"{C.GRAY} – " + ", ".join(f"{n} {k}" for k, n in counts.items()) + C.RESET if counts else ""))
+    for f in rest[:30]: print(f"    {f['date']}  {f['name']}  {C.GRAY}{f['url']}{C.RESET}")
+    if len(rest) > 30: print(f"    {C.GRAY}… and {len(rest) - 30} more (the web page lists all of them){C.RESET}")
+    if r.get("files_partial"): info(f"The archive holds more files than were read (the first {_FILES_MAX} of each kind, in address order).")
     if r["params"]:
         print(f"\n  {C.BOLD}Pages that took parameters ({len(r['params'])}){C.RESET}"
               f"{C.GRAY}{' – the first ' + str(_PARAM_MAX) + ' archived addresses read' if r['params_partial'] else ''}{C.RESET}")
@@ -10283,15 +10344,22 @@ def domain_report(domain: str, allow_private: bool = False) -> dict:
         key.append({"level": "low", "title": (f"{s['interesting']} subdomains with sensitive names: " if s["interesting"] != 1 else
                     "1 subdomain with a sensitive name: ") + ", ".join(names), "source": "subdomains"})
     wb = r["wayback"]
-    if "error" not in wb and wb.get("files"):
-        key.append({"level": "medium", "title": (f"{len(wb['files'])} archived documents / backups / config files" if len(wb["files"]) != 1 else
-                    "1 archived document / backup / config file") + " in the Wayback Machine",
-                    "source": "archive"})
+    files = [f for f in wb.get("files") or [] if not f.get("html")] if "error" not in wb else []
+    risky = [f for f in files if f.get("kind") in _RISKY_KINDS]
+    if risky:
+        n = len(risky)
+        key.append({"level": "medium", "source": "archive",
+                    "title": f"{n} archived backup, database, config or key file{'' if n == 1 else 's'} in the Wayback Machine: "
+                             + ", ".join(f["name"].split("?")[0].rstrip("/").rsplit("/", 1)[-1] for f in risky[:4])})
+    sheets = sum(f.get("kind") == "spreadsheet" for f in files)
+    if sheets:
+        key.append({"level": "low", "source": "archive",
+                    "title": f"{sheets} archived spreadsheet{'' if sheets == 1 else 's'} in the Wayback Machine (check them for personal data)"})
     if "error" not in wb and wb.get("leaks"):
         n = len(wb["leaks"])
         key.append({"level": "medium", "source": "archive",
-                    "title": f"{n} archived address{'' if n == 1 else 'es'} carr{'ies' if n == 1 else 'y'} a token, session or password "
-                             f"in the URL: " + ", ".join(f"{x['host']}{x['path']} ({x['param']})" for x in wb["leaks"][:4])})
+                    "title": f"{n} archived address{'' if n == 1 else 'es'} with a parameter that looks like a token, session ID or "
+                             f"password: " + ", ".join(f"{x['host']}{x['path']} ({x['param']})" for x in wb["leaks"][:4])})
     t = r["tls"]
     if "error" not in t:
         for f in t.get("findings") or []:
@@ -10375,8 +10443,14 @@ def report_markdown(rep: dict) -> str:
     else:
         if a.get("first"): L.append(f"- First capture: {a['first']['date']} – <{a['first']['url']}>")
         if a.get("last"): L.append(f"- Last capture: {a['last']['date']} – <{a['last']['url']}>")
-        for x in a.get("leaks") or []: L.append(f"- **Token in an archived URL**: {esc(x['shown'])} ({esc(x['param'])}, {x['date']}) – <{x['url']}>")
-        for f in a["files"][:40]: L.append(f"- {esc(f['date'])}: {esc(f['name'])} – <{f['url']}>")
+        for x in a.get("leaks") or []: L.append(f"- **Looks like a token in an archived URL**: {esc(x['shown'])} ({esc(x['param'])}, {x['date']}) – <{x['url']}>")
+        real = [f for f in a["files"] if not f.get("html")]
+        for f in [f for f in real if f.get("kind") in _RISKY_KINDS][:40]:
+            L.append(f"- **{esc(f['kind'])}**, {esc(f['date'])}: {esc(f['name'])} – <{f['url']}>")
+        kinds: Dict[str, int] = {}
+        for f in real: kinds[f.get("kind", "other")] = kinds.get(f.get("kind", "other"), 0) + 1
+        if real: L.append(f"- Archived files: {len(real)} (" + ", ".join(f"{n} {esc(k)}" for k, n in kinds.items()) + ")")
+        if len(real) < len(a["files"]): L.append(f"- Saved as a web page (probably an error or login page, not the file): {len(a['files']) - len(real)}")
         if a.get("params"):
             L.append(f"- Pages that took parameters: {len(a['params'])}; most common: " +
                      ", ".join(f"{esc(p['name'])} ({p['count']})" for p in a.get("param_names", [])[:15]))
@@ -11276,7 +11350,7 @@ def action_takeover(domain: Optional[str] = None):
     print(f"{C.BOLD}  SUBDOMAIN TAKEOVER{C.RESET} {C.GRAY}— dangling CNAMEs on every active subdomain{C.RESET}\n")
     domain = domain or ask_domain()
     if not domain: return None
-    info("Subdomains from the certificate logs, then the CNAME of each… (can take half a minute)")
+    info("Subdomains from six public sources, then the CNAME of each… (can take half a minute)")
     r = takeover_scan(domain)
     if "error" in r: err(r["error"]); pause(); return r
     ok(f"{r['checked']} names checked ({r['total_subdomains']} subdomains known).")
@@ -11460,7 +11534,11 @@ def _health_sources():
     ("Google DNS (DNS, email security)", "https://dns.google/resolve?name=example.com&type=A", None),
     ("Cloudflare DNS (fallback)", "https://cloudflare-dns.com/dns-query?name=example.com&type=A", {"Accept": "application/dns-json"}),
     ("crt.sh (subdomains)", "https://crt.sh/?q=example.com&output=json", None),
-    ("Cert Spotter (subdomains, fallback)", "https://api.certspotter.com/v1/issuances?domain=example.com", None),
+    ("Cert Spotter (subdomains)", "https://api.certspotter.com/v1/issuances?domain=example.com", None),
+    ("HackerTarget (subdomains)", "https://api.hackertarget.com/hostsearch/?q=example.com", None),
+    ("RapidDNS (subdomains)", "https://rapiddns.io/subdomain/example.com", {"Accept": "text/html"}),
+    ("urlscan.io (subdomains, archive)", "https://urlscan.io/api/v1/search/?q=domain%3Aexample.com&size=1", None),
+    ("Hudson Rock (subdomains)", "https://cavalier.hudsonrock.com/api/json/v2/osint-tools/urls-by-domain?domain=example.com", None),
     ("Wayback Machine (archive)", "https://archive.org/wayback/available?url=example.com", None),
     ("RDAP (WHOIS)", "https://rdap.org/domain/example.com", None),
     ("Have I Been Pwned (passwords)", "https://api.pwnedpasswords.com/range/00000", {"Add-Padding": "true"}),
@@ -12392,8 +12470,8 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="ops" data-desc="What site:, filetype:, intitle: … can do"><svg class="i"><use href="#i-ops"/></svg>Operators</button>
   <div class="nav-group" data-desc="About one target: domain, person, number">Reconnaissance</div>
   <button data-tab="recon" data-desc="whois, DNS, certificates, archive in one click"><svg class="i"><use href="#i-globe"/></svg>Domain recon</button>
-  <button data-tab="subs" data-desc="Subdomains from real certificates (crt.sh)"><svg class="i"><use href="#i-tree"/></svg>Subdomains</button>
-  <button data-tab="archive" data-desc="Old versions and forgotten files (Wayback)"><svg class="i"><use href="#i-archive"/></svg>Archive</button>
+  <button data-tab="subs" data-desc="Subdomains from certificate logs, DNS records and scans"><svg class="i"><use href="#i-tree"/></svg>Subdomains</button>
+  <button data-tab="archive" data-desc="Old versions, forgotten files, tokens left in URLs"><svg class="i"><use href="#i-archive"/></svg>Archive</button>
   <button data-tab="robots" data-desc="Hidden paths from robots.txt and the sitemap"><svg class="i"><use href="#i-robot"/></svg>robots.txt + sitemap</button>
   <button data-tab="whois" data-desc="Who registered it, when, until when – domain and IP"><svg class="i"><use href="#i-id"/></svg>WHOIS / RDAP</button>
   <button data-tab="dns" data-desc="A, MX, NS, TXT, CAA records, DNSSEC"><svg class="i"><use href="#i-dns"/></svg>DNS records</button>
@@ -12592,7 +12670,7 @@ nav.side button:hover{padding-left:16px}
 
 <section id="tab-subs" hidden>
   <div class="sec-head"><h2>Subdomain finder</h2>
-    <p>Every subdomain that has ever had a public TLS certificate issued (certificate transparency, crt.sh). Real data, not guesswork: ★ marks the often-sensitive names (admin, dev, vpn, staging…).</p></div>
+    <p>Subdomains from six public sources at once: certificate logs (crt.sh, Cert Spotter), DNS records (HackerTarget, RapidDNS), page scans (urlscan.io) and infostealer URL lists (Hudson Rock). Only names a source actually saw, never guessed ones; each name shows who reported it. ★ marks the often-sensitive names (admin, dev, vpn, staging…).</p></div>
   <form class="panel" id="subs-form"><label for="subs-q">Domain</label>
     <div class="inline"><input id="subs-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
       <button type="submit" class="btn primary" id="subs-go">Search</button></div>
@@ -12603,7 +12681,7 @@ nav.side button:hover{padding-left:16px}
 
 <section id="tab-archive" hidden>
   <div class="sec-head"><h2>Archive</h2>
-    <p>What the archives kept: when the site was first and last saved, one snapshot per year, archived documents, backups and config files on the domain and its subdomains (often already removed from the site), the pages that took parameters – and addresses that kept a token or password – from the Wayback Machine, plus urlscan.io scans with a screenshot.</p></div>
+    <p>What the archives kept: when the site was first and last saved, one snapshot per year, archived backups, databases, config and key files, documents and spreadsheets on the domain and its subdomains (often already removed from the site), the pages that took parameters – and addresses that kept something that looks like a token or password – from the Wayback Machine, plus urlscan.io scans with a screenshot.</p></div>
   <form class="panel" id="arch-form"><label for="arch-q">Domain</label>
     <div class="inline"><input id="arch-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
       <button type="submit" class="btn primary" id="arch-go">Search</button></div></form>
@@ -13060,7 +13138,7 @@ nav.side button:hover{padding-left:16px}
 
 <section id="tab-tko" hidden>
   <div class="sec-head"><h2>Subdomain takeover</h2>
-    <p>The CNAME record of every active subdomain (from certificate logs): if it points to a decommissioned GitHub Pages / Heroku / S3 / Azure service, anyone can take the name over and publish content in the company's name. It only flags a case when the DNS or the provider's response proves it.</p></div>
+    <p>The CNAME record of the subdomains that may still be in use (a valid certificate, seen in DNS, or a certificate that expired in the last two years): if it points to a decommissioned GitHub Pages / Heroku / S3 / Azure service, anyone can take the name over and publish content in the company's name. It only flags a case when the DNS or the provider's response proves it.</p></div>
   <form class="panel" id="tko-form"><label for="tko-q">Domain</label>
     <div class="inline"><input id="tko-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
       <button type="submit" class="btn primary" id="tko-go">Search</button></div></form>
@@ -13156,7 +13234,7 @@ nav.side button:hover{padding-left:16px}
   <div id="np-out"></div>
 
   <div class="cat np-head"><svg class="i"><use href="#i-globe"/></svg>Tools that go online, and what they send</div>
-  <div class="card"><div class="dtable-wrap"><table class="dtable np-online"><thead><tr><th>Tool</th><th>Contacts</th><th>Sends</th></tr></thead><tbody><tr><td>DNS records, Email security, Email address check</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>the domain name</td></tr><tr><td>WHOIS / RDAP</td><td>rdap.org</td><td>the domain or IP address</td></tr><tr><td>Subdomains</td><td>crt.sh (fallback: api.certspotter.com)</td><td>the domain name</td></tr><tr><td>Archive</td><td>web.archive.org</td><td>the domain or URL</td></tr><tr><td>Password checker</td><td>api.pwnedpasswords.com</td><td>only the first 5 characters of the password's SHA-1 hash (k-anonymity), never the password</td></tr><tr><td>Username</td><td>raw.githubusercontent.com (WhatsMyName site list), then each listed site</td><td>the username, to each site</td></tr><tr><td>Website scanner, robots.txt, Favicon fingerprint</td><td>the site you enter, directly</td><td>ordinary requests, like a browser would</td></tr><tr><td>TLS certificate</td><td>the server you enter, directly</td><td>about 20 short TLS hellos (one per TLS version, one per weak cipher family, the ten JARM hellos); nothing after the hello</td></tr><tr><td>Website scanner screenshot</td><td>s.wordpress.com (mShots), fallback image.thum.io</td><td>the page URL</td></tr><tr><td>Subdomain takeover</td><td>certificate logs and DNS (as above), then each subdomain directly</td><td>the domain; ordinary requests to its subdomains</td></tr><tr><td>Full domain report</td><td>all of the services above for one domain, plus the site itself</td><td>the domain name</td></tr><tr><td>Globe: Earthquakes layer (only when switched on)</td><td>earthquake.usgs.gov</td><td>nothing; it downloads the public feed</td></tr><tr><td>Globe: Internet outages layer (only when switched on)</td><td>api.ioda.inetintel.cc.gatech.edu</td><td>only the time window (last 24 hours)</td></tr><tr><td>Globe: Ransomware claims layer (only when switched on)</td><td>www.ransomlook.io</td><td>nothing; it downloads the public list of recent posts</td></tr><tr><td>Globe: Time machine earthquake replay (only when you load one)</td><td>earthquake.usgs.gov (catalog search)</td><td>the time window, the minimum magnitude and, for an area, its centre and radius</td></tr><tr><td>Globe: a country's regions (only when you ask for that country)</td><td>media.githubusercontent.com (geoBoundaries files)</td><td>only the country's three-letter code, in the file name; the map is then kept on this computer (~/.osint-vault/maps) and not downloaded again</td></tr><tr><td>System status (only when you press Check)</td><td>the services above, archive.org, raw.githubusercontent.com</td><td>fixed test queries about example.com</td></tr><tr><td>Crypto balance (command line only: --crypto)</td><td>blockchain.info (Bitcoin), eth.blockscout.com (Ethereum)</td><td>the address</td></tr><tr><td>Self-update (command line only: --check-update / --update)</td><td>raw.githubusercontent.com (this repository)</td><td>nothing; it downloads dork.py</td></tr></tbody></table></div>
+  <div class="card"><div class="dtable-wrap"><table class="dtable np-online"><thead><tr><th>Tool</th><th>Contacts</th><th>Sends</th></tr></thead><tbody><tr><td>DNS records, Email security, Email address check</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>the domain name</td></tr><tr><td>WHOIS / RDAP</td><td>rdap.org</td><td>the domain or IP address</td></tr><tr><td>Subdomains</td><td>crt.sh, api.certspotter.com, api.hackertarget.com, rapiddns.io, urlscan.io, cavalier.hudsonrock.com; with “resolve now”: dns.google (fallback: cloudflare-dns.com)</td><td>the domain name; with “resolve now”, each found name</td></tr><tr><td>Archive</td><td>web.archive.org, urlscan.io</td><td>the domain</td></tr><tr><td>Password checker</td><td>api.pwnedpasswords.com</td><td>only the first 5 characters of the password's SHA-1 hash (k-anonymity), never the password</td></tr><tr><td>Username</td><td>raw.githubusercontent.com (WhatsMyName site list), then each listed site</td><td>the username, to each site</td></tr><tr><td>Website scanner, robots.txt, Favicon fingerprint</td><td>the site you enter, directly</td><td>ordinary requests, like a browser would</td></tr><tr><td>TLS certificate</td><td>the server you enter, directly</td><td>about 20 short TLS hellos (one per TLS version, one per weak cipher family, the ten JARM hellos); nothing after the hello</td></tr><tr><td>Website scanner screenshot</td><td>s.wordpress.com (mShots), fallback image.thum.io</td><td>the page URL</td></tr><tr><td>Subdomain takeover</td><td>the subdomain sources and DNS (as above), then each subdomain directly</td><td>the domain; ordinary requests to its subdomains</td></tr><tr><td>Full domain report</td><td>all of the services above for one domain, plus the site itself</td><td>the domain name</td></tr><tr><td>Globe: Earthquakes layer (only when switched on)</td><td>earthquake.usgs.gov</td><td>nothing; it downloads the public feed</td></tr><tr><td>Globe: Internet outages layer (only when switched on)</td><td>api.ioda.inetintel.cc.gatech.edu</td><td>only the time window (last 24 hours)</td></tr><tr><td>Globe: Ransomware claims layer (only when switched on)</td><td>www.ransomlook.io</td><td>nothing; it downloads the public list of recent posts</td></tr><tr><td>Globe: Time machine earthquake replay (only when you load one)</td><td>earthquake.usgs.gov (catalog search)</td><td>the time window, the minimum magnitude and, for an area, its centre and radius</td></tr><tr><td>Globe: a country's regions (only when you ask for that country)</td><td>media.githubusercontent.com (geoBoundaries files)</td><td>only the country's three-letter code, in the file name; the map is then kept on this computer (~/.osint-vault/maps) and not downloaded again</td></tr><tr><td>System status (only when you press Check)</td><td>the services above, archive.org, raw.githubusercontent.com</td><td>fixed test queries about example.com</td></tr><tr><td>Crypto balance (command line only: --crypto)</td><td>blockchain.info (Bitcoin), eth.blockscout.com (Ethereum)</td><td>the address</td></tr><tr><td>Self-update (command line only: --check-update / --update)</td><td>raw.githubusercontent.com (this repository)</td><td>nothing; it downloads dork.py</td></tr></tbody></table></div>
     <p class="desc">Nothing is sent anywhere else. The connection log above shows each of these as it happens.</p></div>
 
   <div class="cat np-head"><svg class="i"><use href="#i-lock"/></svg>Tools that never touch the network</div>
@@ -13830,10 +13908,13 @@ function renderSubs(d, out) {
     for (const [head, title, n] of counts) head.textContent = q ? `${title} (${rows.filter((r) => r.dataset.g === title && !r.hidden).length} of ${n})` : `${title} (${n})`;
   });
 }
+const ARCHIVE_RISKY = ["key or password", "database", "source control", "backup", "config", "log"];
 function renderArchive(d, out) {
+  const real = d.files.filter((f) => !f.html), risky = real.filter((f) => ARCHIVE_RISKY.includes(f.kind));
   const st = el("div", "stats");
   st.append(stat(d.first ? d.first.date : "–", "first capture"), stat(d.last ? d.last.date : "–", "last capture"),
-            stat(d.files.length, "archived files"), stat(d.params.length, "pages with parameters"), stat(d.scans.length, "scans with a screenshot"));
+            stat(risky.length, "backup, config, key files"), stat(real.length - risky.length, "documents and other files"),
+            stat(d.params.length, "pages with parameters"), stat(d.scans.length, "scans with a screenshot"));
   out.appendChild(st);
   const a = el("div", "acts");
   for (const [k, v] of Object.entries(d.links)) a.appendChild(extLink(v, k, "btn small"));
@@ -13844,13 +13925,18 @@ function renderArchive(d, out) {
     a.appendChild(dl);
   }
   out.appendChild(a);
-  if (d.leaks.length) {
-    const n = d.leaks.length;
-    out.appendChild(el("div", "cat", "Findings (1)"));
-    out.appendChild(findingCard({level: "medium", url: d.leaks[0].url,
-      title: `${n} archived address${n === 1 ? "" : "es"} carr${n === 1 ? "ies" : "y"} a token, session or password in the URL`,
-      evidence: d.leaks.slice(0, 6).map((x) => `${x.date}  ${x.shown}  (${x.param})`).join("\n"),
-      fix: "Treat these values as leaked: revoke or rotate them. Keep secrets out of URLs (use a header or a POST body); the archive keeps every address it saw."}));
+  const finds = [];
+  if (risky.length) finds.push({level: "medium", url: risky[0].url,
+    title: `${risky.length} archived backup, database, config or key file${risky.length === 1 ? "" : "s"}`,
+    evidence: risky.slice(0, 6).map((f) => `${f.date}  ${f.kind}  ${f.name}`).join("\n"),
+    fix: "Open each snapshot to see what was saved. If it holds real data: change every password or key in it, make sure the file is gone from the server, and ask the Internet Archive to remove the capture."});
+  if (d.leaks.length) finds.push({level: "medium", url: d.leaks[0].url,
+    title: `${d.leaks.length} archived address${d.leaks.length === 1 ? "" : "es"} with a parameter that looks like a token, session ID or password`,
+    evidence: d.leaks.slice(0, 6).map((x) => `${x.date}  ${x.shown}  (${x.param})`).join("\n"),
+    fix: "Check whether the values were real. If so, treat them as leaked: revoke or rotate them. Keep secrets out of URLs (use a header or a POST body); the archive keeps every address it saw."});
+  if (finds.length) {
+    out.appendChild(el("div", "cat", `Findings (${finds.length})`));
+    for (const f of finds) out.appendChild(findingCard(f));
   }
   if (d.first || d.last) {
     const box = el("div", "links");
@@ -13862,13 +13948,19 @@ function renderArchive(d, out) {
   }
   if (d.files.length) {
     out.appendChild(el("div", "cat", `Archived files (${d.files.length})`));
+    const kinds = {};
+    for (const f of d.files) { const k = f.html ? "saved as a web page" : f.kind; kinds[k] = (kinds[k] || 0) + 1; }
+    out.appendChild(el("p", "note", Object.entries(kinds).map(([k, n]) => `${n} ${k}`).join(" · ") +
+      (kinds["saved as a web page"] ? ". “Saved as a web page”: the archive kept an HTML page at that address, most likely an error or login page, not the file." : "")));
     const box = el("div", "links");
     for (const f of d.files) {
-      const tags = [["dim", (f.name.split("?")[0].split(".").pop() || "").toLowerCase()]];
+      const tags = [[f.html ? "dim" : ARCHIVE_RISKY.includes(f.kind) ? "warn" : "dim", f.html ? "saved as a web page" : f.kind],
+                    ["dim", (f.name.split("?")[0].split(".").pop() || "").toLowerCase().slice(0, 12)]];
       if (f.host && f.host !== d.domain && f.host !== "www." + d.domain) tags.push(["dim", f.host]);
       box.appendChild(row(f.url, f.name, tags, f.date));
     }
     const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
+    if (d.files_partial) out.appendChild(el("p", "note", "The archive holds more files than were read (the first 300 of each kind, in address order)."));
   }
   if (d.params.length) {
     out.appendChild(el("div", "cat", `Pages that took parameters (${d.params.length})`));
@@ -19891,8 +19983,8 @@ MENU = [
     ("42", C.BLUE, "Timestamp converter", action_time),
     ("43", C.BLUE, "Case notes", action_notes),
     ("44", C.BLUE, "Website checker (security)", action_webcheck),
-    ("45", C.BLUE, "Subdomain finder (certificate logs)", action_subdomains),
-    ("46", C.BLUE, "Archive (Wayback Machine)", action_wayback),
+    ("45", C.BLUE, "Subdomain finder (6 public sources)", action_subdomains),
+    ("46", C.BLUE, "Archive (Wayback Machine, urlscan.io)", action_wayback),
     ("47", C.BLUE, "robots.txt + sitemap", action_robots),
     ("48", C.BLUE, "Check for / install updates", action_update),
     ("49", C.BLUE, "DNS records", action_dns),

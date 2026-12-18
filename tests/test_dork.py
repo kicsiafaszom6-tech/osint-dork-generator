@@ -2954,12 +2954,17 @@ class TestNewSources(unittest.TestCase):
         first = [["timestamp", "original", "statuscode"], ["19990101000000", "http://example.com/", "200"]]
         last = [["timestamp", "original", "statuscode"], ["20260101000000", "https://example.com/", "200"]]
         years = first + [["20100505000000", "http://example.com/", "200"]]
-        files = [["timestamp", "original", "mimetype"], ["20150101000000", "http://example.com/old/backup.sql", "text/plain"], ["bad"]]
-        files_sub = [["timestamp", "original", "mimetype"], ["20150101000000", "http://example.com/old/backup.sql", "text/plain"],
-                     ["20160101000000", "https://dev.example.com/.env", "text/plain"]]
+        risky = [["timestamp", "original", "mimetype"], ["20150101000000", "http://example.com/old/backup.sql", "text/plain"], ["bad"],
+                 ["20160101000000", "https://dev.example.com/.env", "text/plain"],
+                 ["20160101000000", "https://www.example.com/.git/config", "text/html"],          # an error page saved at that address
+                 ["20160101000000", "https://evil.org/x.sql", "text/plain"]]                      # not the domain: dropped
+        docs = [["timestamp", "original", "mimetype"], ["20150101000000", "http://example.com/old/backup.sql", "text/plain"],
+                ["20170101000000", "https://example.com/files/Price-List.XLSX", "application/vnd.ms-excel"],
+                ["20170101000000", "https://example.com/about.pdf", "application/pdf"]]
         params = [["timestamp", "original"],
-                  ["20180101000000", "https://app.example.com/login?next=/home&token=abcdef123456"],
-                  ["20180102000000", "https://app.example.com/login?token=zzzzzzzzzz&next=/x"],
+                  ["20180101000000", "https://app.example.com/login?next=/home&token=a8F3kq9ZpL2mXv7RtY4w"],
+                  ["20180102000000", "https://app.example.com/login?token=zzzzzzzzzzzzzzzzzzzz&next=/x"],
+                  ["20180102000000", "https://www.example.com/?uuid=wp_7_1213382&sid=wp_7_1213382"],
                   ["20180103000000", "https://www.example.com/search?q=a"], ["20180104000000", "https://www.example.com/search?q=b"],
                   ["20180105000000", 'https://www.example.com/%22%20rel=%22x?s=1'], ["20180106000000", "https://evil.org/?a=1"],
                   ["20180107000000", "https://www.example.com/dl?file=report.pdf&id=7"], ["20180108000000", "https://www.example.com/p?=x&%%%=1"]]
@@ -2968,28 +2973,33 @@ class TestNewSources(unittest.TestCase):
                              {"_id": "bad", "task": {"time": "2023-01-01T00:00:00Z"}, "page": {"domain": "other.org", "url": "https://other.org/"}},
                              {"_id": "x", "task": {"time": "2022-01-01T00:00:00Z"}, "page": {"domain": "example.com", "url": "javascript:alert(1)"}}]}
         calls, get = self.fake_get([("&limit=1", (json.dumps(first).encode(), None)), ("limit=-1", (json.dumps(last).encode(), None)),
-                                    ("collapse=timestamp", (json.dumps(years).encode(), None)), ("matchType=prefix", (json.dumps(files).encode(), None)),
-                                    ("filter=statuscode", (json.dumps(files_sub).encode(), None)), ("fl=timestamp%2Coriginal&", (b"", None)),
+                                    ("collapse=timestamp", (json.dumps(years).encode(), None)), ("sql%7Cbak", (json.dumps(risky).encode(), None)),
+                                    ("pdf%7Cdocx", (json.dumps(docs).encode(), None)), ("fl=timestamp%2Coriginal&", (b"", None)),
                                     ("fl=timestamp,original&", (json.dumps(params).encode(), None)), ("urlscan.io", (json.dumps(scans).encode(), None))])
         with mock.patch.object(dork, "_http_get", get):
             r = dork.wayback("example.com")
         self.assertEqual(r["first"], {"date": "1999-01-01", "url": "https://web.archive.org/web/19990101000000/http://example.com/"})
         self.assertEqual(r["last"]["date"], "2026-01-01")
         self.assertEqual([y["year"] for y in r["years"]], ["1999", "2010"])
-        self.assertEqual([f["name"] for f in r["files"]], ["http://example.com/old/backup.sql", "https://dev.example.com/.env"])  # merged, once each
-        self.assertEqual(r["files"][1]["host"], "dev.example.com")
+        self.assertEqual([(f["name"], f["kind"], f["html"]) for f in r["files"]],         # merged, once each; risky first, error pages last
+                         [("https://dev.example.com/.env", "key or password", False), ("http://example.com/old/backup.sql", "database", False),
+                          ("https://example.com/files/Price-List.XLSX", "spreadsheet", False), ("https://example.com/about.pdf", "document", False),
+                          ("https://www.example.com/.git/config", "source control", True)])
+        self.assertEqual(r["files"][0]["host"], "dev.example.com")
+        self.assertFalse(r["files_partial"])
         self.assertEqual(r["unknown"], [])
         pages = {(p["host"], p["path"]): p for p in r["params"]}
-        self.assertEqual(sorted(pages), [("app.example.com", "/login"), ("www.example.com", "/dl"), ("www.example.com", "/search")])
+        self.assertEqual(sorted(pages), [("app.example.com", "/login"), ("www.example.com", "/"), ("www.example.com", "/dl"),
+                                         ("www.example.com", "/search")])
         self.assertEqual(pages[("app.example.com", "/login")]["params"], ["next", "token"])
         self.assertEqual(pages[("app.example.com", "/login")]["kinds"], ["redirect", "secret"])
         self.assertEqual(pages[("app.example.com", "/login")]["count"], 2)
         self.assertEqual(pages[("www.example.com", "/dl")]["kinds"], ["file"])
         self.assertEqual(pages[("www.example.com", "/search")]["count"], 2)
         self.assertEqual(r["param_names"][0], {"name": "file", "count": 1, "kind": "file"})     # counted per page, ties by name
-        self.assertEqual({p["name"]: p["count"] for p in r["param_names"]}, {"file": 1, "id": 1, "next": 1, "q": 1, "token": 1})
-        self.assertEqual(len(r["leaks"]), 1)                                       # one per page and parameter
-        self.assertEqual(r["leaks"][0]["shown"], "app.example.com/login?token=abc…")   # the value is not repeated in full
+        self.assertEqual({p["name"]: p["count"] for p in r["param_names"]}, {"file": 1, "id": 1, "next": 1, "q": 1, "sid": 1, "token": 1, "uuid": 1})
+        self.assertEqual(len(r["leaks"]), 1)            # one per page and parameter; "zzzz…" and the affiliate "sid" are not secrets
+        self.assertEqual(r["leaks"][0]["shown"], "app.example.com/login?token=a8F…")   # the value is not repeated in full
         self.assertEqual(r["scans"], [{"date": "2024-05-05", "url": "https://www.example.com/",
                                        "result": "https://urlscan.io/result/0b1c2d3e-0000-4000-8000-000000000001/", "title": "Example",
                                        "status": "200", "ip": "93.184.216.34"}])
@@ -2999,7 +3009,7 @@ class TestNewSources(unittest.TestCase):
         with mock.patch.object(dork, "_http_get", get):
             r = dork.wayback("example.com")
         self.assertTrue(r["first"] and r["unknown"])            # partial answer, failures named
-        self.assertTrue(any(x.startswith("archived files on the subdomains:") for x in r["unknown"]))
+        self.assertTrue(any(x.startswith("archived backup, config and key files:") for x in r["unknown"]))
         with mock.patch.object(dork, "_http_get", lambda *a, **k: (None, "le")):
             self.assertEqual(dork.wayback("example.com"), {"error": "le"})
 
@@ -3007,12 +3017,40 @@ class TestNewSources(unittest.TestCase):
         rows = [["20200101000000", "https://a.example.com/x?" + "&".join(f"p{i}=1" for i in range(50))],
                 ["2020", "https://a.example.com/y?password=hunter2hunter2"], ["20200101000000"], [],
                 ["20200101000000", "https://a.example.com/z?sid=short"], ["20200101000000", "http://[bad/?a=1"],
-                ["20200101000000", "https://A.EXAMPLE.COM./q?Token=AbCdEfGh1234"]]
+                ["20200101000000", "https://A.EXAMPLE.COM./q?Token=AbCdEfGh1234ijKL5678"]]
         pages, top, leaks = dork._param_pages(rows, "example.com")
         self.assertEqual(len(pages), 4)
         self.assertEqual([x["param"] for x in leaks], ["password", "Token"])      # "short" is too short to be a secret
         self.assertEqual(leaks[1]["host"], "a.example.com")
         self.assertLessEqual(len(top), 40)
+
+    def test_looks_secret(self):
+        yes = [("token", "a8F3kq9ZpL2mXv7RtY4w"), ("sid", "550e8400-e29b-41d4-a716-446655440000"), ("PHPSESSID", "a1b2c3d4e5f6g7h8i9j0k1l2m3"),
+               ("password", "hunter2"), ("pwd", "123456"), ("key", "AIzaSyD3x7Q9k2LmNpR4sT6uV8wXyZaBcDeFgHi"),
+               ("auth", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc")]
+        no = [("sid", "wp_7_1213382"), ("token", "zzzzzzzzzzzzzzzzzzzz"), ("sid", "12345678901234567890"), ("token", "{{token}}"),
+              ("password", "pass"), ("password", "password"), ("token", "null"), ("session", "abcdefghijklmnopqrstuv"),
+              ("token", "${TOKEN}"), ("pass", ""), ("token", "x" * 3000), ("secret", "AAAAAAAAAAAAAAAA1111111111111111")]
+        for k, v in yes: self.assertTrue(dork._looks_secret(k, v), (k, v))
+        for k, v in no: self.assertFalse(dork._looks_secret(k, v), (k, v))
+
+    def test_file_kind(self):
+        cases = {"https://a.example.com/backup.sql": "database", "https://example.com/db/DUMP.SQL.GZ": "database",
+                 "https://example.com/.env": "key or password", "https://example.com/keys/id_rsa": "key or password",
+                 "https://example.com/my-passwords.txt": "key or password", "https://example.com/.git/HEAD": "source control",
+                 "https://example.com/img/.DS_Store": "source control", "https://example.com/www.zip": "backup",
+                 "https://example.com/index.php.bak": "backup", "https://example.com/web.config": "config",
+                 "https://example.com/app/settings.json": "config", "https://example.com/logs/error.log": "log",
+                 "https://example.com/a.csv": "spreadsheet", "https://example.com/Report.PDF": "document",
+                 "https://example.com/readme.txt": "other", "example.com": "other"}
+        for u, kind in cases.items(): self.assertEqual(dork._file_kind(u), kind, u)
+        rx = re.compile(dork._FILES_RISKY.split(":", 1)[1])      # what the archive query keeps, read as a full match on the urlkey
+        keep = ["org,example)/backup.sql", "org,example)/.env", "org,example)/.git/config", "org,example)/site-backup.tar.gz",
+                "org,example)/wwwroot.zip", "org,example)/db_2019.zip", "org,example,dev)/config.json", "org,example)/web.config"]
+        drop = ["org,example)/python-2.7.tgz", "org,example)/sitemap.xml.gz", "org,example)/download.php?file=x.pdf",
+                "org,example)/readme.txt", "org,example)/feed.xml", "org,example)/dbus-1.2.zip"]
+        for k in keep: self.assertTrue(rx.fullmatch(k), k)
+        for k in drop: self.assertFalse(rx.fullmatch(k), k)
 
     def test_robots_and_sitemap(self):
         base = TestWebCheck.site("robots")
@@ -3633,7 +3671,12 @@ class TestMaxTools(unittest.TestCase):
                                           {"name": "www.example.com", "active": False, "interesting": False, "certs": 2, "sources": ["crt.sh"]},
                                           {"name": "old.example.com", "active": False, "interesting": False, "certs": 0, "sources": ["RapidDNS"]}]},
             "wayback": {"domain": "example.com", "first": {"date": "2002-01-01", "url": "https://web.archive.org/web/2002/x"}, "last": None, "years": [],
-                        "files": [{"name": "https://example.com/db.sql", "date": "2014-01-01", "type": "sql", "url": "https://web.archive.org/web/2014/x"}], "unknown": [], "links": {},
+                        "files": [{"name": "https://example.com/db.sql", "date": "2014-01-01", "type": "text/plain", "url": "https://web.archive.org/web/2014/x",
+                                   "host": "example.com", "kind": "database", "html": False},
+                                  {"name": "https://example.com/.env", "date": "2014-01-01", "type": "text/html", "url": "https://web.archive.org/web/2014/y",
+                                   "host": "example.com", "kind": "key or password", "html": True},
+                                  {"name": "https://example.com/staff.xlsx", "date": "2014-01-01", "type": "application/x", "url": "https://web.archive.org/web/2014/z",
+                                   "host": "example.com", "kind": "spreadsheet", "html": False}], "unknown": [], "links": {},
                         "leaks": [{"host": "app.example.com", "path": "/login", "param": "token", "date": "2019-01-01", "url": "https://web.archive.org/web/2019/x",
                                    "shown": "app.example.com/login?token=abc…"}],
                         "params": [{"host": "example.com", "path": "/s", "params": ["q"], "kinds": [], "example": "https://example.com/s?q=1",
@@ -3659,9 +3702,11 @@ class TestMaxTools(unittest.TestCase):
         self.assertEqual(rep["errors"], {})
         self.assertEqual(rep["key_findings"][0]["level"], "high")                 # most severe first
         titles = " ".join(f["title"] for f in rep["key_findings"])
-        for part in ("No DMARC", "Missing Content-Security-Policy", "Very new", "admin.example.com", "archived", "TLS 1.0 is accepted",
-                     "app.example.com/login (token)"):
+        for part in ("No DMARC", "Missing Content-Security-Policy", "Very new", "admin.example.com", "TLS 1.0 is accepted",
+                     "app.example.com/login (token)", "1 archived backup, database, config or key file in the Wayback Machine: db.sql",
+                     "1 archived spreadsheet in the Wayback Machine"):
             self.assertIn(part, titles)
+        self.assertNotIn(".env", titles)                                          # saved as an error page: not a finding
         self.assertNotIn("The certificate is not trusted", titles)                # the website check covers trust and expiry
         self.assertEqual({f["source"] for f in rep["key_findings"] if "TLS 1.0" in f["title"]}, {"TLS"})
         self.assertEqual(len(titles.split("No DMARC")), 2)                       # reported once, not per source
@@ -3670,7 +3715,9 @@ class TestMaxTools(unittest.TestCase):
         for part in ("## Registration", "RESERVED-IANA", "DNSSEC: yes", "★ admin.example.com", "www.example.com (certificate expired)",
                      "old.example.com (seen by: RapidDNS)", "Sources: crt.sh 2; HackerTarget (no answer)", "db.sql", "HSTS enabled", "## TLS",
                      "NOT trusted", "Accepted versions: TLS 1.0, TLS 1.2", "Weak cipher families accepted: none", "JARM: `2ad2ad",
-                     "Token in an archived URL", "app.example.com/login?token=abc…", "Pages that took parameters: 1; most common: q (1)",
+                     "Looks like a token in an archived URL", "app.example.com/login?token=abc…", "Pages that took parameters: 1; most common: q (1)",
+                     "**database**, 2014-01-01: https://example.com/db.sql", "Archived files: 2 (1 database, 1 spreadsheet)",
+                     "Saved as a web page (probably an error or login page, not the file): 1",
                      "urlscan.io scans with a screenshot: 1, latest 2024-05-05"):
             self.assertIn(part, md)
         self.assertNotIn("<b>", md); self.assertIn("\\<b\\>", md)                   # target data cannot inject markup
@@ -4462,7 +4509,9 @@ class TestReconTools(unittest.TestCase):
             return (b"{}", None) if "dns.google" not in url else (None, "HTTP 503")
         with mock.patch.object(dork, "_http_get", fake):
             r = dork.system_health(network=True, fix=True)
-        self.assertEqual(len(calls), 8)
+        self.assertEqual(len(calls), len(dork._health_sources()))                 # every outside source is checked once
+        self.assertTrue({"api.hackertarget.com", "rapiddns.io", "urlscan.io", "cavalier.hudsonrock.com"}
+                        <= {urllib.parse.urlsplit(u).hostname for u in calls})
         self.assertEqual([s["ok"] for s in r["sources"]].count(False), 1)
         self.assertTrue(r["fixed"]); self.assertTrue(r["ok"])
         self.assertTrue(any("fallback" in a for a in r["advice"]))
