@@ -53,9 +53,63 @@ def iban_with_check(country, bban):
     return f"{country}{98 - int(num) % 97:02d}{bban}"
 
 
+def der(tag, body):
+    n, k = len(body), (len(body).bit_length() + 7) // 8
+    return bytes([tag]) + (bytes([n]) if n < 128 else bytes([0x80 | k]) + n.to_bytes(k, "big")) + body
+
+
+def der_oid(dotted):
+    p = [int(x) for x in dotted.split(".")]
+    out = bytes([40 * p[0] + p[1]])
+    for v in p[2:]:
+        enc = [v & 0x7F]
+        v >>= 7
+        while v:
+            enc.append(0x80 | (v & 0x7F))
+            v >>= 7
+        out += bytes(reversed(enc))
+    return der(0x06, out)
+
+
+def random_cert(rnd, cn):
+    """A structurally valid certificate with random names, key, dates and extensions (the signature is not real)."""
+    def text(v):                                    # a string type and the encoding that type uses
+        tag = rnd.choice((0x0C, 0x13, 0x16, 0x14, 0x1E))
+        try:
+            return der(tag, v.encode({0x1E: "utf-16-be", 0x14: "latin-1", 0x13: "ascii", 0x16: "ascii"}.get(tag, "utf-8")))
+        except UnicodeEncodeError:
+            return der(0x0C, v.encode("utf-8"))
+    name = der(0x30, b"".join(der(0x31, der(0x30, der_oid(o) + text(v)))
+                              for o, v in [("2.5.4.6", "HU"), ("2.5.4.10", "".join(chr(rnd.randrange(32, 127)) for _ in range(rnd.randint(0, 20)))),
+                                           ("2.5.4.3", cn)]))
+    alg = der(0x30, der_oid(rnd.choice(("1.2.840.113549.1.1.11", "1.2.840.10045.4.3.2", "1.3.101.112", "1.2.3.4.5"))))
+    if rnd.random() < 0.5:
+        rsa = der(0x30, der(0x02, b"\x00" + rnd.getrandbits(rnd.choice((512, 1024, 2048, 4096))).to_bytes(512, "big").lstrip(b"\x00")) + der(0x02, b"\x01\x00\x01"))
+        spki = der(0x30, der(0x30, der_oid("1.2.840.113549.1.1.1") + der(0x05, b"")) + der(0x03, b"\x00" + rsa))
+    else:
+        spki = der(0x30, der(0x30, der_oid("1.2.840.10045.2.1") + der_oid(rnd.choice(("1.2.840.10045.3.1.7", "1.3.132.0.34", "1.9.9")))) + der(0x03, b"\x00\x04" + b"\x11" * 64))
+    gns = b"".join(rnd.choice((der(0x82, b"a.example.test"), der(0x87, bytes(rnd.choice((4, 16, 5)))), der(0x81, b"x@y.z"), der(0x86, b"http://u")))
+                   for _ in range(rnd.randint(0, 6)))
+    exts = [der(0x30, der_oid("2.5.29.17") + der(0x04, der(0x30, gns))),
+            der(0x30, der_oid("2.5.29.19") + der(0x04, der(0x30, rnd.choice((b"", der(0x01, b"\xff")))))),
+            der(0x30, der_oid("2.5.29.32") + der(0x04, der(0x30, der(0x30, der_oid(rnd.choice(("2.23.140.1.2.1", "2.23.140.1.1", "1.2.3"))))))),
+            der(0x30, der_oid("1.3.6.1.4.1.11129.2.4.2") + der(0x04, der(0x04, bytes(rnd.randrange(256) for _ in range(rnd.randint(0, 20))))))]
+    t = lambda: rnd.choice((der(0x17, b"%02d0101000000Z" % rnd.randrange(100)), der(0x18, b"%04d1231235959Z" % rnd.randint(1, 9999)), der(0x17, b"991399")))
+    tbs = der(0x30, der(0xA0, der(0x02, b"\x02")) + der(0x02, bytes(rnd.randrange(256) for _ in range(rnd.randint(1, 20)))) + alg + name
+              + der(0x30, t() + t()) + name + spki + der(0xA3, der(0x30, b"".join(rnd.sample(exts, rnd.randint(0, len(exts)))))))
+    return der(0x30, tbs + alg + der(0x03, b"\x00" + b"\x55" * 32))
+
+
+class ChunkSock:
+    def __init__(self, data, size): self.data, self.size = data, size
+    def recv(self, n):
+        out, self.data = self.data[:min(n, self.size)], self.data[min(n, self.size):]
+        return out
+
+
 def prop(rnd):
     """One random property that must always hold. Returns None or a failure message."""
-    k = rnd.randrange(9)
+    k = rnd.randrange(10)
     if k == 0:
         t = "".join(rnd.choice(LETTERS + LETTERS.upper() + " .,!0123") for _ in range(rnd.randint(0, 60)))
         key = "".join(rnd.choice(LETTERS) for _ in range(rnd.randint(1, 12)))
@@ -112,6 +166,26 @@ def prop(rnd):
                     and x[7] in (0, 1) and len(x[5]) <= 120 and (x[3] is None or -20 <= x[3] <= 1000)): return f"catalog row: {x}"
         if rows and rows[r["largest"]][4] != max(x[4] for x in rows): return "catalog: largest"
         json.dumps(r, allow_nan=False)                 # the page must be able to read it
+    elif k == 8:
+        # the TLS check's readers: certificates, ServerHellos and JARM answers, whole or damaged, never crash them
+        cn = "".join(rnd.choice(LETTERS + "é€😀.-*") for _ in range(rnd.randint(1, 30)))
+        cert = random_cert(rnd, cn)
+        r = dork.x509_info(cert)
+        if "error" not in r and r["cn"] != cn: return f"x509 CN {r['cn']!r} != {cn!r}"
+        m = bytearray(cert)
+        for _ in range(rnd.randint(1, 8)): m[rnd.randrange(len(m))] = rnd.randrange(256)
+        json.dumps(dork.x509_info(bytes(m[:rnd.randint(0, len(m))])))
+        junk = bytes(rnd.randrange(256) for _ in range(rnd.randint(0, 200)))
+        hello = rnd.choice((b"\x16\x03\x03", b"\x15\x03\x01", b"\x16\x03\x03\x00\x50\x02\x00\x00\x4c\x03\x03", b"")) + junk
+        if not isinstance(dork._jarm_read(hello), str): return "jarm read"
+        dork._tls_server_hello(junk)
+        dork._tls_read_answer(ChunkSock(hello + junk, rnd.randint(1, 50)), rnd.random() < 0.5, time.monotonic() + 5)
+        raw = ",".join(dork._jarm_read(rnd.choice((hello, None, junk))) for _ in range(10))
+        try:
+            h = dork._jarm_hash(raw)
+            if len(h) != 62: return f"jarm hash length {len(h)}"
+        except (ValueError, IndexError):
+            pass                                        # an unencodable version: jarm_fingerprint reports it as such
     else:
         data = bytes(rnd.randrange(256) for _ in range(rnd.randint(0, 3000)))
         if rnd.random() < 0.5: data = rnd.choice((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF89a", b"%PDF-1.4")) + data

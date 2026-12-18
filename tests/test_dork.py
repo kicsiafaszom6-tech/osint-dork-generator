@@ -12,6 +12,7 @@ import tempfile
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 import urllib.parse
 from contextlib import redirect_stdout, redirect_stderr
@@ -5184,6 +5185,286 @@ class TestTimeMachine(unittest.TestCase):
                                   _get=lambda url, **k: (seen.append(url), (b'{"features": []}', None))[1])
             self.assertNotIn("error", r, label)
             self.assertIn(f"maxradiuskm={radius}", seen[0], label)
+
+
+def _der(tag, body):
+    n = len(body)
+    k = (n.bit_length() + 7) // 8
+    return bytes([tag]) + (bytes([n]) if n < 128 else bytes([0x80 | k]) + n.to_bytes(k, "big")) + body
+
+
+def _der_oid(dotted):
+    p = [int(x) for x in dotted.split(".")]
+    out = bytes([40 * p[0] + p[1]])
+    for v in p[2:]:
+        enc = [v & 0x7F]
+        v >>= 7
+        while v:
+            enc.append(0x80 | (v & 0x7F))
+            v >>= 7
+        out += bytes(reversed(enc))
+    return _der(0x06, out)
+
+
+def fake_cert(cn="example.test", o="Example Ltd", key="rsa", sig="1.2.840.113549.1.1.11", issuer_cn=None):
+    """A structurally complete X.509 certificate (the signature bytes are not real: the reader never checks them)."""
+    def name(cn_, o_):
+        rdns = _der(0x31, _der(0x30, _der_oid("2.5.4.6") + _der(0x13, b"HU")))
+        if o_: rdns += _der(0x31, _der(0x30, _der_oid("2.5.4.10") + _der(0x0C, o_.encode())))
+        return _der(0x30, rdns + _der(0x31, _der(0x30, _der_oid("2.5.4.3") + _der(0x0C, cn_.encode()))))
+    alg = _der(0x30, _der_oid(sig) + (_der(0x05, b"") if "113549" in sig else b""))
+    if key == "rsa":
+        rsa = _der(0x30, _der(0x02, b"\x00" + ((1 << 2047) | 12345).to_bytes(256, "big")) + _der(0x02, b"\x01\x00\x01"))
+        spki = _der(0x30, _der(0x30, _der_oid("1.2.840.113549.1.1.1") + _der(0x05, b"")) + _der(0x03, b"\x00" + rsa))
+    else:
+        spki = _der(0x30, _der(0x30, _der_oid("1.2.840.10045.2.1") + _der_oid("1.2.840.10045.3.1.7")) + _der(0x03, b"\x00\x04" + b"\x11" * 64))
+    ext = lambda oid, body, critical=False: _der(0x30, _der_oid(oid) + (_der(0x01, b"\xff") if critical else b"") + _der(0x04, body))
+    exts = [ext("2.5.29.17", _der(0x30, _der(0x82, b"example.test") + _der(0x82, b"*.cdn.other.test") + _der(0x87, b"\x7f\x00\x00\x01"))),
+            ext("2.5.29.19", _der(0x30, b""), True),
+            ext("2.5.29.37", _der(0x30, _der_oid("1.3.6.1.5.5.7.3.1") + _der_oid("1.3.6.1.5.5.7.3.2"))),
+            ext("1.3.6.1.5.5.7.1.1", _der(0x30, _der(0x30, _der_oid("1.3.6.1.5.5.7.48.1") + _der(0x86, b"http://ocsp.example.test"))
+                                                + _der(0x30, _der_oid("1.3.6.1.5.5.7.48.2") + _der(0x86, b"http://ca.example.test/ca.der")))),
+            ext("2.5.29.31", _der(0x30, _der(0x30, _der(0xA0, _der(0xA0, _der(0x86, b"http://crl.example.test/x.crl")))))),
+            ext("1.3.6.1.5.5.7.1.24", _der(0x30, _der(0x02, b"\x05"))),
+            ext("1.3.6.1.4.1.11129.2.4.2", _der(0x04, b"\x00\x0c" + b"\x00\x04abcd" + b"\x00\x04efgh")),
+            ext("2.5.29.32", _der(0x30, _der(0x30, _der_oid("2.23.140.1.2.1"))))]
+    tbs = _der(0x30, _der(0xA0, _der(0x02, b"\x02")) + _der(0x02, b"\x01\x23\x45") + alg + name(issuer_cn or cn, None if issuer_cn else o)
+               + _der(0x30, _der(0x17, b"240101000000Z") + _der(0x18, b"20991231235959Z")) + name(cn, o) + spki + _der(0xA3, _der(0x30, b"".join(exts))))
+    return _der(0x30, tbs + alg + _der(0x03, b"\x00" + b"\x55" * 64))
+
+
+class _ChunkSock:
+    def __init__(self, data, size): self.data, self.size = data, size
+    def recv(self, n):
+        out, self.data = self.data[:min(n, self.size)], self.data[min(n, self.size):]
+        return out
+
+
+class TestTlsDeep(unittest.TestCase):
+    """The TLS check: certificate reader, raw ClientHellos, answer parsing, JARM, and local servers end to end."""
+
+    def test_certificate_reader(self):
+        c = dork.x509_info(fake_cert())
+        self.assertNotIn("error", c)
+        self.assertEqual((c["version"], c["serial"], c["cn"], c["o"]), (3, "12345", "example.test", "Example Ltd"))
+        self.assertEqual(c["subject_dn"], "C=HU, O=Example Ltd, CN=example.test")
+        self.assertEqual((c["key"], c["key_bits"], c["signature"]), ("RSA 2048 bit", 2048, "sha256WithRSAEncryption"))
+        self.assertEqual((c["not_before"], c["not_after"]), ("2024-01-01 00:00:00 UTC", "2099-12-31 23:59:59 UTC"))
+        self.assertEqual((c["san_dns"], c["san_ip"]), (["example.test", "*.cdn.other.test"], ["127.0.0.1"]))
+        self.assertTrue(c["self_signed"]); self.assertFalse(c["ca"]); self.assertTrue(c["must_staple"])
+        self.assertEqual((c["usage"], c["ocsp"], c["ca_issuers"], c["crl"], c["sct"]),
+                         (["server", "client"], ["http://ocsp.example.test"], ["http://ca.example.test/ca.der"], ["http://crl.example.test/x.crl"], 2))
+        self.assertTrue(c["validation"].startswith("DV"))
+        e = dork.x509_info(fake_cert(key="ec", sig="1.2.840.10045.4.3.2", issuer_cn="Some CA"))
+        self.assertEqual((e["key"], e["signature"], e["self_signed"], e["issuer_dn"]), ("EC P-256", "ecdsa-with-SHA256", False, "C=HU, CN=Some CA"))
+        for bad in (b"", b"\x30", b"\x30\x03\x02\x01\x00", b"not a certificate at all", None):
+            self.assertIn("error", dork.x509_info(bad))
+
+    def test_certificate_reader_never_raises(self):
+        import random
+        rnd, base = random.Random(5), fake_cert()
+        for _ in range(3000):
+            m = bytearray(base)
+            for _f in range(rnd.randint(1, 6)): m[rnd.randrange(len(m))] = rnd.randrange(256)
+            if rnd.random() < 0.3: m = m[:rnd.randrange(len(m))]
+            r = dork.x509_info(bytes(m))
+            self.assertIsInstance(r, dict)
+            json.dumps(r)
+
+    def test_client_hello(self):
+        legacy = [s for s in dork._TLS_SUITES if s >> 8 != 0x13]
+        h = dork._tls_hello("example.com", 0x0303, legacy)
+        self.assertEqual((h[0], h[1:3], int.from_bytes(h[3:5], "big")), (22, b"\x03\x01", len(h) - 5))
+        self.assertEqual((h[5], len(h) - 5), (1, 512))                 # padded past the 256-511 byte range (RFC 7685)
+        body = h[9:]
+        self.assertEqual(body[:2], b"\x03\x03")
+        i = 35 + body[34]
+        n = int.from_bytes(body[i:i + 2], "big")
+        self.assertEqual([int.from_bytes(body[i + 2 + k:i + 4 + k], "big") for k in range(0, n, 2)], legacy)
+        i += 2 + n + 2                                                  # suites, then one compression method (null)
+        exts, end = {}, i + 2 + int.from_bytes(body[i:i + 2], "big")
+        i += 2
+        while i < end:
+            t, ln = int.from_bytes(body[i:i + 2], "big"), int.from_bytes(body[i + 2:i + 4], "big")
+            exts[t] = body[i + 4:i + 4 + ln]
+            i += 4 + ln
+        self.assertEqual(end, len(body))
+        self.assertIn(b"example.com", exts[0])
+        self.assertEqual(set(exts) & {0x2B, 0x33}, set())               # no TLS 1.3 extensions in a TLS 1.2 hello
+        self.assertIn(13, exts)                                         # signature_algorithms
+        t13 = dork._tls_hello("example.com", 0x0304, [0x1301, 0x1302])
+        self.assertIn(b"\x00\x2b\x00\x03\x02\x03\x04", t13)              # supported_versions: TLS 1.3 only
+        self.assertIn(b"\x00\x33\x00\x26\x00\x24\x00\x1d\x00\x20", t13)  # an x25519 key share
+        s3 = dork._tls_hello("example.com", 0x0300, [0x002F, 0x000A])
+        self.assertEqual((s3[1:3], s3[9:11]), (b"\x03\x00", b"\x03\x00"))
+        self.assertTrue(s3.endswith(b"\x00\x2f\x00\x0a\x01\x00"))      # SSL 3.0: no extensions at all
+        self.assertNotIn(b"127.0.0.1", dork._tls_hello("127.0.0.1", 0x0303, [0x002F]))   # no SNI for an address
+
+    def test_server_answers(self):
+        import hashlib
+
+        def sh(cipher=0xC02F, version=b"\x03\x03", exts=b"", rnd=b"\x11" * 32):
+            return version + rnd + b"\x20" + b"\x22" * 32 + cipher.to_bytes(2, "big") + b"\x00" + len(exts).to_bytes(2, "big") + exts
+        r = dork._tls_server_hello(sh(exts=b"\xff\x01\x00\x01\x00\x00\x05\x00\x00"))
+        self.assertEqual((r["version"], r["cipher"], r["reneg"], r["ocsp"], r["hrr"]), (0x0303, 0xC02F, True, True, False))
+        r = dork._tls_server_hello(sh(0x1302, exts=b"\x00\x2b\x00\x02\x03\x04", rnd=hashlib.sha256(b"HelloRetryRequest").digest()))
+        self.assertEqual((r["version"], r["hrr"], r["reneg"]), (0x0304, True, False))
+        self.assertIn("odd", dork._tls_server_hello(b"\x03\x03\x00"))
+        # a ServerHello and a Certificate split over tiny records and tiny reads still give the whole chain
+        cert = fake_cert()
+        certs = len(cert).to_bytes(3, "big") + cert
+        flight = (b"\x02" + len(sh()).to_bytes(3, "big") + sh() + b"\x0b" + (len(certs) + 3).to_bytes(3, "big")
+                  + (len(certs)).to_bytes(3, "big") + certs + b"\x0e\x00\x00\x00")
+        recs = b"".join(b"\x16\x03\x03" + len(flight[k:k + 7]).to_bytes(2, "big") + flight[k:k + 7] for k in range(0, len(flight), 7))
+        a = dork._tls_read_answer(_ChunkSock(recs, 3), True, time.monotonic() + 5)
+        self.assertEqual((a["version"], a["cipher"], a["chain"]), (0x0303, 0xC02F, [cert]))
+        self.assertEqual(dork._tls_read_answer(_ChunkSock(b"\x15\x03\x03\x00\x02\x02\x46", 100), True, time.monotonic() + 5), {"alert": 70})
+        self.assertEqual(dork._tls_read_answer(_ChunkSock(b"", 100), False, time.monotonic() + 5), {"closed": True})
+        self.assertIn("odd", dork._tls_read_answer(_ChunkSock(b"HTTP/1.1 400 Bad Request\r\n\r\n", 100), False, time.monotonic() + 5))
+        v = dork._tls_verdict
+        self.assertEqual(v({"version": 0x0303, "cipher": 0xC02F}, 0x0303), (True, "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"))
+        self.assertEqual(v({"version": 0x0303, "cipher": 0xC02F}, 0x0301), (False, "answered with TLS 1.2 instead"))
+        self.assertEqual(v({"version": 0x0303, "cipher": 0x0005}, None, [0x0004]), (False, "picked TLS_RSA_WITH_RC4_128_SHA, which was not offered"))
+        self.assertEqual(v({"alert": 40}), (False, "refused (alert: handshake_failure)"))
+        self.assertEqual(v({"closed": True}), (False, "closed the connection"))
+        self.assertEqual(v({"timeout": True})[0], None)
+        self.assertEqual(v({"error": "refused"})[0], None)
+
+    def test_cipher_families(self):
+        fam = dork._tls_family
+        self.assertEqual(fam("TLS_RSA_WITH_NULL_SHA"), {"null", "nofs"})
+        self.assertEqual(fam("TLS_DH_anon_WITH_RC4_128_MD5"), {"anon", "rc4"})
+        self.assertEqual(fam("TLS_RSA_EXPORT_WITH_DES40_CBC_SHA"), {"export", "des", "nofs"})
+        self.assertEqual(fam("TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA"), {"des"})
+        self.assertEqual(fam("TLS_ECDH_RSA_WITH_AES_128_GCM_SHA256"), {"nofs"})
+        for good in ("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "TLS_DHE_RSA_WITH_AES_256_CBC_SHA", "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256"):
+            self.assertEqual(fam(good), set(), good)
+        for key, *_ in dork._TLS_WEAK:                                   # every family can actually be offered
+            self.assertTrue(any(key in fam(n) for s, n in dork._TLS_SUITES.items() if s >> 8 != 0x13), key)
+        self.assertEqual(len(set(dork._TLS_SUITES.values())), len(dork._TLS_SUITES))
+
+    def test_jarm_building_blocks(self):
+        m = dork._jarm_mung
+        self.assertEqual(m([1, 2, 3, 4, 5], "REVERSE"), [5, 4, 3, 2, 1])
+        self.assertEqual((m([1, 2, 3, 4, 5], "BOTTOM_HALF"), m([1, 2, 3, 4, 5, 6], "BOTTOM_HALF")), ([4, 5], [4, 5, 6]))
+        self.assertEqual((m([1, 2, 3, 4, 5], "TOP_HALF"), m([1, 2, 3, 4, 5, 6], "TOP_HALF")), ([3, 2, 1], [3, 2, 1]))
+        self.assertEqual((m([1, 2, 3, 4, 5], "MIDDLE_OUT"), m([1, 2, 3, 4, 5, 6], "MIDDLE_OUT")), ([3, 4, 2, 5, 1], [4, 3, 5, 2, 6, 1]))
+        self.assertEqual((len(dork._JARM_ALL), len(dork._JARM_NO13), len(dork._JARM_IDX)), (69, 64, 69))
+        # the cipher indexes behind the reference README's published values (2ad… salesforce.com, 27d40d… google.com)
+        self.assertEqual([dork._JARM_IDX[i - 1] for i in (0x2A, 0x42, 0x27, 0x40, 0x29, 0x1D, 0x43)],
+                         ["c030", "1302", "c02b", "cca9", "c02f", "c009", "1303"])
+        hellos = [dork._jarm_hello("example.com", p, rnd=lambda n: b"\x00" * n, grease=lambda: b"\x0a\x0a") for p in dork._JARM_PROBES]
+        for h, p in zip(hellos, dork._JARM_PROBES):
+            self.assertEqual(int.from_bytes(h[3:5], "big"), len(h) - 5)
+            self.assertEqual(h[1:3], {"TLS_1.3": b"\x03\x01", "TLS_1.2": b"\x03\x03", "TLS_1.1": b"\x03\x02"}[p[0]])
+            self.assertEqual(b"\x00\x2b" in h[-40:], p[0] == "TLS_1.3" or p[5] == "1.2_SUPPORT")
+            has_versions = p[0] == "TLS_1.3" or p[5] == "1.2_SUPPORT"
+            self.assertEqual(h.count(b"\x0a\x0a"), (3 + has_versions) if p[3] else 0)   # GREASE: suites, extensions, key share (+ versions)
+        self.assertTrue(hellos[0].endswith(b"\x00\x2b\x00\x07\x06\x03\x03\x03\x02\x03\x01"))   # 1.2 support, reversed
+        self.assertIn(b"\x02hq\x03h2c\x02h2", hellos[0])                  # ALPN reversed in the first probe
+        self.assertNotIn(b"http/1.1", hellos[3])                          # the rare-ALPN probe
+        import hashlib
+        self.assertEqual(hashlib.sha256(b"".join(hellos)).hexdigest()[:16], "6082ace2bc5ade01")   # regression pin for the exact bytes
+
+    def test_jarm_reading_and_hash(self):
+        import hashlib
+
+        def record(exts, cipher=b"\xc0\x2f", tail=b""):
+            body = b"\x03\x03" + b"\x11" * 32 + b"\x20" + b"\x22" * 32 + cipher + b"\x00" + (len(exts).to_bytes(2, "big") + exts if exts is not None else b"")
+            hs = b"\x02" + len(body).to_bytes(3, "big") + body
+            return b"\x16\x03\x03" + len(hs).to_bytes(2, "big") + hs + tail
+        exts = b"\xff\x01\x00\x01\x00" + b"\x00\x0b\x00\x02\x01\x00" + b"\x00\x10\x00\x05\x00\x03\x02h2" + b"\x00\x17\x00\x00"
+        r = dork._jarm_read
+        self.assertEqual(r(record(exts)), "c02f|0303|h2|ff01-000b-0010-0017")
+        self.assertEqual(r(record(None, tail=b"\x16\x03\x03\x00\x10\x0b\x00")), "c02f|0303||")   # no extensions block
+        self.assertEqual(r(record(b"\x00\x10\x00\x00")), "|||")          # empty ALPN: the reference fails on it, so "|||"
+        for nothing in (None, b"", b"\x15\x03\x03\x00\x02\x02\x28", b"\x17\x03\x03", record(exts)[:40]):
+            self.assertEqual(r(nothing), "|||")
+        self.assertEqual(r(record(exts)[:77]), "c0|0303||")             # cut inside the cipher: "|" for the extensions
+        h = dork._jarm_hash
+        self.assertEqual(h(",".join(["|||"] * 10)), "0" * 62)
+        raw = "c02f|0303|h2|ff01-000b-0010-0017," + ",".join(["|||"] * 8) + ",abcd|0302||"
+        self.assertEqual(h(raw), "29d" + "000" * 8 + "46c" + hashlib.sha256(b"h2ff01-000b-0010-0017").hexdigest()[:32])
+
+    @unittest.skipUnless(shutil.which("openssl"), "openssl not installed")
+    def test_local_servers_end_to_end(self):
+        import socket, ssl, threading
+        d = tempfile.mkdtemp()
+        key, crt = os.path.join(d, "k.pem"), os.path.join(d, "c.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt, "-days", "20",
+                        "-subj", "/C=AU/ST=Some-State/O=Internet Widgits Pty Ltd/CN=localhost",
+                        "-addext", "subjectAltName=DNS:localhost,DNS:www.example.test"], check=True, capture_output=True)
+        servers = []
+
+        def serve(ciphers, lo=ssl.TLSVersion.TLSv1_2, hi=None):
+            ls = socket.socket()
+            ls.bind(("127.0.0.1", 0)); ls.listen(64)
+            servers.append(ls)
+
+            def handle(c):
+                try:
+                    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                    if ciphers: ctx.set_ciphers(ciphers)
+                    ctx.load_cert_chain(crt, key)
+                    ctx.minimum_version = lo
+                    if hi: ctx.maximum_version = hi
+                    c.settimeout(5)
+                    with ctx.wrap_socket(c, server_side=True) as t: t.recv(1)
+                except Exception:
+                    pass
+                finally:
+                    c.close()
+
+            def loop():
+                while True:
+                    try: c, _ = ls.accept()
+                    except OSError: return
+                    threading.Thread(target=handle, args=(c,), daemon=True).start()
+            threading.Thread(target=loop, daemon=True).start()
+            return ls.getsockname()[1]
+        try:
+            port = serve("ECDHE+AESGCM:ECDHE+CHACHA20")
+            r = dork.tls_info("localhost", port, timeout=5, allow_private=True)
+            acc = {p["version"]: p["accepted"] for p in r["protocols"]}
+            self.assertEqual(acc, {"SSL 3.0": False, "TLS 1.0": False, "TLS 1.1": False, "TLS 1.2": True, "TLS 1.3": True})
+            self.assertEqual({w["key"]: w["accepted"] for w in r["weak"]}, {k: False for k, *_ in dork._TLS_WEAK})
+            self.assertFalse(r["verified"]); self.assertIn("self", r["verify_error"])
+            self.assertEqual((r["cert"]["cn"], r["cert"]["key"], len(r["chain"]), r["secure_renegotiation"]), ("localhost", "RSA 2048 bit", 1, True))
+            self.assertEqual(r["other_domains"], ["www.example.test"])
+            titles = [f["title"] for f in r["findings"]]
+            self.assertEqual(titles[0], "The certificate is not trusted")
+            self.assertIn("Default or placeholder certificate", titles)
+            self.assertNotIn("No TLS 1.3", titles)
+            self.assertRegex(r["jarm"], r"^[0-9a-f]{62}$")
+            self.assertEqual(dork.jarm_fingerprint("127.0.0.1", port)["jarm"], r["jarm"])     # the same answer twice
+            self.assertTrue(any("ssl.jarm" in u for _, u in r["links"]))
+            # an old-style server: static RSA only, TLS 1.2 at most
+            port2 = serve("AES128-SHA", hi=ssl.TLSVersion.TLSv1_2)
+            r2 = dork.tls_info("localhost", port2, timeout=5, allow_private=True)
+            acc2 = {p["version"]: p["accepted"] for p in r2["protocols"]}
+            self.assertEqual((acc2["TLS 1.2"], acc2["TLS 1.3"]), (True, False))
+            nofs = next(w for w in r2["weak"] if w["key"] == "nofs")
+            self.assertEqual((nofs["accepted"], nofs["detail"]), (True, "TLS_RSA_WITH_AES_128_CBC_SHA"))
+            t2 = [f["title"] for f in r2["findings"]]
+            self.assertIn("No TLS 1.3", t2)
+            self.assertIn("Accepts key exchange without forward secrecy (static RSA or ECDH)", t2)
+            self.assertNotEqual(r2["jarm"], r["jarm"])
+            if "AES128-SHA" not in [c["name"] for c in ssl.create_default_context().get_ciphers()]:
+                self.assertIn("A strict modern client cannot connect", t2)
+            # a port that is not TLS at all
+            ls = socket.socket(); ls.bind(("127.0.0.1", 0)); ls.listen(8); servers.append(ls)
+            threading.Thread(target=lambda: [ls.accept()[0].close() for _ in range(40)], daemon=True).start()
+            self.assertIn("error", dork.tls_info("localhost", ls.getsockname()[1], timeout=3, allow_private=True))
+            self.assertEqual(dork.jarm_fingerprint("127.0.0.1", ls.getsockname()[1])["jarm"], "0" * 62)
+        finally:
+            for ls in servers: ls.close()
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_page_and_cli(self):
+        page = dork.WEB_PAGE
+        for needle in ("function renderTls(d, out)", "Weak cipher families", "JARM fingerprint", "Chain as the server sends it",
+                       "about 20 short TLS hellos"):
+            self.assertIn(needle, page)
 
 
 class TestFuzzFinds(unittest.TestCase):

@@ -803,7 +803,7 @@ def action_help():
         ("--idtime <ID|link>", "creation time from a Discord / X / Instagram / TikTok ID"),
         ("--textinspect <text|->", "invisible characters, look-alike letters, hidden text, punycode"),
         ("--takeover <domain>", "subdomain takeover: dangling CNAME across all active subdomains"),
-        ("--tls <host>", "TLS certificate: issuer, expiry, cipher, other domains on it"),
+        ("--tls <host>", "TLS: the certificate, accepted TLS versions and weak ciphers, JARM, other domains on it"),
         ("--favicon <url>", "favicon fingerprint (mmh3): the same icon on other servers"),
         ("--emailcheck <address>", "e-mail address: MX, accepts mail, disposable, role, Gravatar, searches"),
         ("--puzzle <text|-> [--key K]", "puzzle lab: encodings, Caesar, Atbash, Vigenère cracking, XOR, runes, PGP"),
@@ -6155,53 +6155,879 @@ def takeover_check(host: str, timeout: float = 8.0) -> Optional[dict]:
 
 
 # ── TLS certificate: who issued it and which other names share it ──
-def tls_info(host: str, port: int = 443, timeout: float = 8.0, allow_private: bool = False) -> dict:
-    import socket, ssl, datetime, hashlib
+def _tls_client(verify: bool, permissive: bool):
+    """The ordinary client (current defaults), or one that accepts anything an old server may still speak."""
+    import ssl, warnings
+    if not permissive: return _wc_tls(verify)
+    ctx = ssl.create_default_context() if verify else ssl._create_unverified_context()
     try:
-        raw = socket.create_connection((host, port), timeout=timeout) if allow_private else _pinned_socket(host, port, timeout)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1
+    except (ValueError, AttributeError):
+        pass
+    for spec in ("ALL:COMPLEMENTOFALL:@SECLEVEL=0", "ALL:COMPLEMENTOFALL", "ALL"):
+        try:
+            ctx.set_ciphers(spec)
+            break
+        except ssl.SSLError:
+            continue
+    return ctx
+
+
+def tls_info(host: str, port: int = 443, timeout: float = 8.0, allow_private: bool = False, deep: bool = True) -> dict:
+    """The certificate and the negotiated connection; with deep=True also which protocol versions and weak
+    cipher families the server accepts, the chain it sends, its JARM fingerprint and a list of findings."""
+    import socket, ssl, hashlib
+    connect = lambda: socket.create_connection((host, port), timeout=timeout) if allow_private else _pinned_socket(host, port, timeout)
+    try:
+        first = connect()
     except OSError as e:
         return {"error": f"Can't be reached: {e}"}
-    verified, verr = True, None
     try:
-        with raw as sock:
-            with _wc_tls().wrap_socket(sock, server_hostname=host) as s:
-                cert, der, ver, ciph = s.getpeercert(), s.getpeercert(binary_form=True), s.version(), s.cipher()
+        peer = first.getpeername()[0]
+    except OSError:
+        peer = None
+
+    def handshake(verify: bool, permissive: bool, sock=None):
+        with (sock or connect()) as raw:
+            with _tls_client(verify, permissive).wrap_socket(raw, server_hostname=host) as s:
+                return s.getpeercert(binary_form=True), s.version(), s.cipher()
+    der = ver = ciph = None
+    verified, verr, strict_err, last_err = False, None, None, None
+    try:
+        der, ver, ciph = handshake(True, False, first)
+        verified = True
     except ssl.SSLCertVerificationError as e:
-        verified, verr = False, e.verify_message or str(e)
+        verr = e.verify_message or str(e)
         try:
-            raw = socket.create_connection((host, port), timeout=timeout) if allow_private else _pinned_socket(host, port, timeout)
-            with raw as sock:
-                with _wc_tls(False).wrap_socket(sock, server_hostname=host) as s:
-                    der, ver, ciph = s.getpeercert(binary_form=True), s.version(), s.cipher()
-            cert = None
+            der, ver, ciph = handshake(False, False)
         except (OSError, ssl.SSLError) as e2:
-            return {"error": f"TLS error: {e2}"}
+            strict_err = str(e2)
     except (OSError, ssl.SSLError) as e:
-        return {"error": f"TLS error: {e}"}
-    out = {"host": host, "port": port, "verified": verified, "verify_error": verr, "version": ver,
+        strict_err = str(e)
+    if der is None:                       # a strict modern client could not connect: try once more, accepting old settings
+        for verify in ((True, False) if verr is None else (False,)):
+            try:
+                der, ver, ciph = handshake(verify, True)
+                verified = verify
+                break
+            except ssl.SSLCertVerificationError as e:
+                verr = e.verify_message or str(e)
+            except (OSError, ssl.SSLError) as e:
+                last_err = str(e)
+                break
+    if der is None and not (deep and peer):
+        return {"error": f"TLS error: {strict_err or last_err}"}
+    deep_res = _tls_deep(host, peer, port, min(timeout, 6.0)) if deep and peer else {}
+    if der is None:                       # no handshake completed at all: the certificate as the server sent it in the clear
+        raw_chain = deep_res.pop("chain_der", None) or []
+        if not raw_chain:
+            return {"error": f"TLS error: {strict_err or last_err}"}
+        der = raw_chain[0]
+        best = next((p for p in reversed(deep_res.get("protocols") or []) if p["accepted"]), None)
+        ver = {"SSL 3.0": "SSLv3", "TLS 1.0": "TLSv1", "TLS 1.1": "TLSv1.1", "TLS 1.2": "TLSv1.2", "TLS 1.3": "TLSv1.3"}.get(best["version"]) if best else None
+        ciph = (best["detail"], None, None) if best else None
+        verr = verr or "not checked: no ordinary TLS client could finish the handshake"
+    deep_res.pop("chain_der", None)
+    out = {"host": host, "port": port, "ip": peer, "verified": verified, "verify_error": verr, "version": ver,
            "cipher": ciph[0] if ciph else None, "bits": ciph[2] if ciph else None,
            "sha256": hashlib.sha256(der).hexdigest() if der else None, "sans": [], "subject": None, "issuer": None,
-           "not_before": None, "not_after": None, "days_left": None}
-    if cert:
-        flat = lambda seq: {k: v for part in seq or () for k, v in part}
-        out["subject"] = flat(cert.get("subject")).get("commonName")
-        iss = flat(cert.get("issuer"))
-        out["issuer"] = " / ".join(x for x in (iss.get("organizationName"), iss.get("commonName")) if x) or None
-        out["sans"] = [v for k, v in cert.get("subjectAltName", ()) if k in ("DNS", "IP Address")][:200]
-        out["not_before"] = cert.get("notBefore"); out["not_after"] = cert.get("notAfter")
-        try:
-            end = datetime.datetime.fromtimestamp(ssl.cert_time_to_seconds(cert["notAfter"]), datetime.timezone.utc)
-            out["days_left"] = (end - datetime.datetime.now(datetime.timezone.utc)).days
-        except (KeyError, ValueError):
-            pass
+           "not_before": None, "not_after": None, "days_left": None, "cert": None, "strict_error": strict_err}
+    c = x509_info(der) if der else {"error": "no certificate"}
+    if "error" not in c:                  # read from the certificate itself, so an untrusted one is shown too
+        out["cert"] = c
+        out["subject"] = c["cn"]
+        out["issuer"] = " / ".join(x for x in (c["issuer_o"], c["issuer_cn"]) if x) or None
+        out["sans"] = (c["san_dns"] + c["san_ip"])[:200]
+        out["not_before"], out["not_after"], out["days_left"] = c["not_before"], c["not_after"], c["days_left"]
     root = host[4:] if host.startswith("www.") else host
     out["other_domains"] = sorted({s.lstrip("*.") for s in out["sans"] if not (s.lstrip("*.") == root or s.lstrip("*.").endswith("." + root))})[:100]
     if out["sha256"]:
         out["links"] = [("crt.sh (this certificate)", f"https://crt.sh/?q={out['sha256']}"),
                         ("Censys (same certificate on other servers)", f"https://search.censys.io/search?resource=hosts&q=services.tls.certificates.leaf_data.fingerprint%3A{out['sha256']}"),
                         ("Shodan", f"https://www.shodan.io/search?query=ssl.cert.fingerprint%3A{out['sha256']}")]
+    if deep_res:
+        out.update(deep_res)
+        seen = {"TLSv1": "TLS 1.0", "TLSv1.1": "TLS 1.1", "TLSv1.2": "TLS 1.2", "TLSv1.3": "TLS 1.3"}.get(ver or "")
+        for p in out["protocols"]:            # the ordinary handshake already proved this one
+            if p["version"] == seen and not p["accepted"]:
+                p["accepted"], p["detail"] = True, f"{out['cipher']} (in the ordinary handshake; the probe got: {p['detail']})"
+        if out.get("jarm") and out["jarm"] != "0" * 62:
+            out["links"] = out.get("links", []) + [
+                ("Shodan: servers with the same JARM", f"https://www.shodan.io/search?query=ssl.jarm%3A{out['jarm']}"),
+                ("Censys: servers with the same JARM", f"https://search.censys.io/search?resource=hosts&q=services.jarm.fingerprint%3A{out['jarm']}")]
+        out["findings"] = _tls_findings(out)
     return out
 
+
+# ── reading a certificate without trusting it (DER / X.509) ──
+_X509_ATTR = {"2.5.4.3": "CN", "2.5.4.6": "C", "2.5.4.7": "L", "2.5.4.8": "ST", "2.5.4.10": "O", "2.5.4.11": "OU",
+              "2.5.4.5": "serialNumber", "2.5.4.9": "street", "2.5.4.17": "postalCode", "2.5.4.15": "businessCategory",
+              "2.5.4.97": "organizationIdentifier", "2.5.4.4": "SN", "2.5.4.42": "GN", "2.5.4.12": "title",
+              "1.2.840.113549.1.9.1": "emailAddress", "0.9.2342.19200300.100.1.25": "DC", "0.9.2342.19200300.100.1.1": "UID",
+              "1.3.6.1.4.1.311.60.2.1.3": "jurisdictionC", "1.3.6.1.4.1.311.60.2.1.2": "jurisdictionST"}
+_X509_SIG = {"1.2.840.113549.1.1.4": "md5WithRSAEncryption", "1.2.840.113549.1.1.5": "sha1WithRSAEncryption",
+             "1.2.840.113549.1.1.14": "sha224WithRSAEncryption", "1.2.840.113549.1.1.11": "sha256WithRSAEncryption",
+             "1.2.840.113549.1.1.12": "sha384WithRSAEncryption", "1.2.840.113549.1.1.13": "sha512WithRSAEncryption",
+             "1.2.840.113549.1.1.10": "RSASSA-PSS", "1.2.840.10045.4.1": "ecdsa-with-SHA1", "1.2.840.10045.4.3.1": "ecdsa-with-SHA224",
+             "1.2.840.10045.4.3.2": "ecdsa-with-SHA256", "1.2.840.10045.4.3.3": "ecdsa-with-SHA384", "1.2.840.10045.4.3.4": "ecdsa-with-SHA512",
+             "1.3.101.112": "Ed25519", "1.3.101.113": "Ed448", "1.2.840.10040.4.3": "dsa-with-SHA1", "2.16.840.1.101.3.4.3.2": "dsa-with-SHA256",
+             "1.2.643.7.1.1.3.2": "GOST R 34.10-2012 (256 bit)", "1.2.643.7.1.1.3.3": "GOST R 34.10-2012 (512 bit)", "1.2.156.10197.1.501": "SM2 with SM3"}
+_X509_KEY = {"1.2.840.113549.1.1.1": "RSA", "1.2.840.113549.1.1.10": "RSA-PSS", "1.2.840.10045.2.1": "EC", "1.3.101.112": "Ed25519",
+             "1.3.101.113": "Ed448", "1.2.840.10040.4.1": "DSA", "1.2.643.7.1.1.1.1": "GOST 2012 (256 bit)", "1.2.643.7.1.1.1.2": "GOST 2012 (512 bit)"}
+_X509_CURVE = {"1.2.840.10045.3.1.7": ("P-256", 256), "1.3.132.0.34": ("P-384", 384), "1.3.132.0.35": ("P-521", 521),
+               "1.3.132.0.10": ("secp256k1", 256), "1.2.840.10045.3.1.1": ("P-192", 192), "1.3.132.0.33": ("P-224", 224),
+               "1.3.36.3.3.2.8.1.1.7": ("brainpoolP256r1", 256), "1.3.36.3.3.2.8.1.1.11": ("brainpoolP384r1", 384),
+               "1.3.36.3.3.2.8.1.1.13": ("brainpoolP512r1", 512), "1.2.156.10197.1.301": ("SM2", 256)}
+_X509_POLICY = {"2.23.140.1.1": "EV (extended validation: the organization was checked in depth)",
+                "2.23.140.1.2.1": "DV (domain validated: only control of the domain was checked)",
+                "2.23.140.1.2.2": "OV (organization validated: the company was checked)",
+                "2.23.140.1.2.3": "IV (individual validated: a person was checked)"}
+_X509_EKU = {"1.3.6.1.5.5.7.3.1": "server", "1.3.6.1.5.5.7.3.2": "client", "1.3.6.1.5.5.7.3.3": "code signing",
+             "1.3.6.1.5.5.7.3.4": "email", "1.3.6.1.5.5.7.3.8": "time stamping", "1.3.6.1.5.5.7.3.9": "OCSP signing",
+             "2.5.29.37.0": "any"}
+
+
+def _der_tlv(b: bytes, i: int, end: int):
+    """One DER element at b[i]: (tag, value start, value end)."""
+    if i + 2 > end: raise ValueError("truncated")
+    tag, n = b[i], b[i + 1]
+    i += 2
+    if tag & 0x1F == 0x1F: raise ValueError("unsupported tag")
+    if n & 0x80:
+        k = n & 0x7F
+        if not 1 <= k <= 4 or i + k > end: raise ValueError("bad length")
+        n = int.from_bytes(b[i:i + k], "big")
+        i += k
+    if i + n > end: raise ValueError("truncated")
+    return tag, i, i + n
+
+
+def _der_list(b: bytes, s: int, e: int, limit: int = 256) -> list:
+    out = []
+    while s < e and len(out) < limit:
+        t, vs, ve = _der_tlv(b, s, e)
+        out.append((t, vs, ve))
+        s = ve
+    return out
+
+
+def _der_oid(v: bytes) -> str:
+    if not v or len(v) > 64 or v[-1] & 0x80: raise ValueError("bad OID")
+    vals, x = [], 0
+    for c in v:
+        x = (x << 7) | (c & 0x7F)
+        if not c & 0x80:
+            vals.append(x)
+            x = 0
+    a = min(vals[0] // 40, 2)
+    return ".".join(map(str, [a, vals[0] - 40 * a] + vals[1:]))
+
+
+def _der_text(tag: int, v: bytes) -> str:
+    return v.decode({0x1E: "utf-16-be", 0x1C: "utf-32-be", 0x14: "latin-1"}.get(tag, "utf-8"), "replace")[:256]
+
+
+def _der_time(tag: int, v: bytes):
+    import datetime
+    m = re.fullmatch(r"(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)?(?:\.\d{1,9})?Z" if tag == 0x18 else r"(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)?Z",
+                     v.decode("ascii", "replace"), re.ASCII)
+    if tag not in (0x17, 0x18) or not m: raise ValueError("bad time")
+    y = int(m[1])
+    if tag == 0x17: y += 1900 if y >= 50 else 2000
+    return datetime.datetime(y, int(m[2]), int(m[3]), int(m[4]), int(m[5]), int(m[6] or 0), tzinfo=datetime.timezone.utc)
+
+
+def _x509_name(b: bytes, s: int, e: int) -> list:
+    out = []
+    for _t, rs, re_ in _der_list(b, s, e, 64):                   # RelativeDistinguishedName (SET)
+        for _t2, s2, e2 in _der_list(b, rs, re_, 16):            # AttributeTypeAndValue (SEQUENCE)
+            p = _der_list(b, s2, e2, 2)
+            if len(p) == 2 and p[0][0] == 0x06:
+                oid = _der_oid(b[p[0][1]:p[0][2]])
+                out.append([_X509_ATTR.get(oid, oid), _der_text(p[1][0], b[p[1][1]:p[1][2]])])
+    return out
+
+
+def _der_uris(b: bytes, s: int, e: int, depth: int = 0) -> list:
+    """Every URI ([6] GeneralName) nested inside an extension, e.g. the CRL distribution points."""
+    out = []
+    for t, vs, ve in _der_list(b, s, e, 64):
+        if t == 0x86: out.append(b[vs:ve].decode("ascii", "replace")[:300])
+        elif t & 0x20 and depth < 6: out += _der_uris(b, vs, ve, depth + 1)
+    return out[:10]
+
+
+def x509_info(der: bytes) -> dict:
+    """Read an X.509 certificate (DER) without trusting it: whom it names, who signed it, its key and dates."""
+    import datetime, hashlib, ipaddress
+    try:
+        b = bytes(der or b"")
+        t, s, e = _der_tlv(b, 0, len(b))
+        top = _der_list(b, s, e, 3)
+        if t != 0x30 or len(top) != 3 or top[0][0] != 0x30 or top[1][0] != 0x30: raise ValueError("not a certificate")
+        tbs = _der_list(b, top[0][1], top[0][2], 12)
+        version, k = 1, 0
+        if tbs and tbs[0][0] == 0xA0:
+            inner = _der_list(b, tbs[0][1], tbs[0][2], 1)
+            if inner and inner[0][0] == 0x02 and inner[0][2] - inner[0][1] <= 2:
+                version = int.from_bytes(b[inner[0][1]:inner[0][2]], "big") + 1
+            k = 1
+        serial, _alg, issuer, validity, subject, spki = tbs[k:k + 6]
+        if serial[0] != 0x02 or issuer[0] != 0x30 or subject[0] != 0x30 or validity[0] != 0x30 or spki[0] != 0x30:
+            raise ValueError("not a certificate")
+        sig_oid = _der_oid(b[slice(*_der_list(b, top[1][1], top[1][2], 1)[0][1:])])
+        times = _der_list(b, validity[1], validity[2], 2)
+        if len(times) != 2: raise ValueError("bad validity")
+        nb, na = (_der_time(x[0], b[x[1]:x[2]]) for x in times)
+        subj, iss = _x509_name(b, subject[1], subject[2]), _x509_name(b, issuer[1], issuer[2])
+        pick = lambda name, key: next((v for k2, v in reversed(name) if k2 == key), None)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        out = {"version": version, "serial": b[serial[1]:serial[2]].hex().lstrip("0") or "0",
+               "subject": subj, "issuer": iss, "subject_dn": ", ".join(f"{a}={v}" for a, v in subj),
+               "issuer_dn": ", ".join(f"{a}={v}" for a, v in iss), "cn": pick(subj, "CN"), "o": pick(subj, "O"),
+               "issuer_cn": pick(iss, "CN"), "issuer_o": pick(iss, "O"), "signature": _X509_SIG.get(sig_oid, sig_oid),
+               "not_before": nb.strftime("%Y-%m-%d %H:%M:%S UTC"), "not_after": na.strftime("%Y-%m-%d %H:%M:%S UTC"),
+               "not_before_iso": nb.isoformat(), "days_left": (na - now).days, "validity_days": (na - nb).days,
+               "self_signed": b[issuer[1]:issuer[2]] == b[subject[1]:subject[2]],
+               "key": None, "key_type": None, "key_bits": None, "san_dns": [], "san_ip": [], "san_email": [], "san_uri": [],
+               "ca": False, "validation": None, "usage": [], "ocsp": [], "ca_issuers": [], "crl": [], "sct": None,
+               "must_staple": False, "precert": False, "unreadable": [],
+               "sha256": hashlib.sha256(b[:e]).hexdigest(), "sha1": hashlib.sha1(b[:e]).hexdigest()}
+        alg, bits = _der_list(b, spki[1], spki[2], 2)
+        a = _der_list(b, alg[1], alg[2], 2)
+        kt = _X509_KEY.get(_der_oid(b[a[0][1]:a[0][2]]), _der_oid(b[a[0][1]:a[0][2]]))
+        out["key_type"] = kt
+        if kt in ("RSA", "RSA-PSS") and bits[0] == 0x03:
+            seq = _der_tlv(b, bits[1] + 1, bits[2])
+            n = _der_list(b, seq[1], seq[2], 2)[0]
+            out["key_bits"] = int.from_bytes(b[n[1]:n[2]], "big").bit_length()
+            out["key"] = f"{kt} {out['key_bits']} bit"
+        elif kt == "EC" and len(a) == 2 and a[1][0] == 0x06:
+            name, nbits = _X509_CURVE.get(_der_oid(b[a[1][1]:a[1][2]]), ("unknown curve", None))
+            out["key_bits"], out["key"] = nbits, f"EC {name}"
+        elif kt == "DSA" and len(a) == 2 and a[1][0] == 0x30:
+            p = _der_list(b, a[1][1], a[1][2], 1)[0]
+            out["key_bits"] = int.from_bytes(b[p[1]:p[2]], "big").bit_length()
+            out["key"] = f"DSA {out['key_bits']} bit"
+        else:
+            out["key"] = kt
+            out["key_bits"] = {"Ed25519": 256, "Ed448": 456}.get(kt)
+        ext = next((x for x in tbs[k + 6:] if x[0] == 0xA3), None)
+        if ext:
+            seq = _der_tlv(b, ext[1], ext[2])
+            for _t, xs, xe in _der_list(b, seq[1], seq[2], 64):
+                oid = "?"
+                try:
+                    p = _der_list(b, xs, xe, 3)
+                    oid = _der_oid(b[p[0][1]:p[0][2]])
+                    v = b[p[-1][1]:p[-1][2]]                        # the OCTET STRING with the extension's own DER
+                    if oid in ("2.5.29.17", "2.5.29.19", "2.5.29.32", "2.5.29.37", "1.3.6.1.5.5.7.1.1", "1.3.6.1.5.5.7.1.24"):
+                        vt, vs, ve = _der_tlv(v, 0, len(v))
+                        items = _der_list(v, vs, ve, 1000)
+                    if oid == "2.5.29.17":
+                        for gt, gs, ge in items:
+                            if gt == 0x82: out["san_dns"].append(v[gs:ge].decode("ascii", "replace")[:253])
+                            elif gt == 0x87 and ge - gs in (4, 16): out["san_ip"].append(str(ipaddress.ip_address(v[gs:ge])))
+                            elif gt == 0x81: out["san_email"].append(v[gs:ge].decode("ascii", "replace")[:254])
+                            elif gt == 0x86: out["san_uri"].append(v[gs:ge].decode("ascii", "replace")[:300])
+                        for key in ("san_dns", "san_ip", "san_email", "san_uri"): out[key] = out[key][:500]
+                    elif oid == "2.5.29.19":
+                        out["ca"] = bool(items and items[0][0] == 0x01 and items[0][2] > items[0][1] and v[items[0][1]])
+                    elif oid == "2.5.29.32":
+                        for _pt, ps, pe in items:
+                            po = _der_list(v, ps, pe, 1)
+                            if po and po[0][0] == 0x06:
+                                hit = _X509_POLICY.get(_der_oid(v[po[0][1]:po[0][2]]))
+                                if hit: out["validation"] = hit
+                    elif oid == "2.5.29.37":
+                        out["usage"] = [_X509_EKU.get(_der_oid(v[s2:e2]), _der_oid(v[s2:e2])) for t2, s2, e2 in items if t2 == 0x06][:12]
+                    elif oid == "1.3.6.1.5.5.7.1.1":
+                        for _at, as_, ae in items:
+                            ad = _der_list(v, as_, ae, 2)
+                            if len(ad) == 2 and ad[0][0] == 0x06 and ad[1][0] == 0x86:
+                                key = {"1.3.6.1.5.5.7.48.1": "ocsp", "1.3.6.1.5.5.7.48.2": "ca_issuers"}.get(_der_oid(v[ad[0][1]:ad[0][2]]))
+                                if key and len(out[key]) < 5: out[key].append(v[ad[1][1]:ad[1][2]].decode("ascii", "replace")[:300])
+                    elif oid == "1.3.6.1.5.5.7.1.24":
+                        out["must_staple"] = any(t2 == 0x02 and v[s2:e2] == b"\x05" for t2, s2, e2 in items)
+                    elif oid == "2.5.29.31":
+                        out["crl"] = _der_uris(v, 0, len(v))[:5]
+                    elif oid == "1.3.6.1.4.1.11129.2.4.2":           # embedded SCTs: OCTET STRING with a TLS-encoded list
+                        it, s2, e2 = _der_tlv(v, 0, len(v))
+                        lst, i, n = v[s2:e2], 2, 0
+                        end = min(len(lst), 2 + int.from_bytes(lst[:2], "big"))
+                        while i + 2 <= end and n < 50:
+                            i += 2 + int.from_bytes(lst[i:i + 2], "big")
+                            n += 1
+                        out["sct"] = n
+                    elif oid == "1.3.6.1.4.1.11129.2.4.3":
+                        out["precert"] = True
+                except (ValueError, IndexError):
+                    out["unreadable"].append(oid)
+        return out
+    except (ValueError, IndexError, TypeError) as ex:
+        return {"error": f"Unreadable certificate: {ex}"}
+
+
+# ── TLS deep check: protocol versions, weak cipher families, the chain, JARM ──
+# The probes send their own ClientHello and stop at the server's first answer (a ServerHello or an alert):
+# short, ordinary connections that do not depend on what this Python's OpenSSL can still offer (current
+# OpenSSL builds leave out RC4, 3DES and EXPORT suites, so ssl-module handshakes could not ask for them).
+_TLS_SUITES = {
+    0xC02F: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", 0xC030: "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+    0xC02B: "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", 0xC02C: "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+    0xCCA8: "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256", 0xCCA9: "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+    0xCCAA: "TLS_DHE_RSA_WITH_CHACHA20_POLY1305_SHA256", 0x009E: "TLS_DHE_RSA_WITH_AES_128_GCM_SHA256",
+    0x009F: "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384", 0x00A2: "TLS_DHE_DSS_WITH_AES_128_GCM_SHA256",
+    0x00A3: "TLS_DHE_DSS_WITH_AES_256_GCM_SHA384", 0xC0AC: "TLS_ECDHE_ECDSA_WITH_AES_128_CCM",
+    0xC0AD: "TLS_ECDHE_ECDSA_WITH_AES_256_CCM", 0xC0AE: "TLS_ECDHE_ECDSA_WITH_AES_128_CCM_8",
+    0xC0AF: "TLS_ECDHE_ECDSA_WITH_AES_256_CCM_8", 0xC09E: "TLS_DHE_RSA_WITH_AES_128_CCM", 0xC09F: "TLS_DHE_RSA_WITH_AES_256_CCM",
+    0xC0A2: "TLS_DHE_RSA_WITH_AES_128_CCM_8", 0xC0A3: "TLS_DHE_RSA_WITH_AES_256_CCM_8",
+    0xC05C: "TLS_ECDHE_ECDSA_WITH_ARIA_128_GCM_SHA256", 0xC05D: "TLS_ECDHE_ECDSA_WITH_ARIA_256_GCM_SHA384",
+    0xC060: "TLS_ECDHE_RSA_WITH_ARIA_128_GCM_SHA256", 0xC061: "TLS_ECDHE_RSA_WITH_ARIA_256_GCM_SHA384",
+    0xC052: "TLS_DHE_RSA_WITH_ARIA_128_GCM_SHA256", 0xC053: "TLS_DHE_RSA_WITH_ARIA_256_GCM_SHA384",
+    0xC023: "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256", 0xC024: "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384",
+    0xC027: "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256", 0xC028: "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384",
+    0xC009: "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA", 0xC00A: "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA",
+    0xC013: "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA", 0xC014: "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA",
+    0xC072: "TLS_ECDHE_ECDSA_WITH_CAMELLIA_128_CBC_SHA256", 0xC073: "TLS_ECDHE_ECDSA_WITH_CAMELLIA_256_CBC_SHA384",
+    0xC076: "TLS_ECDHE_RSA_WITH_CAMELLIA_128_CBC_SHA256", 0xC077: "TLS_ECDHE_RSA_WITH_CAMELLIA_256_CBC_SHA384",
+    0x0067: "TLS_DHE_RSA_WITH_AES_128_CBC_SHA256", 0x006B: "TLS_DHE_RSA_WITH_AES_256_CBC_SHA256",
+    0x0040: "TLS_DHE_DSS_WITH_AES_128_CBC_SHA256", 0x006A: "TLS_DHE_DSS_WITH_AES_256_CBC_SHA256",
+    0x0033: "TLS_DHE_RSA_WITH_AES_128_CBC_SHA", 0x0039: "TLS_DHE_RSA_WITH_AES_256_CBC_SHA",
+    0x0032: "TLS_DHE_DSS_WITH_AES_128_CBC_SHA", 0x0038: "TLS_DHE_DSS_WITH_AES_256_CBC_SHA",
+    0x00BE: "TLS_DHE_RSA_WITH_CAMELLIA_128_CBC_SHA256", 0x00C4: "TLS_DHE_RSA_WITH_CAMELLIA_256_CBC_SHA256",
+    0x0045: "TLS_DHE_RSA_WITH_CAMELLIA_128_CBC_SHA", 0x0088: "TLS_DHE_RSA_WITH_CAMELLIA_256_CBC_SHA",
+    0x0044: "TLS_DHE_DSS_WITH_CAMELLIA_128_CBC_SHA", 0x0087: "TLS_DHE_DSS_WITH_CAMELLIA_256_CBC_SHA",
+    0x009A: "TLS_DHE_RSA_WITH_SEED_CBC_SHA", 0xCC13: "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_OLD",
+    0xCC14: "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_OLD",
+    # without forward secrecy: static RSA / (EC)DH key exchange
+    0x009C: "TLS_RSA_WITH_AES_128_GCM_SHA256", 0x009D: "TLS_RSA_WITH_AES_256_GCM_SHA384", 0xC09C: "TLS_RSA_WITH_AES_128_CCM",
+    0xC09D: "TLS_RSA_WITH_AES_256_CCM", 0xC0A0: "TLS_RSA_WITH_AES_128_CCM_8", 0xC0A1: "TLS_RSA_WITH_AES_256_CCM_8",
+    0xC050: "TLS_RSA_WITH_ARIA_128_GCM_SHA256", 0xC051: "TLS_RSA_WITH_ARIA_256_GCM_SHA384",
+    0x003C: "TLS_RSA_WITH_AES_128_CBC_SHA256", 0x003D: "TLS_RSA_WITH_AES_256_CBC_SHA256", 0x002F: "TLS_RSA_WITH_AES_128_CBC_SHA",
+    0x0035: "TLS_RSA_WITH_AES_256_CBC_SHA", 0x00BA: "TLS_RSA_WITH_CAMELLIA_128_CBC_SHA256", 0x00C0: "TLS_RSA_WITH_CAMELLIA_256_CBC_SHA256",
+    0x0041: "TLS_RSA_WITH_CAMELLIA_128_CBC_SHA", 0x0084: "TLS_RSA_WITH_CAMELLIA_256_CBC_SHA", 0x0096: "TLS_RSA_WITH_SEED_CBC_SHA",
+    0x0007: "TLS_RSA_WITH_IDEA_CBC_SHA", 0xC004: "TLS_ECDH_ECDSA_WITH_AES_128_CBC_SHA", 0xC005: "TLS_ECDH_ECDSA_WITH_AES_256_CBC_SHA",
+    0xC00E: "TLS_ECDH_RSA_WITH_AES_128_CBC_SHA", 0xC00F: "TLS_ECDH_RSA_WITH_AES_256_CBC_SHA",
+    0xC025: "TLS_ECDH_ECDSA_WITH_AES_128_CBC_SHA256", 0xC026: "TLS_ECDH_ECDSA_WITH_AES_256_CBC_SHA384",
+    0xC029: "TLS_ECDH_RSA_WITH_AES_128_CBC_SHA256", 0xC02A: "TLS_ECDH_RSA_WITH_AES_256_CBC_SHA384",
+    0xC02D: "TLS_ECDH_ECDSA_WITH_AES_128_GCM_SHA256", 0xC02E: "TLS_ECDH_ECDSA_WITH_AES_256_GCM_SHA384",
+    0xC031: "TLS_ECDH_RSA_WITH_AES_128_GCM_SHA256", 0xC032: "TLS_ECDH_RSA_WITH_AES_256_GCM_SHA384",
+    # 3DES / DES (64-bit blocks)
+    0xC012: "TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA", 0xC008: "TLS_ECDHE_ECDSA_WITH_3DES_EDE_CBC_SHA",
+    0x0016: "TLS_DHE_RSA_WITH_3DES_EDE_CBC_SHA", 0x0013: "TLS_DHE_DSS_WITH_3DES_EDE_CBC_SHA", 0x000A: "TLS_RSA_WITH_3DES_EDE_CBC_SHA",
+    0xC003: "TLS_ECDH_ECDSA_WITH_3DES_EDE_CBC_SHA", 0xC00D: "TLS_ECDH_RSA_WITH_3DES_EDE_CBC_SHA",
+    0x000D: "TLS_DH_DSS_WITH_3DES_EDE_CBC_SHA", 0x0010: "TLS_DH_RSA_WITH_3DES_EDE_CBC_SHA", 0x0015: "TLS_DHE_RSA_WITH_DES_CBC_SHA",
+    0x0012: "TLS_DHE_DSS_WITH_DES_CBC_SHA", 0x0009: "TLS_RSA_WITH_DES_CBC_SHA", 0x000C: "TLS_DH_DSS_WITH_DES_CBC_SHA",
+    0x000F: "TLS_DH_RSA_WITH_DES_CBC_SHA",
+    # RC4
+    0xC011: "TLS_ECDHE_RSA_WITH_RC4_128_SHA", 0xC007: "TLS_ECDHE_ECDSA_WITH_RC4_128_SHA", 0x0005: "TLS_RSA_WITH_RC4_128_SHA",
+    0x0004: "TLS_RSA_WITH_RC4_128_MD5", 0xC002: "TLS_ECDH_ECDSA_WITH_RC4_128_SHA", 0xC00C: "TLS_ECDH_RSA_WITH_RC4_128_SHA",
+    # EXPORT grade
+    0x0003: "TLS_RSA_EXPORT_WITH_RC4_40_MD5", 0x0006: "TLS_RSA_EXPORT_WITH_RC2_CBC_40_MD5", 0x0008: "TLS_RSA_EXPORT_WITH_DES40_CBC_SHA",
+    0x000B: "TLS_DH_DSS_EXPORT_WITH_DES40_CBC_SHA", 0x000E: "TLS_DH_RSA_EXPORT_WITH_DES40_CBC_SHA",
+    0x0011: "TLS_DHE_DSS_EXPORT_WITH_DES40_CBC_SHA", 0x0014: "TLS_DHE_RSA_EXPORT_WITH_DES40_CBC_SHA",
+    0x0017: "TLS_DH_anon_EXPORT_WITH_RC4_40_MD5", 0x0019: "TLS_DH_anon_EXPORT_WITH_DES40_CBC_SHA",
+    # anonymous (no server authentication)
+    0x0034: "TLS_DH_anon_WITH_AES_128_CBC_SHA", 0x003A: "TLS_DH_anon_WITH_AES_256_CBC_SHA", 0x006C: "TLS_DH_anon_WITH_AES_128_CBC_SHA256",
+    0x006D: "TLS_DH_anon_WITH_AES_256_CBC_SHA256", 0x00A6: "TLS_DH_anon_WITH_AES_128_GCM_SHA256", 0x00A7: "TLS_DH_anon_WITH_AES_256_GCM_SHA384",
+    0x0046: "TLS_DH_anon_WITH_CAMELLIA_128_CBC_SHA", 0x0089: "TLS_DH_anon_WITH_CAMELLIA_256_CBC_SHA", 0x0018: "TLS_DH_anon_WITH_RC4_128_MD5",
+    0x001A: "TLS_DH_anon_WITH_DES_CBC_SHA", 0x001B: "TLS_DH_anon_WITH_3DES_EDE_CBC_SHA", 0xC018: "TLS_ECDH_anon_WITH_AES_128_CBC_SHA",
+    0xC019: "TLS_ECDH_anon_WITH_AES_256_CBC_SHA", 0xC016: "TLS_ECDH_anon_WITH_RC4_128_SHA", 0xC017: "TLS_ECDH_anon_WITH_3DES_EDE_CBC_SHA",
+    # no encryption at all
+    0x0001: "TLS_RSA_WITH_NULL_MD5", 0x0002: "TLS_RSA_WITH_NULL_SHA", 0x003B: "TLS_RSA_WITH_NULL_SHA256",
+    0xC006: "TLS_ECDHE_ECDSA_WITH_NULL_SHA", 0xC010: "TLS_ECDHE_RSA_WITH_NULL_SHA", 0xC001: "TLS_ECDH_ECDSA_WITH_NULL_SHA",
+    0xC00B: "TLS_ECDH_RSA_WITH_NULL_SHA", 0xC015: "TLS_ECDH_anon_WITH_NULL_SHA",
+    # TLS 1.3
+    0x1301: "TLS_AES_128_GCM_SHA256", 0x1302: "TLS_AES_256_GCM_SHA384", 0x1303: "TLS_CHACHA20_POLY1305_SHA256",
+    0x1304: "TLS_AES_128_CCM_SHA256", 0x1305: "TLS_AES_128_CCM_8_SHA256",
+}
+_TLS_VERSIONS = {0x0300: "SSL 3.0", 0x0301: "TLS 1.0", 0x0302: "TLS 1.1", 0x0303: "TLS 1.2", 0x0304: "TLS 1.3"}
+_TLS_ALERTS = {0: "close_notify", 10: "unexpected_message", 20: "bad_record_mac", 22: "record_overflow", 40: "handshake_failure",
+               42: "bad_certificate", 47: "illegal_parameter", 49: "access_denied", 50: "decode_error", 51: "decrypt_error",
+               70: "protocol_version", 71: "insufficient_security", 80: "internal_error", 86: "inappropriate_fallback",
+               90: "user_canceled", 109: "missing_extension", 110: "unsupported_extension", 112: "unrecognized_name",
+               120: "no_application_protocol"}
+_TLS_SIGALGS = (0x0403, 0x0503, 0x0603, 0x0807, 0x0808, 0x0804, 0x0805, 0x0806, 0x0809, 0x080A, 0x080B,
+                0x0401, 0x0501, 0x0601, 0x0303, 0x0301, 0x0302, 0x0203, 0x0201, 0x0202, 0x0402)
+# Weak families, worst first: (key, finding level, what the server accepts, why it matters, fix)
+_TLS_WEAK = (
+    ("null", "high", "Cipher suites without encryption (NULL)", "the traffic would travel in clear text",
+     "Remove NULL suites from the cipher list."),
+    ("anon", "high", "Anonymous cipher suites (no server authentication)", "anyone in the path can pose as the server",
+     "Remove anonymous (aNULL) suites from the cipher list."),
+    ("export", "high", "EXPORT-grade cipher suites", "40/56-bit 1990s export crypto (FREAK, Logjam), broken in hours",
+     "Remove EXPORT suites from the cipher list."),
+    ("rc4", "high", "RC4 cipher suites", "RC4 is broken and forbidden by RFC 7465",
+     "Remove RC4 from the cipher list."),
+    ("des", "medium", "3DES / DES cipher suites", "64-bit block ciphers: SWEET32 (CVE-2016-2183); single DES is broken outright",
+     "Remove 3DES and DES from the cipher list."),
+    ("nofs", "low", "Key exchange without forward secrecy (static RSA or ECDH)",
+     "whoever gets the server's private key later can decrypt traffic recorded today",
+     "Prefer ECDHE / DHE suites and drop the TLS_RSA_* ones once old clients allow."),
+)
+
+
+def _tls_family(name: str) -> set:
+    f = set()
+    if "_WITH_NULL_" in name: f.add("null")
+    if "_anon_" in name: f.add("anon")
+    if "EXPORT" in name: f.add("export")
+    if "RC4" in name: f.add("rc4")
+    if "_DES" in name or "3DES" in name: f.add("des")
+    if name.startswith(("TLS_RSA_", "TLS_DH_DSS", "TLS_DH_RSA", "TLS_ECDH_ECDSA", "TLS_ECDH_RSA")): f.add("nofs")
+    return f
+
+
+def _tls_hello(host: str, version: int, suites) -> bytes:
+    """A ClientHello for one protocol version (0x0300 SSL 3.0 … 0x0304 TLS 1.3) that offers exactly `suites`."""
+    import ipaddress, os, struct
+    ext = b""
+    if version >= 0x0301:                               # SSL 3.0 hellos carry no extensions
+        name = (host or "").encode("ascii", "ignore")
+        try:
+            ipaddress.ip_address(host)
+            name = b""                                  # no SNI for an IP address
+        except ValueError:
+            pass
+        if name: ext += struct.pack(">HHHBH", 0, len(name) + 5, len(name) + 3, 0, len(name)) + name
+        ext += bytes.fromhex("000a000a0008001d001700180019" "000b00020100" "ff01000100" "00170000" "000500050100000000")
+        if version >= 0x0303:
+            sig = b"".join(struct.pack(">H", x) for x in _TLS_SIGALGS)
+            ext += struct.pack(">HHH", 13, len(sig) + 2, len(sig)) + sig
+        if version == 0x0304:
+            ext += bytes.fromhex("002b0003020304" "002d00020101" "003300260024001d0020") + os.urandom(32)
+    cs = b"".join(struct.pack(">H", x) for x in suites)
+    body = struct.pack(">H", min(version, 0x0303)) + os.urandom(32) + b"\x20" + os.urandom(32) + struct.pack(">H", len(cs)) + cs + b"\x01\x00"
+    if ext:
+        n = 4 + len(body) + 2 + len(ext)
+        if 256 <= n < 512:                              # some load balancers hang on hellos of this size (RFC 7685)
+            pad = max(0, 508 - n)
+            ext += struct.pack(">HH", 21, pad) + b"\x00" * pad
+        body += struct.pack(">H", len(ext)) + ext
+    msg = b"\x01" + len(body).to_bytes(3, "big") + body
+    return struct.pack(">BHH", 22, 0x0300 if version == 0x0300 else 0x0301, len(msg)) + msg
+
+
+def _tls_server_hello(m: bytes) -> dict:
+    import hashlib
+    if len(m) < 38 or 35 + m[34] + 3 > len(m): return {"odd": "a malformed ServerHello"}
+    i = 35 + m[34]
+    out = {"version": int.from_bytes(m[0:2], "big"), "cipher": int.from_bytes(m[i:i + 2], "big"),
+           "hrr": m[2:34] == hashlib.sha256(b"HelloRetryRequest").digest()}
+    i += 3
+    ext = {}
+    if i + 2 <= len(m):
+        end = min(len(m), i + 2 + int.from_bytes(m[i:i + 2], "big"))
+        i += 2
+        while i + 4 <= end:
+            t, n = int.from_bytes(m[i:i + 2], "big"), int.from_bytes(m[i + 2:i + 4], "big")
+            ext[t] = m[i + 4:i + 4 + n]
+            i += 4 + n
+    if len(ext.get(43, b"")) == 2: out["version"] = int.from_bytes(ext[43], "big")
+    out["reneg"], out["ocsp"] = 0xFF01 in ext, 5 in ext
+    return out
+
+
+def _tls_read_answer(sock, want_cert: bool, deadline: float) -> dict:
+    """Read the server's first flight up to the ServerHello (and the Certificate message when asked) or an alert."""
+    import socket, time
+    buf, hs, out = b"", b"", {}
+
+    def fill(n):
+        nonlocal buf
+        while len(buf) < n:
+            if time.monotonic() > deadline: raise socket.timeout("deadline")
+            chunk = sock.recv(16384)
+            if not chunk: raise EOFError
+            buf += chunk
+    try:
+        while len(hs) < 131072:
+            fill(5)
+            ctype, ln = buf[0], int.from_bytes(buf[3:5], "big")
+            if ctype not in (20, 21, 22, 23) or buf[1] != 3 or ln > 18432:
+                out.setdefault("odd", "an answer that is not TLS")
+                return out
+            fill(5 + ln)
+            rec, buf = buf[5:5 + ln], buf[5 + ln:]
+            if ctype == 21:
+                if len(rec) >= 2 and "version" not in out: out["alert"] = rec[1]
+                return out
+            if ctype != 22: return out                  # ChangeCipherSpec or encrypted data: nothing more in clear
+            hs += rec
+            while len(hs) >= 4 and len(hs) >= 4 + int.from_bytes(hs[1:4], "big"):
+                mt, ml = hs[0], int.from_bytes(hs[1:4], "big")
+                m, hs = hs[4:4 + ml], hs[4 + ml:]
+                if mt == 2:
+                    out.update(_tls_server_hello(m))
+                    if not want_cert or out.get("version", 0) >= 0x0304 or out.get("hrr") or "odd" in out: return out
+                elif mt == 11:
+                    chain, i = [], 3
+                    end = min(len(m), 3 + int.from_bytes(m[0:3], "big"))
+                    while i + 3 <= end and len(chain) < 10:
+                        n = int.from_bytes(m[i:i + 3], "big")
+                        if i + 3 + n > end: break
+                        chain.append(m[i + 3:i + 3 + n])
+                        i += 3 + n
+                    out["chain"] = chain
+                    return out
+                elif mt == 14 or "version" not in out:
+                    return out
+        return out
+    except socket.timeout:
+        if "version" not in out and "alert" not in out: out["timeout"] = True
+        return out
+    except (EOFError, OSError):
+        if "version" not in out and "alert" not in out: out["closed"] = True
+        return out
+
+
+def _tls_connector(host: str, ip: str, port: int, timeout: float):
+    """Connections to the one address that already passed the checks, labelled for the network log."""
+    import socket, time
+    tool = getattr(_NET_CTX, "tool", None)
+
+    def connect():
+        _NET_CTX.tool = tool
+        _NET_CTX.host = (host, time.time())
+        s = socket.socket(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        try:
+            s.connect((ip, port))
+        except BaseException:
+            s.close()
+            raise
+        return s
+    return connect
+
+
+def _tls_probe(connect, hello: bytes, timeout: float, want_cert: bool = False) -> dict:
+    import socket, time
+    try:
+        s = connect()
+    except socket.timeout:
+        return {"timeout": True}
+    except OSError as e:
+        return {"error": str(e) or e.__class__.__name__}
+    try:
+        s.sendall(hello)
+        return _tls_read_answer(s, want_cert, time.monotonic() + timeout)
+    except socket.timeout:
+        return {"timeout": True}
+    except OSError:
+        return {"closed": True}
+    finally:
+        s.close()
+
+
+def _tls_verdict(r: dict, version: Optional[int] = None, suites=None):
+    """(accepted, detail) for one probe; accepted is None when the server could not be asked."""
+    if "version" in r:
+        name = _TLS_SUITES.get(r["cipher"], "0x%04X" % r["cipher"])
+        if version is not None and r["version"] != version:
+            return False, "answered with " + _TLS_VERSIONS.get(r["version"], "0x%04X" % r["version"]) + " instead"
+        if suites is not None and r["cipher"] not in suites:
+            return False, f"picked {name}, which was not offered"
+        return True, name
+    if "alert" in r: return False, "refused (alert: " + _TLS_ALERTS.get(r["alert"], str(r["alert"])) + ")"
+    if r.get("closed"): return False, "closed the connection"
+    if r.get("odd"): return False, "sent " + r["odd"]
+    if r.get("timeout"): return None, "no answer in time"
+    return None, "could not connect: " + str(r.get("error", "?"))
+
+
+def _tls_deep(host: str, ip: str, port: int, timeout: float = 6.0) -> dict:
+    import concurrent.futures
+    connect = _tls_connector(host, ip, port, timeout)
+    legacy = [s for s in _TLS_SUITES if s >> 8 != 0x13]
+    ssl3 = [s for s in legacy if not re.search(r"SHA256|SHA384|GCM|CCM|CHACHA|ECDH|ARIA", _TLS_SUITES[s])]
+    offer = {0x0300: ssl3, 0x0301: legacy, 0x0302: legacy, 0x0303: legacy, 0x0304: [s for s in _TLS_SUITES if s >> 8 == 0x13]}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        jarm_job = pool.submit(jarm_fingerprint, host, port, connect, timeout)
+        jobs = {v: pool.submit(_tls_probe, connect, _tls_hello(host, v, offer[v]), timeout, v < 0x0304) for v in offer}
+        res = {v: j.result() for v, j in jobs.items()}
+        protocols = []
+        for v in sorted(offer):
+            ok, detail = _tls_verdict(res[v], v, offer[v])
+            protocols.append({"version": _TLS_VERSIONS[v], "accepted": ok, "detail": detail})
+        best = max((v for v, p in zip(sorted(offer), protocols) if p["accepted"] and v < 0x0304), default=None)
+        weak = []
+        if best is not None:
+            base = ssl3 if best == 0x0300 else legacy
+            fams = {k: [s for s in base if k in _tls_family(_TLS_SUITES[s])] for k, *_ in _TLS_WEAK}
+            wj = {k: pool.submit(_tls_probe, connect, _tls_hello(host, best, fams[k]), timeout) for k in fams if fams[k]}
+            for k, level, title, why, fix in _TLS_WEAK:
+                if k not in wj: continue
+                ok, detail = _tls_verdict(wj[k].result(), None, fams[k])
+                weak.append({"key": k, "level": level, "title": title, "why": why, "fix": fix, "accepted": ok,
+                             "detail": detail, "version": _TLS_VERSIONS[best]})
+        jarm = jarm_job.result()
+    first = res.get(best, {}) if best else {}
+    chain = [x509_info(d) for d in first.get("chain", [])]
+    return {"protocols": protocols, "weak": weak, "tested_on": _TLS_VERSIONS[best] if best else None,
+            "chain": [c for c in chain if "error" not in c], "chain_der": first.get("chain", []),
+            "secure_renegotiation": first.get("reneg") if first.get("version") else None,
+            "ocsp_stapling": first.get("ocsp") if first.get("version") else None,
+            "jarm": jarm.get("jarm"), "jarm_note": jarm.get("note")}
+
+
+# JARM active TLS server fingerprint. Algorithm and probe set ported from the reference implementation:
+#   Copyright (c) 2020, Salesforce.com, Inc. All rights reserved.
+#   Redistribution and use in source and binary forms, with or without modification, are permitted provided that the
+#   following conditions are met: * Redistributions of source code must retain the above copyright notice, this list of
+#   conditions and the following disclaimer. * Redistributions in binary form must reproduce the above copyright notice,
+#   this list of conditions and the following disclaimer in the documentation and/or other materials provided with the
+#   distribution. * Neither the name of Salesforce.com nor the names of its contributors may be used to endorse or promote
+#   products derived from this software without specific prior written permission.
+#   THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+#   INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+#   DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+#   SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+#   SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+#   WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+#   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+_JARM_ALL = (0x0016, 0x0033, 0x0067, 0xC09E, 0xC0A2, 0x009E, 0x0039, 0x006B, 0xC09F, 0xC0A3, 0x009F, 0x0045, 0x00BE, 0x0088,
+             0x00C4, 0x009A, 0xC008, 0xC009, 0xC023, 0xC0AC, 0xC0AE, 0xC02B, 0xC00A, 0xC024, 0xC0AD, 0xC0AF, 0xC02C, 0xC072,
+             0xC073, 0xCCA9, 0x1302, 0x1301, 0xCC14, 0xC007, 0xC012, 0xC013, 0xC027, 0xC02F, 0xC014, 0xC028, 0xC030, 0xC060,
+             0xC061, 0xC076, 0xC077, 0xCCA8, 0x1305, 0x1304, 0x1303, 0xCC13, 0xC011, 0x000A, 0x002F, 0x003C, 0xC09C, 0xC0A0,
+             0x009C, 0x0035, 0x003D, 0xC09D, 0xC0A1, 0x009D, 0x0041, 0x00BA, 0x0084, 0x00C0, 0x0007, 0x0004, 0x0005)
+_JARM_NO13 = tuple(c for c in _JARM_ALL if c >> 8 != 0x13)
+_JARM_IDX = ["%04x" % c for c in sorted(_JARM_NO13)] + ["1301", "1302", "1303", "1304", "1305"]
+_JARM_ALPN = (b"\x08http/0.9", b"\x08http/1.0", b"\x08http/1.1", b"\x06spdy/1", b"\x06spdy/2", b"\x06spdy/3", b"\x02h2", b"\x03h2c", b"\x02hq")
+_JARM_ALPN_RARE = (b"\x08http/0.9", b"\x08http/1.0", b"\x06spdy/1", b"\x06spdy/2", b"\x06spdy/3", b"\x03h2c", b"\x02hq")
+_JARM_GREASE = tuple(bytes([x, x]) for x in range(0x0A, 0x100, 0x10))
+# (version, cipher list, cipher order, GREASE, rare ALPN, supported_versions, extension order)
+_JARM_PROBES = (("TLS_1.2", "ALL", "FORWARD", False, False, "1.2_SUPPORT", "REVERSE"),
+                ("TLS_1.2", "ALL", "REVERSE", False, False, "1.2_SUPPORT", "FORWARD"),
+                ("TLS_1.2", "ALL", "TOP_HALF", False, False, "NO_SUPPORT", "FORWARD"),
+                ("TLS_1.2", "ALL", "BOTTOM_HALF", False, True, "NO_SUPPORT", "FORWARD"),
+                ("TLS_1.2", "ALL", "MIDDLE_OUT", True, True, "NO_SUPPORT", "REVERSE"),
+                ("TLS_1.1", "ALL", "FORWARD", False, False, "NO_SUPPORT", "FORWARD"),
+                ("TLS_1.3", "ALL", "FORWARD", False, False, "1.3_SUPPORT", "REVERSE"),
+                ("TLS_1.3", "ALL", "REVERSE", False, False, "1.3_SUPPORT", "FORWARD"),
+                ("TLS_1.3", "NO1.3", "FORWARD", False, False, "1.3_SUPPORT", "FORWARD"),
+                ("TLS_1.3", "ALL", "MIDDLE_OUT", True, False, "1.3_SUPPORT", "REVERSE"))
+
+
+def _jarm_mung(xs, how: str) -> list:
+    xs, n = list(xs), len(xs)
+    if how == "REVERSE": return xs[::-1]
+    if how == "BOTTOM_HALF": return xs[n // 2 + 1:] if n % 2 else xs[n // 2:]
+    if how == "TOP_HALF": return ([xs[n // 2]] if n % 2 else []) + _jarm_mung(_jarm_mung(xs, "REVERSE"), "BOTTOM_HALF")
+    if how == "MIDDLE_OUT":
+        m, out = n // 2, []
+        if n % 2:
+            out.append(xs[m])
+            for i in range(1, m + 1): out += [xs[m + i], xs[m - i]]
+        else:
+            for i in range(1, m + 1): out += [xs[m - 1 + i], xs[m - i]]
+        return out
+    return []
+
+
+def _jarm_hello(host: str, probe, rnd=None, grease=None) -> bytes:
+    import os, random, struct
+    rnd, grease = rnd or os.urandom, grease or (lambda: random.choice(_JARM_GREASE))
+    ver, clist, order, use_grease, rare, sv, ext_order = probe
+    rec, cv = {"TLS_1.3": (b"\x03\x01", b"\x03\x03"), "TLS_1.2": (b"\x03\x03", b"\x03\x03"), "TLS_1.1": (b"\x03\x02", b"\x03\x02"),
+               "TLS_1": (b"\x03\x01", b"\x03\x01"), "SSLv3": (b"\x03\x00", b"\x03\x00")}[ver]
+    hello = cv + rnd(32)
+    sid = rnd(32)
+    hello += bytes([len(sid)]) + sid
+    suites = list(_JARM_ALL if clist == "ALL" else _JARM_NO13)
+    if order != "FORWARD": suites = _jarm_mung(suites, order)
+    cs = (grease() if use_grease else b"") + b"".join(struct.pack(">H", c) for c in suites)
+    hello += struct.pack(">H", len(cs)) + cs + b"\x01\x00"
+    name = host.encode()
+    ext = (grease() + b"\x00\x00" if use_grease else b"") + b"\x00\x00" + struct.pack(">HHBH", len(name) + 5, len(name) + 3, 0, len(name)) + name
+    ext += (b"\x00\x17\x00\x00" b"\x00\x01\x00\x01\x01" b"\xff\x01\x00\x01\x00" b"\x00\x0a\x00\x0a\x00\x08\x00\x1d\x00\x17\x00\x18\x00\x19"
+            b"\x00\x0b\x00\x02\x01\x00" b"\x00\x23\x00\x00")
+    alpn = list(_JARM_ALPN_RARE if rare else _JARM_ALPN)
+    if ext_order != "FORWARD": alpn = _jarm_mung(alpn, ext_order)
+    a = b"".join(alpn)
+    ext += b"\x00\x10" + struct.pack(">HH", len(a) + 2, len(a)) + a
+    ext += b"\x00\x0d\x00\x14\x00\x12\x04\x03\x08\x04\x04\x01\x05\x03\x08\x05\x05\x01\x08\x06\x06\x01\x02\x01"
+    ks = (grease() + b"\x00\x01\x00" if use_grease else b"") + b"\x00\x1d\x00\x20" + rnd(32)
+    ext += b"\x00\x33" + struct.pack(">HH", len(ks) + 2, len(ks)) + ks + b"\x00\x2d\x00\x02\x01\x01"
+    if ver == "TLS_1.3" or sv == "1.2_SUPPORT":
+        vs = [b"\x03\x01", b"\x03\x02", b"\x03\x03"] + ([] if sv == "1.2_SUPPORT" else [b"\x03\x04"])
+        if ext_order != "FORWARD": vs = _jarm_mung(vs, ext_order)
+        v = (grease() if use_grease else b"") + b"".join(vs)
+        ext += b"\x00\x2b" + struct.pack(">HB", len(v) + 1, len(v)) + v
+    hello += struct.pack(">H", len(ext)) + ext
+    hs = b"\x01\x00" + struct.pack(">H", len(hello)) + hello
+    return b"\x16" + rec + struct.pack(">H", len(hs)) + hs
+
+
+def _jarm_read(data) -> str:
+    """One probe's answer as "cipher|version|ALPN|extensions", parsed exactly like the reference does."""
+    try:
+        if data is None or data[0] == 21: return "|||"
+        if data[0] == 22 and data[5] == 2:
+            c = data[43]
+            return data[c + 44:c + 46].hex() + "|" + data[9:11].hex() + "|" + _jarm_ext(data, c, int.from_bytes(data[3:5], "big"))
+        return "|||"
+    except Exception:
+        return "|||"
+
+
+def _jarm_ext(data, c: int, shl: int) -> str:
+    try:
+        if data[c + 47] == 11: return "|"
+        if data[c + 50:c + 53] == b"\x0e\xac\x0b" or data[82:85] == b"\x0f\xf0\x0b": return "|"
+        if c + 42 >= shl: return "|"
+        count = 49 + c
+        maximum = int(data[c + 47:c + 49].hex(), 16) + count - 1
+        types, values = [], []
+        while count < maximum:
+            types.append(data[count:count + 2])
+            n = int(data[count + 2:count + 4].hex(), 16)       # an empty slice raises ValueError, as in the reference
+            if n == 0:
+                values.append("")
+                count += 4
+            else:
+                values.append(data[count + 4:count + 4 + n])
+                count += n + 4
+        alpn = next((v[3:].decode() for t, v in zip(types, values) if t == b"\x00\x10"), "")
+        return alpn + "|" + "-".join(t.hex() for t in types)
+    except IndexError:
+        return "|"
+
+
+def _jarm_hash(raw: str) -> str:
+    import hashlib
+    if raw == ",".join(["|||"] * 10): return "0" * 62
+    fuzzy, rest = "", ""
+    for hs in raw.split(","):
+        part = hs.split("|")
+        fuzzy += ("%02x" % (_JARM_IDX.index(part[0]) + 1 if part[0] in _JARM_IDX else len(_JARM_IDX) + 1)) if part[0] else "00"
+        fuzzy += "abcdef"[int(part[1][3:4])] if part[1] else "0"
+        rest += part[2] + part[3]
+    return fuzzy + hashlib.sha256(rest.encode()).hexdigest()[:32]
+
+
+def _jarm_recv(s) -> bytes:
+    """Up to 1484 bytes, like the reference's single recv, but waiting until the first record is complete."""
+    import socket
+    data = b""
+    while len(data) < 1484:
+        try:
+            chunk = s.recv(1484 - len(data))
+        except OSError:                                 # socket.timeout included
+            if data: break
+            raise
+        if not chunk: break
+        data += chunk
+        if len(data) >= 5 and len(data) >= 5 + int.from_bytes(data[3:5], "big"): break
+    return data
+
+
+def jarm_fingerprint(host: str, port: int = 443, connect=None, timeout: float = 6.0) -> dict:
+    """JARM: ten crafted ClientHellos; the server's choices hash to 62 hex characters that group servers
+    with the same TLS stack and configuration (Shodan and Censys index it)."""
+    import socket
+    connect = connect or (lambda: socket.create_connection((host, port), timeout))
+    raw = []
+    for probe in _JARM_PROBES:
+        try:
+            s = connect()
+        except socket.timeout:
+            return {"jarm": None, "note": "The server did not answer every JARM probe in time."}
+        except OSError:
+            raw.append("|||")
+            continue
+        try:
+            s.settimeout(timeout)
+            s.sendall(_jarm_hello(host, probe))
+            data = _jarm_recv(s)
+        except socket.timeout:
+            return {"jarm": None, "note": "The server did not answer every JARM probe in time."}
+        except OSError:
+            data = None
+        finally:
+            s.close()
+        raw.append(_jarm_read(data))
+    joined = ",".join(raw)
+    try:
+        return {"jarm": _jarm_hash(joined), "raw": joined}
+    except (ValueError, IndexError):
+        return {"jarm": None, "note": "The server answered with a TLS version the JARM format cannot encode."}
+
+
+# Placeholder and default certificates: they say who set the server up, or that nobody did.
+_TLS_DEFAULT_CERTS = (
+    ("CN", "major cobalt strike", "high", "The default certificate of the Cobalt Strike team server, an attack framework: treat this server as suspicious."),
+    ("O", "internet widgits pty ltd", "low", "OpenSSL's built-in default: whoever made this certificate left the organization unfilled."),
+    ("O", "default company ltd", "low", "The default organization of Red Hat / CentOS / Fedora OpenSSL: a hand-made, unfilled certificate."),
+    ("O", "someorganization", "low", "The placeholder certificate that Red Hat's Apache mod_ssl creates on install."),
+    ("CN", "kubernetes ingress controller fake certificate", "low", "The fallback certificate of the Kubernetes ingress-nginx controller: no certificate is set up for this name."),
+    ("CN", "traefik default cert", "low", "Traefik's fallback certificate: no certificate is set up for this name."),
+    ("O", "acme co", "low", "The example organization of Go's certificate generator (generate_cert.go), left in place by many Go programs."),
+    ("CN", "localhost", "low", "Issued to localhost: a test or placeholder certificate."),
+    ("CN", "localhost.localdomain", "low", "Issued to localhost.localdomain: a test or placeholder certificate."),
+)
+
+
+def _tls_findings(d: dict) -> list:
+    """What is wrong or telling, worst first, each with the server's own answer as evidence."""
+    f = []
+    add = lambda level, title, evidence, fix: f.append({"level": level, "title": title, "evidence": evidence, "fix": fix, "url": ""})
+    c = d.get("cert") or {}
+    if not d.get("verified"):
+        ev = d.get("verify_error") or "verification failed"
+        if c.get("self_signed"): ev += "; self-signed: the certificate names itself as its issuer"
+        elif len(d.get("chain") or []) == 1 and "issuer" in ev: ev += "; the server sends only its own certificate, without the intermediate"
+        add("high", "The certificate is not trusted", ev,
+            "Use a certificate from a public CA (Let's Encrypt is free) issued for this name, and send the intermediate certificates with it.")
+    if d.get("strict_error"):
+        add("medium", "A strict modern client cannot connect",
+            "With Python's default TLS settings (TLS 1.2+, forward-secret AEAD ciphers, 2048-bit keys) the handshake failed: "
+            + d["strict_error"][:300] + ". The results below come from probes that accept old settings.",
+            "Offer TLS 1.2 / 1.3 with ECDHE and AES-GCM or ChaCha20, on a 2048-bit RSA or P-256 key.")
+    dl = d.get("days_left")
+    if dl is not None and not (dl < 0 and "expired" in (d.get("verify_error") or "")):
+        if dl < 0: add("high", "The certificate has expired", f"expired {-dl} days ago ({d.get('not_after')})", "Renew the certificate.")
+        elif dl < 14: add("medium", "The certificate expires soon", f"{dl} days left ({d.get('not_after')})", "Renew it now, or check that automatic renewal works.")
+        elif dl < 30: add("low", "The certificate expires within a month", f"{dl} days left ({d.get('not_after')})", "Check that automatic renewal works.")
+    p = {x["version"]: x for x in d.get("protocols") or []}
+    if (p.get("SSL 3.0") or {}).get("accepted"):
+        add("high", "SSL 3.0 is accepted", "The server completed the SSL 3.0 hello: " + p["SSL 3.0"]["detail"] + ". POODLE (CVE-2014-3566).",
+            "Turn SSL 3.0 off.")
+    old = [v for v in ("TLS 1.0", "TLS 1.1") if (p.get(v) or {}).get("accepted")]
+    if old:
+        add("medium", " and ".join(old) + (" are" if len(old) > 1 else " is") + " accepted",
+            "; ".join(f"{v}: {p[v]['detail']}" for v in old) + ". Deprecated by RFC 8996 (2021); browsers dropped them in 2020.",
+            "Allow only TLS 1.2 and TLS 1.3.")
+    if p.get("TLS 1.3") and p["TLS 1.3"]["accepted"] is False and (p.get("TLS 1.2") or {}).get("accepted"):
+        add("low", "No TLS 1.3", "The TLS 1.3 hello was " + p["TLS 1.3"]["detail"] + ".", "Enable TLS 1.3 (OpenSSL 1.1.1 or newer).")
+    for w in d.get("weak") or []:
+        if w["accepted"]:
+            add(w["level"], "Accepts " + w["title"][0].lower() + w["title"][1:],
+                f"Offered only these, the server picked {w['detail']} ({w['version']}): {w['why']}.", w["fix"])
+    if d.get("secure_renegotiation") is False:
+        add("low", "No secure renegotiation", f"The {d.get('tested_on')} ServerHello has no renegotiation_info (RFC 5746).",
+            "Update the TLS library; every maintained one supports RFC 5746.")
+    if c:
+        kb, kt = c.get("key_bits"), c.get("key_type")
+        if (kt in ("RSA", "RSA-PSS", "DSA") and kb and kb < 2048) or (kt == "EC" and kb and kb < 256):
+            add("high", "Weak key", f"{c['key']}: below 2048-bit RSA / 256-bit EC strength.", "Issue a new certificate with an RSA 2048+ or EC P-256 key.")
+        elif kt == "DSA":
+            add("medium", "DSA key", c["key"] + ": DSA is no longer accepted by browsers.", "Issue a new certificate with an RSA or EC key.")
+        if re.search(r"(?i)md5|sha1", c.get("signature") or "") and not (c.get("self_signed") and d.get("verified")):
+            add("high", "Weak certificate signature", f"Signed with {c['signature']}: browsers reject SHA-1 and MD5 signatures.",
+                "Get the certificate reissued with SHA-256.")
+        if d.get("verified") and (c.get("validity_days") or 0) > 398 and (c.get("not_before_iso") or "") >= "2020-09-01":
+            add("low", "Validity period longer than browsers accept", f"{c['validity_days']} days ({c['not_before']} – {c['not_after']}); Safari, Chrome and Firefox cap it at 398.",
+                "Reissue with a validity of at most 398 days.")
+        for key, value, level, note in _TLS_DEFAULT_CERTS:
+            hit = next((v for k, v in c.get("subject") or [] if k == key and v.strip().lower() == value), None)
+            if hit:
+                add(level, "Default or placeholder certificate", f"{key}={hit}: {note}", "Install a proper certificate for this name.")
+                break
+    order = {"high": 0, "medium": 1, "low": 2}
+    return sorted(f, key=lambda x: order.get(x["level"], 3))
 
 # ── favicon hash: the same icon on other servers (Shodan / FOFA / ZoomEye) ──
 def mmh3_32(data: bytes, seed: int = 0) -> int:
@@ -6444,7 +7270,7 @@ def web_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> di
     intel = site_intel(text, final) if html else None
     page_host = (fp.hostname or "").lower()
     side = concurrent.futures.ThreadPoolExecutor(max_workers=3)
-    tls_job = side.submit(tls_info, page_host, fp.port or 443, timeout, allow_private) if is_https else None
+    tls_job = side.submit(tls_info, page_host, fp.port or 443, timeout, allow_private, False) if is_https else None
     to_job = side.submit(takeover_check, page_host, timeout) if not allow_private and "." in page_host else None
     secrets_found = find_secrets(text, final) if html else []
     maps = []
@@ -10053,16 +10879,38 @@ def action_takeover(domain: Optional[str] = None):
 
 def action_tls(host: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  TLS CERTIFICATE{C.RESET} {C.GRAY}— issuer, expiry, cipher, other domains on the same certificate{C.RESET}\n")
+    print(f"{C.BOLD}  TLS CERTIFICATE{C.RESET} {C.GRAY}— the certificate, TLS versions, weak cipher families, JARM, other domains on it{C.RESET}\n")
     host = host or ask_domain()
     if not host: return None
     r = tls_info(host, allow_private=os.environ.get("OSINT_VAULT_WEBCHECK_PRIVATE") == "1")
     if "error" in r: err(r["error"]); pause(); return r
+    c = r.get("cert") or {}
     (ok if r["verified"] else err)("Valid, trusted certificate" if r["verified"] else f"NOT trusted: {r['verify_error']}")
-    for k, v in (("Subject", r["subject"]), ("Issuer", r["issuer"]), ("Expires", r["not_after"]), ("Days left", r["days_left"]),
-                 ("Protocol", r["version"]), ("Cipher", f"{r['cipher']} ({r['bits']} bit)"), ("SHA-256", r["sha256"])):
+    for k, v in (("Subject", c.get("subject_dn") or r["subject"]), ("Issuer", c.get("issuer_dn") or r["issuer"]),
+                 ("Valid", r["not_before"] and f"{r['not_before']} – {r['not_after']}"), ("Days left", r["days_left"]),
+                 ("Key", c.get("key")), ("Signature", c.get("signature")), ("Validation", c.get("validation")),
+                 ("Connection", r["version"] and f"{r['version']} · {r['cipher']}" + (f" ({r['bits']} bit)" if r.get("bits") else "")),
+                 ("Server address", r.get("ip")), ("SHA-256", r["sha256"]), ("JARM", r.get("jarm") or r.get("jarm_note"))):
         if v is not None: print(f"  {C.CYAN}{k + ':':<17}{C.RESET} {v}")
-    if r["days_left"] is not None and r["days_left"] < 14: warn(f"Expires in {r['days_left']} days!")
+    if r.get("protocols"):
+        print(f"\n  {C.BOLD}Protocol versions{C.RESET} {C.GRAY}— one hello per version{C.RESET}")
+        for p in r["protocols"]:
+            col = C.RED if p["accepted"] and p["version"] in ("SSL 3.0", "TLS 1.0", "TLS 1.1") else C.GREEN if p["accepted"] else C.GRAY
+            print(f"   {col}{'yes' if p['accepted'] else 'no ' if p['accepted'] is False else '?  '}{C.RESET} {p['version']:<8} {C.GRAY}{p['detail']}{C.RESET}")
+    if r.get("weak"):
+        print(f"\n  {C.BOLD}Weak cipher families{C.RESET} {C.GRAY}— one hello per family ({r.get('tested_on')}){C.RESET}")
+        for w in r["weak"]:
+            print(f"   {(C.RED + 'ACCEPTED') if w['accepted'] else (C.GREEN + 'refused ') if w['accepted'] is False else (C.GRAY + '?       ')}{C.RESET} {w['title']} {C.GRAY}({w['detail']}){C.RESET}")
+    if r.get("chain"):
+        print(f"\n  {C.BOLD}Chain as the server sends it ({len(r['chain'])}){C.RESET}")
+        for i, x in enumerate(r["chain"], 1):
+            print(f"   {i}. {x.get('cn') or x.get('subject_dn')} {C.GRAY}← {x.get('issuer_cn') or x.get('issuer_dn')} · {x.get('key')} · until {x.get('not_after')}{C.RESET}")
+    if r.get("findings"):
+        print(f"\n  {C.BOLD}Findings ({len(r['findings'])}){C.RESET}")
+        for f in r["findings"]:
+            (err if f["level"] == "high" else warn if f["level"] == "medium" else info)(f"{f['title']}: {f['evidence']}")
+    elif r.get("protocols"):
+        ok("No problems found in the protocol versions, cipher families and certificate checked.")
     if r.get("other_domains"):
         print(f"\n  {C.BOLD}Other domains on the same certificate ({len(r['other_domains'])}){C.RESET} {C.GRAY}— same operator{C.RESET}")
         for d in r["other_domains"][:50]: print("   • " + d)
@@ -10778,7 +11626,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font:13px/1.55 va
 .risk.low{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
 .risk.medium{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
 .risk.high{background:color-mix(in srgb,var(--err) 18%,transparent);color:var(--err)}
-.kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;align-items:baseline}
+.kv{display:grid;grid-template-columns:fit-content(45%) minmax(0,1fr);gap:6px 18px;align-items:baseline}
 .kv .k{color:var(--mute);font-size:13px;font-weight:400}
 .kv .v{font:13.5px/1.5 var(--mono);overflow-wrap:anywhere}
 .dtable-wrap{overflow-x:auto;margin-top:8px}
@@ -11147,7 +11995,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="ip" data-desc="Address type, subnet math, recon links"><svg class="i"><use href="#i-net"/></svg>IP / CIDR</button>
   <button data-tab="emc" data-desc="Does it exist, receive mail, disposable, role address, Gravatar"><svg class="i"><use href="#i-mail"/></svg>Email address check</button>
   <button data-tab="tko" data-desc="Orphaned subdomain anyone can take over"><svg class="i"><use href="#i-tree"/></svg>Subdomain takeover</button>
-  <button data-tab="tls" data-desc="Certificate: issuer, expiry, other domains on it"><svg class="i"><use href="#i-lock"/></svg>TLS certificate</button>
+  <button data-tab="tls" data-desc="Certificate, TLS versions, weak ciphers, JARM"><svg class="i"><use href="#i-lock"/></svg>TLS certificate</button>
   <button data-tab="fico" data-desc="Same icon on other servers (Shodan, FOFA)"><svg class="i"><use href="#i-image"/></svg>Favicon fingerprint</button>
   <div class="nav-group" data-desc="What you've already found: links, files, data">Analysis</div>
   <button data-tab="webcheck" data-desc="Real issues on a website, with evidence"><svg class="i"><use href="#i-scan"/></svg>Website scanner</button>
@@ -11811,7 +12659,7 @@ nav.side button:hover{padding-left:16px}
 
 <section id="tab-tls" hidden>
   <div class="sec-head"><h2>TLS certificate</h2>
-    <p>Who issued it, how long it is valid, which protocol and cipher protect it – and what other domains appear on the same certificate (the same operator). With the fingerprint, Censys and Shodan show which other servers run the same one.</p></div>
+    <p>The certificate read in full, even an untrusted or self-signed one: who issued it, its key and signature, the other domains on it (the same operator). Then one short hello per TLS version and per weak cipher family shows what the server still accepts, and the JARM fingerprint and the certificate hash find related servers on Censys and Shodan. About 20 ordinary connections to the server, nothing else.</p></div>
   <form class="panel" id="tls-form"><label for="tls-q">Domain / hostname</label>
     <div class="inline"><input id="tls-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
       <button type="submit" class="btn primary" id="tls-go">Look up</button></div></form>
@@ -11897,7 +12745,7 @@ nav.side button:hover{padding-left:16px}
   <div id="np-out"></div>
 
   <div class="cat np-head"><svg class="i"><use href="#i-globe"/></svg>Tools that go online, and what they send</div>
-  <div class="card"><div class="dtable-wrap"><table class="dtable np-online"><thead><tr><th>Tool</th><th>Contacts</th><th>Sends</th></tr></thead><tbody><tr><td>DNS records, Email security, Email address check</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>the domain name</td></tr><tr><td>WHOIS / RDAP</td><td>rdap.org</td><td>the domain or IP address</td></tr><tr><td>Subdomains</td><td>crt.sh (fallback: api.certspotter.com)</td><td>the domain name</td></tr><tr><td>Archive</td><td>web.archive.org</td><td>the domain or URL</td></tr><tr><td>Password checker</td><td>api.pwnedpasswords.com</td><td>only the first 5 characters of the password's SHA-1 hash (k-anonymity), never the password</td></tr><tr><td>Username</td><td>raw.githubusercontent.com (WhatsMyName site list), then each listed site</td><td>the username, to each site</td></tr><tr><td>Website scanner, robots.txt, Favicon fingerprint, TLS certificate</td><td>the site you enter, directly</td><td>ordinary requests, like a browser would</td></tr><tr><td>Website scanner screenshot</td><td>s.wordpress.com (mShots), fallback image.thum.io</td><td>the page URL</td></tr><tr><td>Subdomain takeover</td><td>certificate logs and DNS (as above), then each subdomain directly</td><td>the domain; ordinary requests to its subdomains</td></tr><tr><td>Full domain report</td><td>all of the services above for one domain, plus the site itself</td><td>the domain name</td></tr><tr><td>Globe: Earthquakes layer (only when switched on)</td><td>earthquake.usgs.gov</td><td>nothing; it downloads the public feed</td></tr><tr><td>Globe: Internet outages layer (only when switched on)</td><td>api.ioda.inetintel.cc.gatech.edu</td><td>only the time window (last 24 hours)</td></tr><tr><td>Globe: Ransomware claims layer (only when switched on)</td><td>www.ransomlook.io</td><td>nothing; it downloads the public list of recent posts</td></tr><tr><td>Globe: Time machine earthquake replay (only when you load one)</td><td>earthquake.usgs.gov (catalog search)</td><td>the time window, the minimum magnitude and, for an area, its centre and radius</td></tr><tr><td>Globe: a country's regions (only when you ask for that country)</td><td>media.githubusercontent.com (geoBoundaries files)</td><td>only the country's three-letter code, in the file name; the map is then kept on this computer (~/.osint-vault/maps) and not downloaded again</td></tr><tr><td>System status (only when you press Check)</td><td>the services above, archive.org, raw.githubusercontent.com</td><td>fixed test queries about example.com</td></tr><tr><td>Crypto balance (command line only: --crypto)</td><td>blockchain.info (Bitcoin), eth.blockscout.com (Ethereum)</td><td>the address</td></tr><tr><td>Self-update (command line only: --check-update / --update)</td><td>raw.githubusercontent.com (this repository)</td><td>nothing; it downloads dork.py</td></tr></tbody></table></div>
+  <div class="card"><div class="dtable-wrap"><table class="dtable np-online"><thead><tr><th>Tool</th><th>Contacts</th><th>Sends</th></tr></thead><tbody><tr><td>DNS records, Email security, Email address check</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>the domain name</td></tr><tr><td>WHOIS / RDAP</td><td>rdap.org</td><td>the domain or IP address</td></tr><tr><td>Subdomains</td><td>crt.sh (fallback: api.certspotter.com)</td><td>the domain name</td></tr><tr><td>Archive</td><td>web.archive.org</td><td>the domain or URL</td></tr><tr><td>Password checker</td><td>api.pwnedpasswords.com</td><td>only the first 5 characters of the password's SHA-1 hash (k-anonymity), never the password</td></tr><tr><td>Username</td><td>raw.githubusercontent.com (WhatsMyName site list), then each listed site</td><td>the username, to each site</td></tr><tr><td>Website scanner, robots.txt, Favicon fingerprint</td><td>the site you enter, directly</td><td>ordinary requests, like a browser would</td></tr><tr><td>TLS certificate</td><td>the server you enter, directly</td><td>about 20 short TLS hellos (one per TLS version, one per weak cipher family, the ten JARM hellos); nothing after the hello</td></tr><tr><td>Website scanner screenshot</td><td>s.wordpress.com (mShots), fallback image.thum.io</td><td>the page URL</td></tr><tr><td>Subdomain takeover</td><td>certificate logs and DNS (as above), then each subdomain directly</td><td>the domain; ordinary requests to its subdomains</td></tr><tr><td>Full domain report</td><td>all of the services above for one domain, plus the site itself</td><td>the domain name</td></tr><tr><td>Globe: Earthquakes layer (only when switched on)</td><td>earthquake.usgs.gov</td><td>nothing; it downloads the public feed</td></tr><tr><td>Globe: Internet outages layer (only when switched on)</td><td>api.ioda.inetintel.cc.gatech.edu</td><td>only the time window (last 24 hours)</td></tr><tr><td>Globe: Ransomware claims layer (only when switched on)</td><td>www.ransomlook.io</td><td>nothing; it downloads the public list of recent posts</td></tr><tr><td>Globe: Time machine earthquake replay (only when you load one)</td><td>earthquake.usgs.gov (catalog search)</td><td>the time window, the minimum magnitude and, for an area, its centre and radius</td></tr><tr><td>Globe: a country's regions (only when you ask for that country)</td><td>media.githubusercontent.com (geoBoundaries files)</td><td>only the country's three-letter code, in the file name; the map is then kept on this computer (~/.osint-vault/maps) and not downloaded again</td></tr><tr><td>System status (only when you press Check)</td><td>the services above, archive.org, raw.githubusercontent.com</td><td>fixed test queries about example.com</td></tr><tr><td>Crypto balance (command line only: --crypto)</td><td>blockchain.info (Bitcoin), eth.blockscout.com (Ethereum)</td><td>the address</td></tr><tr><td>Self-update (command line only: --check-update / --update)</td><td>raw.githubusercontent.com (this repository)</td><td>nothing; it downloads dork.py</td></tr></tbody></table></div>
     <p class="desc">Nothing is sent anywhere else. The connection log above shows each of these as it happens.</p></div>
 
   <div class="cat np-head"><svg class="i"><use href="#i-lock"/></svg>Tools that never touch the network</div>
@@ -12970,16 +13818,56 @@ function renderTko(d, out) {
   const a = el("div", "acts"); a.append(noteBtn(`Subdomain takeover ${d.domain}: ${d.vulnerable.length} vulnerable / ${d.checked}`)); out.appendChild(a);
 }
 function renderTls(d, out) {
+  const c = d.cert || {}, prot = d.protocols || [], f = d.findings || [], mark = (ok) => (ok ? "yes · " : ok === false ? "no · " : "? · ");
   const st = el("div", "stats");
-  st.append(stat(d.verified ? "yes" : "NO", "trusted"), stat(d.days_left ?? "?", "days to expiry"), stat(d.version || "?", "protocol"), stat((d.other_domains || []).length, "other domains"));
+  const acc = prot.filter((p) => p.accepted).map((p) => p.version.replace("TLS ", ""));
+  st.append(stat(d.verified ? "yes" : "NO", "trusted"), stat(d.days_left ?? "?", "days to expiry"),
+            prot.length ? stat(acc.join(" · ") || "none", "TLS versions") : stat(d.version || "?", "protocol"),
+            stat(f.filter((x) => x.level !== "low").length, "serious issues"));
   out.appendChild(st);
-  if (!d.verified) out.appendChild(el("p", "msg", "The certificate is not trusted: " + d.verify_error));
-  else if (d.days_left !== null && d.days_left < 14) out.appendChild(el("p", "msg", `Expires in ${d.days_left} days!`));
-  out.appendChild(kv([["Subject", d.subject], ["Issuer", d.issuer], ["Valid", d.not_before && `${d.not_before} – ${d.not_after}`], ["Cipher", d.cipher && `${d.cipher} (${d.bits} bit)`], ["SHA-256", d.sha256]]));
+  if (f.length) {
+    out.appendChild(el("div", "cat", `Findings (${f.length})`));
+    f.forEach((x) => out.appendChild(findingCard(x)));
+  }
+  if (prot.length) {
+    out.appendChild(el("div", "cat", "Protocol versions (one hello per version)"));
+    out.appendChild(kv(prot.map((p) => [p.version, mark(p.accepted) + p.detail])));
+  }
+  if ((d.weak || []).length) {
+    out.appendChild(el("div", "cat", `Weak cipher families (one hello per family, ${d.tested_on})`));
+    out.appendChild(kv(d.weak.map((w) => [w.title, (w.accepted ? "ACCEPTED · " : w.accepted === false ? "no · " : "? · ") + w.detail])));
+  }
+  out.appendChild(el("div", "cat", "Certificate"));
+  const yn = (v, no = "no") => (v === null || v === undefined ? null : v ? "yes" : no);
+  out.appendChild(kv([["Subject", c.subject_dn || d.subject], ["Issuer", c.issuer_dn || d.issuer], ["Valid", d.not_before && `${d.not_before} – ${d.not_after}`],
+    ["Key", c.key], ["Signature", c.signature], ["Validation", c.validation], ["Self-signed", yn(c.self_signed)], ["Serial", c.serial],
+    ["Used for", (c.usage || []).join(", ")], ["Certificate Transparency", c.sct === null || c.sct === undefined ? null : `${c.sct} embedded SCT${c.sct === 1 ? "" : "s"}`],
+    ["OCSP responder", (c.ocsp || []).join(" ")], ["OCSP stapling", yn(d.ocsp_stapling)], ["Must-staple", c.must_staple ? "yes" : null],
+    ["Secure renegotiation", yn(d.secure_renegotiation, "NO")],
+    ["Connection", d.version && `${d.version} · ${d.cipher || "?"}${d.bits ? ` (${d.bits} bit)` : ""}`], ["Server address", d.ip], ["SHA-256", d.sha256]]));
+  if ((d.chain || []).length) {
+    out.appendChild(el("div", "cat", `Chain as the server sends it (${d.chain.length})`));
+    out.appendChild(kv(d.chain.map((x, i) => [`#${i + 1}${i ? "" : " (this server)"}`,
+      `${x.cn || x.subject_dn || "?"} ← issued by ${x.issuer_cn || x.issuer_dn || "?"} · ${x.key || "?"} · ${x.signature} · until ${x.not_after}`])));
+  }
+  if (d.jarm || d.jarm_note) {
+    out.appendChild(el("div", "cat", "JARM fingerprint"));
+    const card = el("div", "card");
+    if (d.jarm) {
+      card.append(el("code", "", d.jarm));
+      const a = el("div", "acts"); a.append(copyBtn(d.jarm)); card.append(a);
+    }
+    card.append(el("p", "note", !d.jarm ? d.jarm_note : d.jarm === "0".repeat(62) ? "All zeros: the server refused every JARM hello."
+      : "Ten crafted hellos, hashed from what the server chose. Servers with the same TLS software and settings share a value, so a big host or CDN has one value for millions of sites: a match is a lead, not proof."));
+    out.appendChild(card);
+  }
   listCard(out, "Other domains on the same certificate (same operator)", d.other_domains || [], "");
   listCard(out, "Every name on the certificate", d.sans || [], "");
-  links(out, "The same certificate elsewhere", lk(d.links));
-  const a = el("div", "acts"); a.append(copyBtn(d.sha256 || ""), noteBtn(`TLS ${d.host}: ${d.issuer || "?"}, expires ${d.not_after || "?"}, ${d.version}`)); out.appendChild(a);
+  links(out, "Related servers elsewhere", lk(d.links));
+  const a = el("div", "acts");
+  a.append(copyBtn(d.sha256 || ""), noteBtn(`TLS ${d.host}: ${d.issuer || "?"}, expires ${d.not_after || "?"}, ${d.version}` + (acc.length ? `, accepts ${acc.join("/")}` : "")
+    + (d.jarm ? `, JARM ${d.jarm}` : "") + (f.length ? `; issues: ${f.map((x) => x.title).join("; ")}` : "")));
+  out.appendChild(a);
 }
 function renderFav(d, out) {
   const st = el("div", "stats"); st.append(stat(d.mmh3, "mmh3 (Shodan)"), stat(d.size + " B", "size")); out.appendChild(st);
