@@ -7050,6 +7050,108 @@ def ioda_outages(hours: int = 24, _get=None, _now=None) -> dict:
 
 # ccTLDs that are mostly used for their letters rather than their country
 _GENERIC_CCTLDS = frozenset("io co ai me tv cc ws fm gg ly to sh ac la gl vc tk ml ga cf gq nu so am im st su".split())
+# Other names a leak post may use for a country, besides the map's own names. Ambiguous ones (Georgia, Jersey,
+# Korea, Congo...) are left out on purpose: a claim that cannot be placed with certainty is listed, not placed.
+_COUNTRY_ALIASES = {
+    "us": "US", "usa": "US", "u.s.": "US", "u.s.a.": "US", "united states": "US", "united states of america": "US",
+    "uk": "GB", "u.k.": "GB", "great britain": "GB", "britain": "GB", "england": "GB", "scotland": "GB",
+    "wales": "GB", "northern ireland": "GB", "uae": "AE", "u.a.e.": "AE", "russian federation": "RU",
+    "czech republic": "CZ", "the netherlands": "NL", "holland": "NL", "türkiye": "TR", "turkiye": "TR",
+    "viet nam": "VN", "republic of korea": "KR", "taiwan, roc": "TW", "macau": "MO", "ivory coast": "CI",
+    "cote d'ivoire": "CI", "dominican republic": "DO", "bosnia and herzegovina": "BA", "drc": "CD",
+    "democratic republic of the congo": "CD", "central african republic": "CF", "equatorial guinea": "GQ",
+    "south sudan": "SS", "swaziland": "SZ", "cape verde": "CV", "antigua and barbuda": "AG",
+    "trinidad & tobago": "TT", "saint vincent and the grenadines": "VC", "saint kitts and nevis": "KN",
+    "solomon islands": "SB", "marshall islands": "MH", "cayman islands": "KY", "british virgin islands": "VG",
+    "us virgin islands": "VI", "faroe islands": "FO", "falkland islands": "FK", "turks and caicos islands": "TC",
+    "east timor": "TL", "brasil": "BR", "méxico": "MX", "españa": "ES", "deutschland": "DE", "italia": "IT",
+    "polska": "PL", "österreich": "AT", "schweiz": "CH", "suisse": "CH", "sverige": "SE", "norge": "NO",
+    "danmark": "DK", "suomi": "FI", "magyarország": "HU", "hrvatska": "HR", "nippon": "JP",
+    "kingdom of saudi arabia": "SA", "ksa": "SA", "hong kong sar": "HK", "people's republic of china": "CN",
+    "prc": "CN", "new zealand": "NZ", "south africa": "ZA", "philippines": "PH"}
+_COUNTRY_AMBIGUOUS = frozenset({"georgia", "jersey", "guinea", "congo", "korea", "niger", "dominica", "chad"})
+_DEMONYMS = {
+    "american": "US", "british": "GB", "canadian": "CA", "mexican": "MX", "brazilian": "BR", "argentine": "AR",
+    "argentinian": "AR", "chilean": "CL", "colombian": "CO", "peruvian": "PE", "german": "DE", "french": "FR",
+    "italian": "IT", "spanish": "ES", "portuguese": "PT", "dutch": "NL", "belgian": "BE", "swiss": "CH",
+    "austrian": "AT", "swedish": "SE", "norwegian": "NO", "danish": "DK", "finnish": "FI", "polish": "PL",
+    "czech": "CZ", "hungarian": "HU", "romanian": "RO", "greek": "GR", "turkish": "TR", "israeli": "IL",
+    "saudi": "SA", "emirati": "AE", "egyptian": "EG", "indian": "IN", "pakistani": "PK", "chinese": "CN",
+    "japanese": "JP", "taiwanese": "TW", "thai": "TH", "vietnamese": "VN", "indonesian": "ID", "malaysian": "MY",
+    "singaporean": "SG", "filipino": "PH", "philippine": "PH", "australian": "AU", "irish": "IE",
+    "ukrainian": "UA", "russian": "RU", "nigerian": "NG", "kenyan": "KE", "moroccan": "MA", "croatian": "HR",
+    "serbian": "RS", "bulgarian": "BG", "slovak": "SK", "slovenian": "SI", "lithuanian": "LT", "latvian": "LV",
+    "estonian": "EE", "icelandic": "IS", "luxembourgish": "LU", "maltese": "MT", "cypriot": "CY",
+    "kuwaiti": "KW", "qatari": "QA", "omani": "OM", "jordanian": "JO", "lebanese": "LB", "iranian": "IR",
+    "bangladeshi": "BD", "sri lankan": "LK", "ecuadorian": "EC", "venezuelan": "VE", "uruguayan": "UY",
+    "paraguayan": "PY", "bolivian": "BO", "guatemalan": "GT", "costa rican": "CR", "panamanian": "PA",
+    "puerto rican": "PR", "jamaican": "JM", "ghanaian": "GH", "ethiopian": "ET", "tunisian": "TN",
+    "algerian": "DZ"}
+_COUNTRY_BY_NAME = None
+
+
+def _country_names() -> dict:
+    """Lower-case country name -> ISO code: the map's own names plus _COUNTRY_ALIASES."""
+    global _COUNTRY_BY_NAME
+    if _COUNTRY_BY_NAME is None:
+        names = {c[0].lower(): c[1] for c in json.loads(GLOBE_DATA)["c"] if c[1] and "." not in c[0]}
+        names.update(_COUNTRY_ALIASES)
+        _COUNTRY_BY_NAME = names
+    return _COUNTRY_BY_NAME
+
+
+def _country_of(text: str, strict: bool) -> Optional[str]:
+    """ISO code when the text IS a country name (or its last comma part is, e.g. "Austin, Texas, USA").
+    strict=False also refuses the ambiguous names (a "Location: Atlanta, Georgia" is not the country)."""
+    names = _country_names()
+    parts = [re.sub(r"\s+", " ", x).strip(" .()[]\"'").lower() for x in str(text).split(",")]
+    for cand in ([parts[-1]] if len(parts) > 1 else []) + [", ".join(parts)]:
+        if not cand or (not strict and cand in _COUNTRY_AMBIGUOUS): continue
+        iso = names.get(cand) or names.get(cand.rstrip("."))
+        if iso: return iso
+    return None
+
+
+def _cctld_country(domain: str, isos) -> Optional[str]:
+    tld = domain.rsplit(".", 1)[-1]
+    cc = "GB" if tld == "uk" else tld.upper()
+    return cc if len(tld) == 2 and tld not in _GENERIC_CCTLDS and cc in isos else None
+
+
+def _place_claim(title: str, desc: str, isos) -> tuple:
+    """(country, how, domain) for one leak post, from what the post itself says - nothing is guessed.
+    Order: a "Country:" field, a "Location:"/"Headquarters:" field, the country-code domain of the victim
+    (title or "Website:" field), a part of the description that is exactly a country name."""
+    domain = title.lower() if re.fullmatch(r"(?i)[a-z0-9-]+(\.[a-z0-9-]+)+", title) else None
+    if not domain:
+        m = re.search(r"(?i)\b(?:website|site|domain|url)\s*:\s*(?:https?://)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)", desc)
+        if m: domain = m.group(1).lower()
+    fields = {}
+    for m in re.finditer(r"(?i)\b(country|location|headquarters|hq|based in)\s*:\s*([^|\n·;]{2,80})", desc):
+        fields.setdefault(m.group(1).lower(), m.group(2).strip())
+    if fields.get("country"):
+        iso = _country_of(fields["country"], strict=True)
+        if iso: return iso, "the post's Country field", domain
+    for k in ("location", "headquarters", "hq", "based in"):
+        if fields.get(k):
+            iso = _country_of(fields[k], strict=False)
+            if iso: return iso, f"the post's {k.title() if k != 'hq' else 'HQ'} field", domain
+    if domain:
+        iso = _cctld_country(domain, isos)
+        if iso: return iso, f"the .{domain.rsplit('.', 1)[1]} domain", domain
+    # "a Swiss online store", "the Israeli platform", "a Philippine-based ..." - the post's own words, quoted back
+    m = re.search(r"\b(?:[Aa]n?|[Tt]he)\s+([A-Z][a-z]+(?: [A-Z][a-z]+)?)(-based)?(?=\s+[A-Za-z])", desc[:600]) or \
+        re.search(r"\b([A-Z][A-Za-z]+(?: [A-Z][a-z]+)?)-based\b", desc[:600])
+    if m:
+        word = m.group(1)
+        iso = _DEMONYMS.get(word.lower()) or (_country_of(word, strict=False) if m.group(0).find("-based") >= 0 else None)
+        if iso: return iso, f'the post\'s own words ("{m.group(0).strip()[:40]}")', domain
+    for seg in re.split(r"[|·\n]", desc)[:40]:
+        seg = seg.strip()
+        if 2 < len(seg) <= 40:
+            iso = _country_of(seg, strict=False) if "," not in seg else None
+            if iso: return iso, "a country named in the post", domain
+    return None, None, domain
 
 
 def ransomlook_recent(limit: int = 300, _get=None) -> dict:
@@ -7065,19 +7167,15 @@ def ransomlook_recent(limit: int = 300, _get=None) -> dict:
         title = re.sub(r"\s+", " ", str(p.get("post_title") or "")).strip()
         group = str(p.get("group_name") or "").strip()
         if len(title) <= 2 or not group: continue
-        domain = title.lower() if re.fullmatch(r"(?i)[a-z0-9-]+(\.[a-z0-9-]+)+", title) else None
-        country = None
-        if domain:
-            tld = domain.rsplit(".", 1)[1]
-            cc = "GB" if tld == "uk" else tld.upper()
-            if len(tld) == 2 and tld not in _GENERIC_CCTLDS and cc in isos: country = cc
+        desc = str(p.get("description") or "")[:4000]
+        country, how, domain = _place_claim(title, desc, isos)
+        if country and country not in isos: country, how = None, None
         out.append({"victim": title[:160], "group": group[:80], "discovered": str(p.get("discovered") or "")[:19],
-                    "domain": domain, "country": country,
+                    "domain": domain, "country": country, "placed_by": how,
                     "url": "https://www.ransomlook.io/group/" + urllib.parse.quote(group, safe="")})
         if len(out) >= limit: break
     return {"source": "RansomLook (ransomware leak-site monitoring)", "count": len(out),
             "placed": sum(1 for c in out if c["country"]), "claims": out}
-
 
 def _http_get(url: str, timeout: float = 25.0, limit: int = 8000000, cache: bool = True, headers: Optional[dict] = None,
               retries: int = 2):
@@ -10260,8 +10358,10 @@ html[data-theme=light] .globe-stage::before,html[data-theme=sepia] .globe-stage:
 .glayer input:focus-visible + .sw{outline:2px solid var(--accent);outline-offset:2px}
 .glayer .dot{width:8px;height:8px;border-radius:50%;background:var(--c);box-shadow:0 0 10px var(--c);flex:none}
 .glayer .dot.hollow{background:none;border:2px solid var(--c);width:9px;height:9px}
-.glayer small{color:var(--faint);font-size:10.5px;font-weight:500;margin-left:auto;white-space:nowrap}
-.glayer b{font:600 11px/1 var(--mono);color:var(--mute);min-width:20px;text-align:right}
+.glayer .gtx{display:flex;flex-direction:column;min-width:0;flex:1;line-height:1.25}
+.glayer small{color:var(--faint);font-size:10.5px;font-weight:500;white-space:nowrap}
+.glayer .gln{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.glayer b{font:600 11px/1 var(--mono);color:var(--mute);min-width:20px;text-align:right;flex:none;white-space:nowrap}
 .glayer.loading b::after{content:"…"}
 .globe-hud-tr{top:14px;right:14px;display:flex;flex-direction:column;gap:6px}
 .gbtn{width:38px;height:38px;display:grid;place-items:center;color:var(--text);cursor:pointer;font:600 18px/1 var(--sans,system-ui);padding:0;transition:color .15s,border-color .15s}
@@ -10931,11 +11031,11 @@ nav.side button:hover{padding-left:16px}
       <div class="globe-clock globe-glass" id="globe-clock">UTC</div>
       <details class="globe-layers globe-glass" id="globe-layers" open>
         <summary>Layers</summary>
-        <label class="glayer" style="--c:#fde68a"><input type="checkbox" id="gl-night" checked><span class="sw"></span><span class="dot"></span>Day &amp; night<small>computed</small></label>
-        <label class="glayer" style="--c:var(--accent)"><input type="checkbox" id="gl-pins" checked><span class="sw"></span><span class="dot"></span>Your pins<small>this browser</small><b id="gl-pins-n">0</b></label>
-        <label class="glayer" style="--c:#fbbf24"><input type="checkbox" id="gl-quakes"><span class="sw"></span><span class="dot"></span>Earthquakes<small>USGS · live</small><b id="gl-quakes-n"></b></label>
-        <label class="glayer" style="--c:#f87171"><input type="checkbox" id="gl-outages"><span class="sw"></span><span class="dot"></span>Internet outages<small>IODA · live</small><b id="gl-outages-n"></b></label>
-        <label class="glayer" style="--c:#fb923c"><input type="checkbox" id="gl-claims"><span class="sw"></span><span class="dot hollow"></span>Ransomware claims<small>RansomLook · live</small><b id="gl-claims-n"></b></label>
+        <label class="glayer" style="--c:#fde68a"><input type="checkbox" id="gl-night" checked><span class="sw"></span><span class="dot"></span><span class="gtx"><span class="gln">Day &amp; night</span><small>computed</small></span></label>
+        <label class="glayer" style="--c:var(--accent)"><input type="checkbox" id="gl-pins" checked><span class="sw"></span><span class="dot"></span><span class="gtx"><span class="gln">Your pins</span><small>this browser</small></span><b id="gl-pins-n">0</b></label>
+        <label class="glayer" style="--c:#fbbf24"><input type="checkbox" id="gl-quakes"><span class="sw"></span><span class="dot"></span><span class="gtx"><span class="gln">Earthquakes</span><small>USGS · live</small></span><b id="gl-quakes-n"></b></label>
+        <label class="glayer" style="--c:#f87171"><input type="checkbox" id="gl-outages"><span class="sw"></span><span class="dot"></span><span class="gtx"><span class="gln">Internet outages</span><small>IODA · live</small></span><b id="gl-outages-n"></b></label>
+        <label class="glayer" style="--c:#fb923c"><input type="checkbox" id="gl-claims"><span class="sw"></span><span class="dot hollow"></span><span class="gtx"><span class="gln">Ransomware claims</span><small>RansomLook · live</small></span><b id="gl-claims-n"></b></label>
       </details>
     </div>
     <div class="globe-hud globe-hud-tr">
@@ -10963,7 +11063,7 @@ nav.side button:hover{padding-left:16px}
         <li style="--c:var(--accent)"><i></i><span><b>Your pin.</b> Exactly where the tool said (coordinates, photo GPS); a dashed ring means country level (phone, IBAN, country name).</span></li>
         <li style="--c:#fbbf24"><i></i><span><b>Earthquake</b>, sized by magnitude. Measured by seismic networks; USGS marks each one <i class="tag">reviewed</i> or <i class="tag">automatic</i>.</span></li>
         <li style="--c:#f87171"><i></i><span><b>Internet outage</b> in a country: a drop in measured connectivity. It can be a shutdown, a power or cable cut, or a measurement artefact.</span></li>
-        <li style="--c:#fb923c"><i class="hollow"></i><span><b>Claimed</b> ransomware victim: posted by the attackers, <b>unverified</b>. Placed only when the victim's domain ends in a country code (.de → Germany); the rest are listed, not placed.</span></li>
+        <li style="--c:#fb923c"><i class="hollow"></i><span><b>Claimed</b> ransomware victim: posted by the attackers, <b>unverified</b>. Placed only from what the post itself says: a Country or Location field, a country-code domain (.de → Germany), or words like “a Swiss company”. Each placed claim shows which one; the rest are listed, not placed.</span></li>
       </ul>
       <label for="gl-quake-feed">Earthquake feed</label>
       <select id="gl-quake-feed"><option value="2.5_day">M2.5+ · last 24 hours</option><option value="4.5_week">M4.5+ · last 7 days</option><option value="significant_month">Significant · last 30 days</option></select>
@@ -13056,7 +13156,7 @@ async function gbLayer(k, on) {
       msg.className = "msg okmsg";
       msg.textContent = k === "quakes" ? `${d.count} earthquakes (${d.title}) from ${d.source}.`
         : k === "outages" ? `${d.count} countries with a significant connectivity drop in the last ${d.hours} hours (${d.source}).`
-        : `${d.count} recent leak-site claims from ${d.source}; ${d.placed} could be placed by country-code domain.`;
+        : `${d.count} recent leak-site claims from ${d.source}; ${d.placed} could be placed from the post's own country details.`;
     } catch (e) {
       if (stale("globe-" + k, t)) return;
       GL.show[k] = false; $("gl-" + k).checked = false;
@@ -13072,7 +13172,9 @@ function gbAfter() {
   $("gl-pins-n").textContent = GL.pins.length || "";
   $("gl-quakes-n").textContent = GL.quakes && GL.show.quakes ? GL.quakes.count : "";
   $("gl-outages-n").textContent = GL.outages && GL.show.outages ? GL.outages.count : "";
-  $("gl-claims-n").textContent = GL.claims && GL.show.claims ? GL.claims.count : "";
+  const cn = $("gl-claims-n"), on = GL.claims && GL.show.claims;
+  cn.textContent = on ? `${GL.claims.placed}/${GL.claims.count}` : "";
+  cn.title = on ? `${GL.claims.placed} of ${GL.claims.count} claims could be placed on the map; all are in the list below` : "";
   if (GL.ready) gbLut();
   gbLists(); gbKick();
 }
@@ -13119,9 +13221,9 @@ function gbPanel() {
     const list = GL.claimsBy[s.iso] || [], c = GL.byIso[s.iso];
     set("Ransomware claims · RansomLook", c ? c.name : s.iso, gbCss(P.claim));
     parts.push(el("span", "gp-status", "Claimed · unverified"));
-    parts.push(el("p", "", `${list.length} victim${list.length === 1 ? "" : "s"} posted on leak sites with a .${s.iso === "GB" ? "uk" : s.iso.toLowerCase()} domain. The organisations have not confirmed these; treat them as claims. Dashed arcs lead to other countries hit by the same groups.`));
+    parts.push(el("p", "", `${list.length} victim${list.length === 1 ? "" : "s"} posted on leak sites and placed here from the post's own details. The organisations have not confirmed these; treat them as claims. Dashed arcs lead to other countries hit by the same groups.`));
     const ul = el("ul", "gp-list");
-    list.slice(0, 25).forEach((v) => { const li = el("li", "", v.victim); li.appendChild(el("span", "", `${v.group} · ${v.discovered.slice(0, 10)}`)); ul.appendChild(li); });
+    list.slice(0, 25).forEach((v) => { const li = el("li", "", v.victim); li.appendChild(el("span", "", `${v.group} · ${v.discovered.slice(0, 10)} · placed by ${v.placed_by || "the post"}`)); ul.appendChild(li); });
     parts.push(ul);
     const groups = [...new Set(list.map((v) => v.group))].slice(0, 4);
     groups.forEach((g) => acts.appendChild(gbLinkBtn(g + " on RansomLook", list.find((v) => v.group === g).url)));
@@ -13192,7 +13294,7 @@ function gbLists() {
     const cl = GL.claims.claims.slice(0, 40);
     out.appendChild(el("div", "cat", `Latest ransomware claims · ${GL.claims.placed} of ${GL.claims.count} placed`));
     const c = el("div", "card");
-    c.appendChild(gbTable(["Discovered", "Victim (as posted)", "Group", "Placed in"], cl.map((x) => [x.discovered.slice(0, 16), x.victim, x.group, x.country ? (GL.byIso[x.country] || {}).name || x.country : "not placed"]),
+    c.appendChild(gbTable(["Discovered", "Victim (as posted)", "Group", "Placed in"], cl.map((x) => [x.discovered.slice(0, 16), x.victim, x.group, x.country ? `${(GL.byIso[x.country] || {}).name || x.country} (${x.placed_by || "post"})` : "not placed"]),
       (i) => { const x = cl[i], k = x.country && GL.byIso[x.country]; if (k) focus({kind: "claims", iso: x.country}, k.ly, k.lx); else window.open(x.url, "_blank", "noopener"); }));
     c.appendChild(el("p", "desc", "Claimed by the attackers on their leak sites and collected by RansomLook. Unverified: an organisation listed here has not necessarily been breached."));
     out.appendChild(c);
@@ -16962,7 +17064,7 @@ GLOBE_DATA = (
     "F\",-63.05,18.08,[5]],[\"St. Kitts and Nevis\",\"KN\",-62.76,17.34,[7]],[\"St. Pierre and Miquelon\",\"PM\",-56.33,47.0"
     "4,[8]],[\"St. Vin. and Gren.\",\"VC\",-61.34,13.09,[7]],[\"Sudan\",\"SD\",29.26,16.33,[79]],[\"Suriname\",\"SR\",-55.91,4."
     "14,[31]],[\"Sweden\",\"SE\",19.02,65.86,[10,5,137]],[\"Switzerland\",\"CH\",7.46,46.72,[40]],[\"Syria\",\"SY\",38.28,35.01"
-    ",[38]],[\"São Tomé and Principe\",\"ST\",7.02,0.97,[8]],[\"Taiwan\",\"CN-TW\",120.87,23.65,[11]],[\"Tajikistan\",\"TJ\",72"
+    ",[38]],[\"São Tomé and Principe\",\"ST\",7.02,0.97,[8]],[\"Taiwan\",\"TW\",120.87,23.65,[11]],[\"Tajikistan\",\"TJ\",72"
     ".59,38.2,[70]],[\"Tanzania\",\"TZ\",34.96,-6.05,[6,6,57]],[\"Thailand\",\"TH\",101.07,15.46,[7,115]],[\"Timor-Leste\",\"T"
     "L\",125.85,-8.8,[13,5]],[\"Togo\",\"TG\",1.06,8.81,[25]],[\"Tonga\",\"TO\",-175.16,-21.21,[9]],[\"Trinidad and Tobago\",\""
     "TT\",-60.92,11.0,[8]],[\"Tunisia\",\"TN\",9.01,33.69,[42,7]],[\"Turkey\",\"TR\",34.51,39.35,[118,22]],[\"Turkmenistan\",\""

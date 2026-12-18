@@ -4827,6 +4827,33 @@ class TestGlobe(unittest.TestCase):
         self.assertEqual(by["acme-gmbh.de"]["url"], "https://www.ransomlook.io/group/lockbit3")
         self.assertIn("error", dork.ransomlook_recent(_get=lambda url, **k: (b'{"not": "a list"}', None)))
 
+    def test_claim_placement_uses_only_what_the_post_says(self):
+        # shapes taken from real RansomLook posts (Dec 2026); the last group must stay unplaced
+        isos = dork._globe_isos()
+        place = lambda title, desc="": dork._place_claim(title, desc, isos)[:2]
+        self.assertEqual(place("Union Gap School District", "Country: United States | Employees: 200"),
+                         ("US", "the post's Country field"))
+        self.assertEqual(place("U*** F***", "Website: u*******.c** | Location: India | Revenue: 11M"),
+                         ("IN", "the post's Location field"))
+        self.assertEqual(place("x", "Location: Austin, Texas, USA")[0], "US")
+        self.assertEqual(place("Prima Assicurazioni", "direct insurance · Italy")[0], "IT")
+        self.assertEqual(place("Digitec Galaxus", "a Swiss online store specializing in electronics"),
+                         ("CH", 'the post\'s own words ("a Swiss")'))
+        self.assertEqual(place("Pepsi", "A Philippine-based Pepsi-Cola Manufacturing company")[0], "PH")
+        self.assertEqual(place("x", "UK-based retailer")[0], "GB")
+        self.assertEqual(place("x", "Website: https://shop.example.co.uk/ | Revenue"), ("GB", "the .uk domain"))
+        self.assertEqual(place("x", "Country: Georgia")[0], "GE", "an explicit Country field is trusted")
+        for desc in ("Location: Atlanta, Georgia", "Location: Muntinlupa City", "The Latin American unit",
+                     "A New Jersey firm", "The Company provides", "based in Dallas and Fort Worth, Texas",
+                     "Data is being prepared for publication.", "Banking"):
+            self.assertEqual(place("x", desc), (None, None), desc)
+        self.assertEqual(place("startup.io"), (None, None))
+        self.assertEqual(dork._place_claim("x", "Website : pwxsolutions.com Revenue", isos)[2], "pwxsolutions.com")
+
+    def test_taiwan_has_its_iso_code(self):
+        self.assertIn("TW", dork._globe_isos())
+        self.assertNotIn("CN-TW", dork.GLOBE_DATA)
+
     def test_live_routes(self):
         import json as _json
         with mock.patch.object(dork, "_http_get", return_value=(b'{"features": []}', None)):

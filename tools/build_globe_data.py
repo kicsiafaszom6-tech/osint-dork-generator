@@ -53,6 +53,7 @@ def main(path):
         pr, g = f["properties"], f["geometry"]
         iso = pr.get("ISO_A2_EH") if pr.get("ISO_A2") in (None, "-99") else pr["ISO_A2"]
         if iso in (None, "-99"): iso = ""
+        if iso == "CN-TW": iso = "TW"   # Natural Earth's code; ISO 3166-1 is TW
         polys = g["coordinates"] if g["type"] == "MultiPolygon" else [g["coordinates"]]
         rings = [r for p in polys for r in p]
         big = max(rings, key=area)

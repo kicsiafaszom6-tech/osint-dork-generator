@@ -136,7 +136,7 @@ Option mode does not clear the screen and does not wait for Enter, so the output
 - **Live layers:** off until you switch them on, and each one is a single request made by the server:
   - **Earthquakes** from USGS (M2.5+ in the last 24 hours, M4.5+ in the last 7 days, or significant ones in the last 30 days);
   - **Internet outages** by country from IODA (Georgia Tech);
-  - **Ransomware claims** from RansomLook. These are clearly marked as **unverified** claims, and they are placed on the map only when the victim's domain ends in a country code (`.de` → Germany).
+  - **Ransomware claims** from RansomLook. These are clearly marked as **unverified** claims, and they are placed on the map only from what the post itself says: a Country or Location field, a country-code domain (`.de` → Germany), or wording such as "a Swiss company". Each placed claim shows which of these it relied on; everything else is listed, not placed. In practice only a small share of posts can be placed this way.
 - **Interaction:** drag, scroll or pinch to zoom, use the keyboard, hover over a country, and click anything for its details.
 
 ## Web interface (v3.4)
