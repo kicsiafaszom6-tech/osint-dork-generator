@@ -109,7 +109,7 @@ class ChunkSock:
 
 def prop(rnd):
     """One random property that must always hold. Returns None or a failure message."""
-    k = rnd.randrange(11)
+    k = rnd.randrange(12)
     if k == 0:
         t = "".join(rnd.choice(LETTERS + LETTERS.upper() + " .,!0123") for _ in range(rnd.randint(0, 60)))
         key = "".join(rnd.choice(LETTERS) for _ in range(rnd.randint(1, 12)))
@@ -214,6 +214,24 @@ def prop(rnd):
         if dork._file_kind(txt) not in [k for k, _rx in dork._FILE_KINDS] + ["other"]: return "file kind"
         if not isinstance(dork._looks_secret(bit(), txt), bool): return "looks_secret"
         json.dumps([pages, top, leaks])
+    elif k == 10:      # EVTX rules on random event records, registry autostart flags on random command lines
+        words = ("4625", "4624", "4688", "4698", "7045", "4104", "4769", "1", "10", "powershell", "-enc", "AAAAAAAAAAAAAAAAAAAAAAAA",
+                 "certutil -urlcache", "\\Temp\\", "lsass.exe", "0x1010", "seclogo", "9", "&lt;", "<", "\"", "0x17", "S-1-5-32-544")
+        bit = lambda: rnd.choice(words + tuple(PIECES))
+        recs = []
+        for i in range(rnd.randint(0, 30)):
+            data = "".join('<Data Name="%s">%s</Data>' % (rnd.choice(("TargetUserName", "IpAddress", "CommandLine", "LogonType", "ServiceName",
+                                                                        "ImagePath", "TaskContent", "ScriptBlockText", "TargetImage", "Status")),
+                                                          "".join(bit() for _ in range(rnd.randint(0, 6))).replace("<", "&lt;"))
+                           for _ in range(rnd.randint(0, 6)))
+            recs.append({"id": i, "time": rnd.choice(("2026-03-01T10:00:%02dZ" % rnd.randrange(60), "", "x", "2026-13-45T25:61:00Z")),
+                         "xml": '<Event><System><Provider Name="%s"/><EventID>%s</EventID></System><EventData>%s</EventData></Event>'
+                                % (rnd.choice(("Microsoft-Windows-Sysmon", "Microsoft-Windows-Security-Auditing", "x")), bit(), data)})
+        d = dork.evtx_detect(recs)
+        if not all(x["level"] in ("high", "medium", "low") and x["count"] >= 1 and len(x["examples"]) <= 5 for x in d["detections"]):
+            return "evtx detection shape"
+        json.dumps(d)
+        if not isinstance(dork._reg_autostart_flag("".join(bit() for _ in range(rnd.randint(0, 20)))), str): return "reg flag"
     else:
         data = bytes(rnd.randrange(256) for _ in range(rnd.randint(0, 3000)))
         if rnd.random() < 0.5: data = rnd.choice((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF89a", b"%PDF-1.4")) + data

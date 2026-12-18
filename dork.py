@@ -3366,16 +3366,20 @@ def action_sqlite(data: bytes):
 
 _REG_TYPES = {0: "REG_NONE", 1: "REG_SZ", 2: "REG_EXPAND_SZ", 3: "REG_BINARY", 4: "REG_DWORD",
               5: "REG_DWORD_BE", 6: "REG_LINK", 7: "REG_MULTI_SZ", 8: "REG_RESOURCE_LIST", 11: "REG_QWORD"}
-_REG_NOTABLE = {
-    "run": ("high", "Autostart (Run key) — persistence"),
-    "runonce": ("high", "Autostart (RunOnce) — persistence"),
-    "services": ("medium", "Service definitions"),
-    "userassist": ("low", "UserAssist — program execution history"),
-    "appcompatcache": ("medium", "AppCompatCache / ShimCache — program execution evidence"),
-    "amcache": ("medium", "Amcache — installed/executed applications"),
-    "inventoryapplicationfile": ("medium", "Amcache application inventory"),
-    "typedurls": ("low", "Typed URLs — browsing evidence"),
-    "mru": ("low", "MRU list — recently used"),
+_REG_NOTABLE = {   # key names (exact, any case) where the forensic artifacts live; listed only when the key holds something
+    "run": ("medium", "Autostart (Run key): persistence"),
+    "runonce": ("medium", "Autostart (RunOnce): persistence"),
+    "userassist": ("low", "UserAssist: programs the user started"),
+    "appcompatcache": ("low", "AppCompatCache / ShimCache: programs Windows checked"),
+    "inventoryapplicationfile": ("low", "Amcache: program files with SHA-1"),
+    "typedurls": ("low", "Typed URLs: browsing evidence"),
+    "typedpaths": ("low", "Typed paths: Explorer address bar"),
+    "runmru": ("low", "RunMRU: commands typed in the Run dialog"),
+    "recentdocs": ("low", "RecentDocs: recently opened files"),
+    "wordwheelquery": ("low", "WordWheelQuery: Explorer searches"),
+    "usbstor": ("low", "USBSTOR: USB storage devices"),
+    "mountpoints2": ("low", "MountPoints2: drives and shares the user opened"),
+    "profiles": ("low", "Network profiles or user profiles"),
 }
 
 
@@ -3488,11 +3492,470 @@ class _RegHive:
             if v: vals.append(v)
         return vals
 
+    def raw_value(self, vk_off):
+        """(name, type, raw bytes) of a value, big-data ('db') values included."""
+        import struct
+        c = self.cell(vk_off)
+        if len(c) < 20 or c[:2] != b"vk":
+            return None
+        name_len, data_size, data_off, vtype, flags = struct.unpack_from("<HIIIH", c, 2)
+        name = c[20:20 + name_len].decode("latin-1" if flags & 1 else "utf-16-le", "replace") if name_len else ""
+        real = data_size & 0x7FFFFFFF
+        if data_size & 0x80000000:
+            return name, vtype, struct.pack("<I", data_off)[:real]
+        d = self.cell(data_off)
+        if real > 16344 and d[:2] == b"db":
+            cnt, lst_off = struct.unpack_from("<HI", d, 2)
+            lst, parts, got = self.cell(lst_off), [], 0
+            for i in range(min(cnt, 65535)):
+                if 4 * i + 4 > len(lst) or got >= real: break
+                seg = self.cell(struct.unpack_from("<I", lst, 4 * i)[0])[:16344]
+                parts.append(seg); got += len(seg)
+            return name, vtype, b"".join(parts)[:real]
+        return name, vtype, d[:real]
+
+    def vals(self, nk):
+        """{value name: (type, raw bytes)}, looked up without regard to case (as Windows does)."""
+        import struct
+        out = []
+        if nk and nk["value_count"] not in (0, 0xFFFFFFFF) and nk["values_off"] not in (0, 0xFFFFFFFF):
+            lc = self.cell(nk["values_off"])
+            for i in range(min(nk["value_count"], 20000)):
+                if i * 4 + 4 > len(lc): break
+                v = self.raw_value(struct.unpack_from("<I", lc, i * 4)[0])
+                if v: out.append((v[0], (v[1], v[2])))
+        return _RegVals(out)
+
+    def children(self, nk):
+        """[(subkey name, subkey)]"""
+        if not nk: return []
+        kids = (self.read_key(o) for o in self.subkey_offsets(nk["subkeys_off"]))
+        return [(k["name"], k) for k in kids if k]
+
+    def find(self, path, start=None):
+        """The key at a backslash path below `start` (default: the root key), names compared without regard to case."""
+        nk = start or self.read_key(self.root)
+        for part in str(path).split("\\"):
+            if not part or not nk: continue
+            low = part.lower()
+            nk = next((k for n, k in self.children(nk) if n.lower() == low), None)
+        return nk
+
+
+class _RegVals(dict):
+    """A dict of registry values whose lookups ignore case; iteration keeps the stored names."""
+    def __init__(self, items):
+        super().__init__(items)
+        self._low = {k.lower(): k for k in self}
+
+    def _k(self, k):
+        return self._low.get(k.lower(), k) if isinstance(k, str) else k
+
+    def __getitem__(self, k): return dict.__getitem__(self, self._k(k))
+    def get(self, k, d=None): return dict.get(self, self._k(k), d)
+    def __contains__(self, k): return dict.__contains__(self, self._k(k))
+
+# ── decoded registry artifacts (the RegRipper idea: known keys, decoded values) ──
+# Autostart commands that deserve a look: user-writable folders, script hosts and download cradles.
+_REG_SUS_PATH = re.compile(r"(?:\\|%)(?:appdata|localappdata|temp|tmp|programdata|public|perflogs|downloads)(?:\\|%)|\\users\\public\\", re.I)
+_REG_SUS_CMD = re.compile(r"\b(?:powershell|pwsh)(?:\.exe)?\b.*?(?:\s-e(?:nc(?:odedcommand)?)?\s|\s-w(?:indowstyle)?\s+h|\biex\b|"
+                          r"downloadstring|downloadfile|frombase64string|invoke-webrequest|\biwr\b)|"
+                          r"\b(?:mshta|wscript|cscript|regsvr32|rundll32|certutil|bitsadmin|msiexec)(?:\.exe)?\b[^\n]*?"
+                          r"(?:https?:|\.js\b|\.jse\b|\.vbs\b|\.vbe\b|\.hta\b|\.sct\b|scrobj|javascript:|-urlcache|/transfer|/i:)", re.I)
+_KNOWN_FOLDERS = {
+    "{6D809377-6AF0-444B-8957-A3773F02200E}": "%ProgramFiles%", "{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}": "%ProgramFiles(x86)%",
+    "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}": "%SystemRoot%\\System32", "{D65231B0-B2F1-4857-A4CE-A8E7C6EA7D27}": "%SystemRoot%\\SysWOW64",
+    "{F38BF404-1D43-42F2-9305-67DE0B28FC23}": "%SystemRoot%",
+    "{0139D44E-6AFE-49F2-8690-3DAFCAE6FFB8}": "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs",
+    "{A77F5D77-2E2B-44C3-A6A2-ABA601054A51}": "%AppData%\\Microsoft\\Windows\\Start Menu\\Programs",
+    "{9E3995AB-1F9C-4F13-B827-48B24B6C7174}": "%AppData%\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned",
+    "{374DE290-123F-4565-9164-39C4925E467B}": "%UserProfile%\\Downloads", "{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}": "%LocalAppData%",
+    "{3EB685DB-65F9-4CF6-A03A-E3EF65729F3D}": "%AppData%", "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}": "%UserProfile%\\Desktop",
+    "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}": "%UserProfile%\\Documents"}
+_USERASSIST_KIND = {"{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}": "program", "{F4E57C4B-2036-45F0-A9AB-443BCFE33D9F}": "shortcut"}
+_NET_TYPES = {6: "wired", 23: "VPN", 71: "wireless", 243: "mobile broadband"}
+_SVC_START = {0: "boot", 1: "system", 2: "automatic", 3: "on demand", 4: "disabled"}
+_WELL_KNOWN_SIDS = {"S-1-5-18": "SYSTEM", "S-1-5-19": "LOCAL SERVICE", "S-1-5-20": "NETWORK SERVICE"}
+
+
+# Well-known programs that live in those folders (Defender's platform folder, per-user installs of common apps).
+_REG_KNOWN_PLACES = re.compile(r"\\programdata\\microsoft\\windows defender(?: advanced threat protection)?\\|"
+                               r"\\appdata\\local\\microsoft\\(?:onedrive\\(?:[\d.]+\\)?onedrive(?:standaloneupdater)?\.exe|teams\\(?:update|current\\teams)\.exe)|"
+                               r"\\appdata\\local\\(?:discord\\update\.exe|slack\\slack\.exe|google\\update\\googleupdate\.exe)|"
+                               r"\\appdata\\roaming\\(?:spotify\\spotify\.exe|zoom\\bin\\zoom\.exe)", re.I)
+
+
+def _reg_autostart_flag(cmd: str) -> str:
+    c = str(cmd or "")[:4096]          # a command line; the cap keeps a hostile hive from making the regexes slow
+    if _REG_SUS_CMD.search(c): return "script host or download cradle"
+    if _REG_SUS_PATH.search(c) and not _REG_KNOWN_PLACES.search(c): return "runs from a user-writable folder"
+    return ""
+
+
+def _reg_ft(raw: bytes, off: int = 0):
+    """A FILETIME inside binary data, as 'YYYY-MM-DD HH:MM:SS UTC'; None for empty or 'never'."""
+    import struct
+    if len(raw) < off + 8: return None
+    v = struct.unpack_from("<Q", raw, off)[0]
+    return None if v in (0, 0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF) else _RegHive._filetime(None, v)
+
+
+def _unix_utc(t) -> str:
+    import datetime
+    try:
+        return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC") if t else ""
+    except (ValueError, OverflowError, OSError):
+        return ""
+
+
+def _reg_systemtime(raw: bytes):
+    """16-byte SYSTEMTIME (NetworkList dates; local time of the machine)."""
+    import struct
+    if len(raw) < 16: return None
+    y, mo, _dow, d, h, mi, s, _ms = struct.unpack_from("<8H", raw, 0)
+    return f"{y:04d}-{mo:02d}-{d:02d} {h:02d}:{mi:02d}:{s:02d}" if 1601 <= y <= 9999 and 1 <= mo <= 12 and 1 <= d <= 31 else None
+
+
+def _reg_mru_order(vals: dict) -> list:
+    """Value names in most-recent-first order from MRUListEx (DWORD list, ends 0xFFFFFFFF) or MRUList (letters)."""
+    import struct
+    if "MRUListEx" in vals:
+        raw = vals["MRUListEx"][1]
+        order = []
+        for i in range(0, len(raw) - 3, 4):
+            n = struct.unpack_from("<I", raw, i)[0]
+            if n == 0xFFFFFFFF: break
+            order.append(str(n))
+        return order
+    ml = vals.get("MRUList")
+    if ml: return [c for c in ml[1].decode("utf-16-le", "replace").rstrip("\x00")]
+    return sorted((k for k in vals if re.fullmatch(r"[0-9]{1,9}", k)), key=int)
+
+
+def _reg_utf16z(raw: bytes) -> str:
+    """The leading NUL-terminated UTF-16LE string of a binary value (RecentDocs, WordWheelQuery)."""
+    for i in range(0, len(raw) - 1, 2):
+        if raw[i] == 0 and raw[i + 1] == 0:
+            return raw[:i].decode("utf-16-le", "replace")
+    return raw.decode("utf-16-le", "replace")
+
+
+def _reg_str(vals: dict, name: str) -> str:
+    v = vals.get(name)
+    if not v: return ""
+    vtype, raw = v
+    if vtype in (1, 2): return raw.decode("utf-16-le", "replace").split("\x00")[0].strip()
+    if vtype == 7: return " | ".join(s for s in raw.decode("utf-16-le", "replace").split("\x00") if s)
+    if vtype == 4 and len(raw) >= 4: return str(int.from_bytes(raw[:4], "little"))
+    return ""
+
+
+def _reg_dword(vals: dict, name: str):
+    v = vals.get(name)
+    return int.from_bytes(v[1][:4], "little") if v and len(v[1]) >= 4 else None
+
+
+def _shimcache_win10(raw: bytes):
+    """AppCompatCache in the Windows 10/11 layout: a header (its size in the first DWORD), then '10ts' entries of
+    path + the file's last-modified time. None when the data is in another (older) layout."""
+    import struct
+    if len(raw) < 0x34: return None
+    hdr = struct.unpack_from("<I", raw, 0)[0]
+    if hdr not in (0x30, 0x34) or raw[hdr:hdr + 4] != b"10ts": return None
+    rows, o = [], hdr
+    while o + 12 <= len(raw) and raw[o:o + 4] == b"10ts" and len(rows) < 2048:
+        size = struct.unpack_from("<I", raw, o + 8)[0]
+        e = o + 12
+        if size < 2 or e + size > len(raw): break
+        plen = struct.unpack_from("<H", raw, e)[0]
+        path = raw[e + 2:e + 2 + plen].decode("utf-16-le", "replace")
+        rows.append([path, _reg_ft(raw, e + 2 + plen) or ""])
+        o = e + size
+    return rows
+
+
+def _reg_artifacts(hive) -> tuple:
+    """Known keys of SYSTEM, SOFTWARE, SAM, NTUSER.DAT and Amcache.hve, decoded. Returns (sections, findings)."""
+    import struct, codecs
+    secs, finds = [], []
+
+    def sec(sid, title, cols, rows, note="", limit=300):
+        if rows: secs.append({"id": sid, "title": title, "cols": cols, "rows": rows[:limit], "total": len(rows), "note": note})
+
+    def add(level, title, evidence, fix):
+        finds.append({"level": level, "title": title, "evidence": evidence, "fix": fix, "url": ""})
+
+    def autostart(where, vals_, rows):
+        for name, (vtype, raw) in sorted(vals_.items()):
+            if vtype not in (1, 2): continue
+            cmd = raw.decode("utf-16-le", "replace").split("\x00")[0].strip()
+            if not cmd: continue
+            flag = _reg_autostart_flag(cmd)
+            rows.append([where, name, cmd, flag])
+
+    run_rows, svc_rows, cs, auto = [], [], None, 0
+    # ── SYSTEM ──
+    sel = hive.find("Select")
+    if sel:
+        cur = _reg_dword(hive.vals(sel), "Current")
+        cs = f"ControlSet{cur:03d}" if cur else None
+    if not cs and hive.find("ControlSet001"): cs = "ControlSet001"
+    if cs:
+        info = []
+        cn = hive.find(cs + "\\Control\\ComputerName\\ComputerName")
+        if cn and _reg_str(hive.vals(cn), "ComputerName"): info.append(["Computer name", _reg_str(hive.vals(cn), "ComputerName")])
+        tz = hive.find(cs + "\\Control\\TimeZoneInformation")
+        if tz:
+            tv = hive.vals(tz)
+            bias = _reg_dword(tv, "ActiveTimeBias")
+            name = _reg_str(tv, "TimeZoneKeyName") or _reg_str(tv, "StandardName")
+            if bias is not None:
+                bias = bias - (1 << 32) if bias >= 1 << 31 else bias
+                off = -bias
+                name = (name + " · " if name else "") + f"UTC{'+' if off >= 0 else '-'}{abs(off) // 60:02d}:{abs(off) % 60:02d} when the hive was saved"
+            if name: info.append(["Time zone", name])
+        win = hive.find(cs + "\\Control\\Windows")
+        if win and "ShutdownTime" in hive.vals(win):
+            t = _reg_ft(hive.vals(win)["ShutdownTime"][1])
+            if t: info.append(["Last shutdown", t])
+        info.append(["Current control set", cs])
+        sec("system", "This computer (SYSTEM)", ["Item", "Value"], info)
+        usb = []
+        stor = hive.find(cs + "\\Enum\\USBSTOR")
+        for dev_name, dev in hive.children(stor) if stor else []:
+            m = dict(re.findall(r"(Ven|Prod|Rev)_([^&]*)", dev_name))
+            for serial, inst in hive.children(dev):
+                iv = hive.vals(inst)
+                times = {}
+                props = hive.find("Properties\\{83da6326-97a6-4088-9453-a1923f573b29}", inst)
+                for code, label in (("0064", "first"), ("0066", "last connected"), ("0067", "last removed")):
+                    k = (hive.find(code, props) or hive.find("0000" + code, props)) if props else None
+                    if k and not k["value_count"]: k = next((c for _n, c in hive.children(k)), None)   # Windows 7: ...\00000064\00000000
+                    v = next(iter(hive.vals(k).values()), None) if k else None
+                    if v and len(v[1]) >= 8: times[label] = _reg_ft(v[1]) or ""
+                real = serial.split("&")[0] if len(serial) > 1 and serial[1] != "&" else ""
+                usb.append([_reg_str(iv, "FriendlyName") or " ".join(x for x in (m.get("Ven", ""), m.get("Prod", "")) if x).replace("_", " "),
+                            real or serial + " (made up by Windows: the device has no serial)", times.get("first", ""),
+                            times.get("last connected", "") or (inst["modified"] or ""), times.get("last removed", "")])
+        sec("usb", "USB storage devices (USBSTOR)", ["Device", "Serial", "First connected", "Last connected", "Last removed"], usb,
+            "When the Properties times are missing, “Last connected” is the key's last-write time: close, but not exact.")
+        nets = []
+        ifs = hive.find(cs + "\\Services\\Tcpip\\Parameters\\Interfaces")
+        for guid, k in hive.children(ifs) if ifs else []:
+            v = hive.vals(k)
+            ip = _reg_str(v, "DhcpIPAddress") or _reg_str(v, "IPAddress")
+            if not ip or ip in ("0.0.0.0", "0.0.0.0 | 0.0.0.0"): continue
+            nets.append([ip, _reg_str(v, "DhcpServer"), _reg_str(v, "DhcpDomain") or _reg_str(v, "Domain"),
+                         _unix_utc(_reg_dword(v, "LeaseObtainedTime")), guid])
+        sec("ifaces", "Network interfaces (last addresses)", ["IP address", "DHCP server", "Domain", "Lease obtained", "Interface"], nets)
+        svcs = hive.find(cs + "\\Services")
+        for name, k in hive.children(svcs) if svcs else []:
+            v = hive.vals(k)
+            start, img = _reg_dword(v, "Start"), _reg_str(v, "ImagePath")
+            if start == 2: auto += 1
+            flag = _reg_autostart_flag(img) if start in (0, 1, 2) else ""
+            if flag: svc_rows.append(["Service " + name, _SVC_START.get(start, str(start)), img, flag])
+        for r in svc_rows:
+            add("high" if r[3].startswith("script") else "medium", f"Service that starts by itself {r[3]}: {r[0][8:]}", r[2],
+                "Check the file and who created the service (System event 7045, Security 4697).")
+        shim = hive.find(cs + "\\Control\\Session Manager\\AppCompatCache")
+        if shim and "AppCompatCache" in hive.vals(shim):
+            rows = _shimcache_win10(hive.vals(shim)["AppCompatCache"][1])
+            if rows is None:
+                secs.append({"id": "shimcache", "title": "ShimCache (AppCompatCache)", "cols": [], "rows": [], "total": 0,
+                             "note": "Present, but in a pre-Windows 10 layout that this tool does not decode."})
+            else:
+                sec("shimcache", "Programs Windows checked (ShimCache)", ["Path", "File last modified"], rows,
+                    "Newest first. On Windows 10/11 an entry shows the file was on the disk, not that it ran; the time is the file's "
+                    "own last-modified time.", limit=500)
+    # ── SOFTWARE ──
+    cv = hive.find("Microsoft\\Windows NT\\CurrentVersion")
+    if cv:
+        v = hive.vals(cv)
+        rows = []
+        prod, build = _reg_str(v, "ProductName"), _reg_str(v, "CurrentBuild") or _reg_str(v, "CurrentBuildNumber")
+        if prod:
+            if re.fullmatch(r"[0-9]{1,9}", build) and int(build) >= 22000 and "Windows 10" in prod:
+                prod = prod.replace("Windows 10", "Windows 11") + " (the hive says Windows 10: a known Windows quirk)"
+            rows.append(["Windows", prod])
+        ver = _reg_str(v, "DisplayVersion") or _reg_str(v, "ReleaseId")
+        ubr = _reg_dword(v, "UBR")
+        if ver or build: rows.append(["Version", " ".join(x for x in (ver, f"build {build}{'.' + str(ubr) if ubr else ''}" if build else "") if x)])
+        if _reg_str(v, "EditionID"): rows.append(["Edition", _reg_str(v, "EditionID")])
+        if _unix_utc(_reg_dword(v, "InstallDate")): rows.append(["Installed", _unix_utc(_reg_dword(v, "InstallDate"))])
+        for label, name in (("Registered owner", "RegisteredOwner"), ("Organization", "RegisteredOrganization")):
+            if _reg_str(v, name): rows.append([label, _reg_str(v, name)])
+        sec("os", "Windows installation (SOFTWARE)", ["Item", "Value"], rows)
+        wl = hive.find("Winlogon", cv)
+        if wl:
+            w = hive.vals(wl)
+            shell, ui = _reg_str(w, "Shell"), _reg_str(w, "Userinit")
+            if shell and shell.lower() not in ("explorer.exe", "explorer"):
+                add("high", "Winlogon Shell is not explorer.exe", shell, "Restore Shell to explorer.exe; anything added here starts with every logon (persistence).")
+                run_rows.append(["Winlogon", "Shell", shell, "not the default"])
+            if ui and ui.lower().rstrip(",") not in ("c:\\windows\\system32\\userinit.exe", "userinit.exe", "userinit"):
+                add("high", "Winlogon Userinit runs more than userinit.exe", ui, "Restore Userinit to C:\\Windows\\system32\\userinit.exe, ; extra programs here start with every logon.")
+                run_rows.append(["Winlogon", "Userinit", ui, "not the default"])
+            if _reg_str(w, "AutoAdminLogon") == "1":
+                pw = "DefaultPassword" in w
+                add("high" if pw else "medium", "Automatic logon is on" + (" and the password is stored in the registry" if pw else ""),
+                     f"User: {_reg_str(w, 'DefaultDomainName') + chr(92) if _reg_str(w, 'DefaultDomainName') else ''}{_reg_str(w, 'DefaultUserName')}"
+                     + (f" · DefaultPassword: {_reg_str(w, 'DefaultPassword')}" if pw else ""),
+                     "Turn automatic logon off and change that password: anyone with the hive (or the machine) can read it.")
+        ifeo = hive.find("Image File Execution Options", cv)
+        for exe, k in hive.children(ifeo) if ifeo else []:
+            dbg = _reg_str(hive.vals(k), "Debugger")
+            if dbg:
+                add("high", f"Debugger set for {exe} (Image File Execution Options)", dbg,
+                     "Delete the Debugger value unless it is yours: Windows starts it instead of the real program (a known hijack and persistence trick).")
+                run_rows.append(["IFEO " + exe, "Debugger", dbg, "hijack"])
+        prof = hive.find("NetworkList\\Profiles", cv)
+        nl = []
+        for guid, k in hive.children(prof) if prof else []:
+            v = hive.vals(k)
+            t = _reg_dword(v, "NameType")
+            nl.append([_reg_str(v, "ProfileName") or guid, _NET_TYPES.get(t, str(t) if t is not None else ""),
+                       _reg_systemtime(v.get("DateCreated", (0, b""))[1]) or "", _reg_systemtime(v.get("DateLastConnected", (0, b""))[1]) or ""])
+        nl.sort(key=lambda r: r[3], reverse=True)
+        sec("networks", "Networks this computer joined (NetworkList)", ["Network", "Type", "First connected", "Last connected"], nl,
+            "Times are the computer's local time, as Windows stores them here.")
+        pl = hive.find("ProfileList", cv)
+        users = []
+        for sid, k in hive.children(pl) if pl else []:
+            users.append([_reg_str(hive.vals(k), "ProfileImagePath"), sid + (f" ({_WELL_KNOWN_SIDS[sid]})" if sid in _WELL_KNOWN_SIDS else ""), k["modified"] or ""])
+        sec("profiles", "User profiles (ProfileList)", ["Folder", "SID", "Key last written"], users)
+    for where, path in (("Run (all users)", "Microsoft\\Windows\\CurrentVersion\\Run"), ("RunOnce (all users)", "Microsoft\\Windows\\CurrentVersion\\RunOnce"),
+                        ("Run (32-bit, all users)", "WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run"),
+                        ("RunOnce (32-bit, all users)", "WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\RunOnce"),
+                        ("Policies Run (all users)", "Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run"),
+                        ("Run (this user)", "Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+                        ("RunOnce (this user)", "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce"),
+                        ("Policies Run (this user)", "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run")):
+        k = hive.find(path)
+        if k: autostart(where, hive.vals(k), run_rows)
+    legacy = hive.find("Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows")
+    if legacy:
+        lv = hive.vals(legacy)
+        for name in ("Load", "Run"):
+            if _reg_str(lv, name): run_rows.append(["Windows " + name + " (this user, legacy)", name, _reg_str(lv, name), "legacy autostart"])
+    if cs:
+        run_rows += svc_rows
+    for r in run_rows:
+        if r[3] in ("script host or download cradle", "runs from a user-writable folder") and not r[0].startswith("Service "):
+            add("high" if r[3].startswith("script") else "medium", f"Autostart entry {r[1]} ({r[0]}) {r[3]}", r[2],
+                 "Check the file's signer and hash; per-user apps (OneDrive, Teams) live in AppData too." if r[3].startswith("runs") else
+                "Find out what it runs or downloads and remove it if nobody can explain it: a script host at logon is a classic persistence pattern.")
+    sec("autostart", "Autostart entries", ["Where", "Name", "Command", "Flag"], run_rows,
+        f"Services are listed only when they start by themselves from a suspicious place{f' ({auto} automatic services in total)' if cs else ''}.")
+    progs = []
+    for path in ("Microsoft\\Windows\\CurrentVersion\\Uninstall", "WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"):
+        u = hive.find(path)
+        for _name, k in hive.children(u) if u else []:
+            v = hive.vals(k)
+            if not _reg_str(v, "DisplayName"): continue
+            d = _reg_str(v, "InstallDate")
+            progs.append([_reg_str(v, "DisplayName"), _reg_str(v, "DisplayVersion"), _reg_str(v, "Publisher"),
+                          f"{d[:4]}-{d[4:6]}-{d[6:8]}" if re.fullmatch(r"\d{8}", d) else d, k["modified"] or ""])
+    progs.sort(key=lambda r: r[0].lower())
+    sec("programs", "Installed programs", ["Name", "Version", "Publisher", "Installed", "Key last written"], progs, limit=500)
+    # ── SAM ──
+    names = hive.find("SAM\\Domains\\Account\\Users\\Names")
+    if names:
+        accts = []
+        for uname, k in hive.children(names):
+            rid = next((t for t, _r in hive.vals(k).values()), None)
+            if rid is None: continue
+            uk = hive.find(f"SAM\\Domains\\Account\\Users\\{rid:08X}")
+            f = hive.vals(uk).get("F", (0, b""))[1] if uk else b""
+            if len(f) < 0x44:
+                accts.append([uname, str(rid), "", "", "", "", "", ""]); continue
+            acb = struct.unpack_from("<H", f, 0x38)[0]
+            accts.append([uname, str(rid), _reg_ft(f, 0x08) or "never", _reg_ft(f, 0x18) or "", str(struct.unpack_from("<H", f, 0x42)[0]),
+                          str(struct.unpack_from("<H", f, 0x40)[0]), _reg_ft(f, 0x28) or "", "disabled" if acb & 1 else "enabled"])
+            if rid == 501 and not acb & 1:
+                add("medium", "The Guest account is enabled", f"{uname} (RID 501)", "Disable Guest unless it is needed: it is off by default, so someone turned it on.")
+            if acb & 4 and not acb & 1:
+                add("medium", f"Account {uname} needs no password", f"RID {rid}: ACB flag 'password not required' (0x0004)",
+                    "Set a password or disable the account: it can log on with an empty password where policy allows it.")
+        sec("sam", "Local accounts (SAM)", ["User", "RID", "Last logon", "Password set", "Logons", "Failed", "Last failed", "Status"], accts)
+    # ── NTUSER.DAT ──
+    ua_root = hive.find("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist")
+    ua = []
+    for guid, k in hive.children(ua_root) if ua_root else []:
+        cnt = hive.find("Count", k)
+        for enc, (vtype, raw) in sorted(hive.vals(cnt).items()) if cnt else []:
+            name = codecs.encode(enc, "rot_13")
+            if name.startswith("UEME_"): continue
+            for g, p in _KNOWN_FOLDERS.items():
+                if name.upper().startswith(g): name = p + name[len(g):]; break
+            if len(raw) >= 68:
+                runs, focus_n, focus_ms = struct.unpack_from("<III", raw, 4)
+                ua.append([name, _USERASSIST_KIND.get(guid.upper(), ""), runs, f"{focus_ms // 60000}m {focus_ms // 1000 % 60}s" if focus_ms else "",
+                           _reg_ft(raw, 60) or ""])
+            elif len(raw) == 16:
+                runs = struct.unpack_from("<I", raw, 4)[0]
+                ua.append([name, _USERASSIST_KIND.get(guid.upper(), ""), max(runs - 5, 0), "", _reg_ft(raw, 8) or ""])
+    ua.sort(key=lambda r: r[4], reverse=True)
+    sec("userassist", "Programs this user started (UserAssist)", ["Program", "Kind", "Runs", "Focus time", "Last run"], ua,
+        "From the Start menu, Explorer and shortcuts; a program started from a command line is not counted.", limit=500)
+    rd = hive.find("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RecentDocs")
+    if rd:
+        v = hive.vals(rd)
+        order = _reg_mru_order(v)
+        docs = [[i + 1, _reg_utf16z(v[n][1])] for i, n in enumerate(order) if n in v]
+        sec("recentdocs", "Recently opened files (RecentDocs)", ["#", "File or folder"], docs,
+            f"1 = most recent, opened around {rd['modified']} (the key's last-write time)." if rd["modified"] and docs else "")
+    for sid, title, path, sfx in (("runmru", "Typed in the Run dialog (RunMRU)", "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RunMRU", True),
+                                  ("wordwheel", "Explorer searches (WordWheelQuery)", "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\WordWheelQuery", False)):
+        k = hive.find(path)
+        if not k: continue
+        v = hive.vals(k)
+        rows = []
+        for i, n in enumerate(_reg_mru_order(v)):
+            if n not in v: continue
+            s = _reg_utf16z(v[n][1]) if v[n][0] == 3 else _reg_str(v, n)
+            rows.append([i + 1, s[:-2] if sfx and s.endswith("\\1") else s])
+        sec(sid, title, ["#", "Text"], rows, "1 = most recent.")
+    typed = []
+    for where, path in (("Explorer address bar", "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\TypedPaths"),
+                        ("Internet Explorer / Edge (legacy)", "Software\\Microsoft\\Internet Explorer\\TypedURLs")):
+        k = hive.find(path)
+        if not k: continue
+        v = hive.vals(k)
+        tk = hive.find("Software\\Microsoft\\Internet Explorer\\TypedURLsTime") if "TypedURLs" in path else None
+        times = hive.vals(tk) if tk else {}
+        for n in sorted((n for n in v if re.fullmatch(r"url[0-9]{1,9}", n, re.I)), key=lambda n: int(n[3:])):
+            typed.append([where, _reg_str(v, n), _reg_ft(times[n][1]) if n in times else ""])
+    sec("typed", "Typed paths and addresses", ["Where", "Typed", "When"], typed, "url1 is the most recent in each place.")
+    mp = hive.find("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2")
+    mounts = []
+    for name, k in hive.children(mp) if mp else []:
+        kind = "network share" if name.startswith("##") else ("volume" if name.startswith("{") else "drive")
+        mounts.append([name.replace("#", "\\") if kind == "network share" else name, kind, k["modified"] or ""])
+    mounts.sort(key=lambda r: r[2], reverse=True)
+    sec("mounts", "Drives, volumes and shares this user opened (MountPoints2)", ["Name", "Kind", "Key last written"], mounts)
+    # ── Amcache.hve ──
+    inv = hive.find("Root\\InventoryApplicationFile")
+    am = []
+    for _id, k in hive.children(inv) if inv else []:
+        v = hive.vals(k)
+        fid = _reg_str(v, "FileId")
+        am.append([_reg_str(v, "LowerCaseLongPath"), fid[4:] if fid.startswith("0000") and len(fid) == 44 else fid,
+                   _reg_str(v, "Publisher"), _reg_str(v, "LinkDate"), k["modified"] or ""])
+    am.sort(key=lambda r: r[4], reverse=True)
+    sec("amcache", "Program files Windows inventoried (Amcache)", ["Path", "SHA-1", "Publisher", "Compiled (link date)", "Key last written"], am,
+        "The SHA-1 is of the file's first 31.4 MB (whole file when smaller): search it on VirusTotal. Present here means the file was on the disk.",
+        limit=500)
+    order = {"high": 0, "medium": 1, "low": 2}
+    finds.sort(key=lambda f: order[f["level"]])
+    return secs, finds
+
 
 def analyze_regf(data: bytes) -> dict:
     """Parse a Windows registry hive (regf): enumerate keys and values directly from
-    the hive bins (no Windows API), decode common value types, and flag notable keys
-    (Run/RunOnce persistence, ShimCache, Amcache, UserAssist). Read-only."""
+    the hive bins (no Windows API), decode common value types, list where the artifacts
+    live, and decode the known ones (_reg_artifacts: UserAssist, RecentDocs, RunMRU,
+    USBSTOR, NetworkList, SAM accounts, ShimCache, Amcache, autostart...). Read-only."""
     import struct, hashlib
     out = {"size": len(data), "warnings": []}
     if len(data) < 4096 or data[:4] != b"regf":
@@ -3501,6 +3964,11 @@ def analyze_regf(data: bytes) -> dict:
         hive = _RegHive(data)
         out["version"] = f"{struct.unpack_from('<I', data, 20)[0]}.{struct.unpack_from('<I', data, 24)[0]}"
         out["hive_name"] = data[48:48 + 64].decode("utf-16-le", "replace").split("\x00")[0] or None
+        seq1, seq2 = struct.unpack_from("<II", data, 4)
+        out["dirty"] = seq1 != seq2
+        if out["dirty"]:
+            out["warnings"].append(f"The hive is dirty (its sequence numbers {seq1} and {seq2} differ): its newest changes may be only in the "
+                                   "transaction logs (.LOG1/.LOG2) next to it, which this tool does not apply.")
         if not hive.read_key(hive.root):
             return {"error": "Registry hive root key could not be read."}
         flat, notable = [], []
@@ -3520,11 +3988,12 @@ def analyze_regf(data: bytes) -> dict:
             total_values += len(vals)
             if vals or nk["subkey_count"]:
                 flat.append({"path": path, "modified": nk["modified"], "values": vals[:60], "subkeys": nk["subkey_count"]})
-            low = nk["name"].lower().replace(" ", "")
-            for kw, (lvl, desc) in _REG_NOTABLE.items():
-                if kw in low:
-                    notable.append({"level": lvl, "path": path, "note": desc})
-                    break
+            hit = _REG_NOTABLE.get(nk["name"].lower())
+            if hit and (vals or nk["subkey_count"]):
+                lvl = hit[0]
+                if nk["name"].lower() in ("run", "runonce") and any(_reg_autostart_flag(v["value"]) for v in vals if isinstance(v["value"], str)):
+                    lvl = "high"
+                notable.append({"level": lvl, "path": path, "note": hit[1]})
             for so in hive.subkey_offsets(nk["subkeys_off"]):
                 stack.append((path, so, depth + 1))
         out["key_count"] = total_keys
@@ -3533,6 +4002,7 @@ def analyze_regf(data: bytes) -> dict:
         order = {"high": 0, "medium": 1, "low": 2}
         out["notable"] = sorted(notable, key=lambda x: order[x["level"]])[:60]
         out["sha256"] = hashlib.sha256(data).hexdigest()
+        out["artifacts"], out["findings"] = _reg_artifacts(hive)
     except Exception as e:
         out["warnings"].append(f"Parse stopped: {type(e).__name__}: {e}")
     return out
@@ -3546,7 +4016,19 @@ def action_regf(data: bytes):
         warn(d["error"]); pause(); return
     print(f"  {C.GRAY}Hive:{C.RESET} {d.get('hive_name')}  {C.GRAY}Version:{C.RESET} {d['version']}  "
           f"{C.GRAY}Keys:{C.RESET} {d['key_count']}  {C.GRAY}Values:{C.RESET} {d['value_count']}")
-    if d.get("notable"):
+    for f in d.get("findings", []):
+        col = C.RED if f["level"] == "high" else (C.YELLOW if f["level"] == "medium" else C.GRAY)
+        print(f"\n  {col}[{f['level']}]{C.RESET} {C.BOLD}{f['title']}{C.RESET}\n    {f['evidence']}" + (f"\n    {C.GRAY}{f['fix']}{C.RESET}" if f.get("fix") else ""))
+    for a in d.get("artifacts", []):
+        print(f"\n  {C.BOLD}{a['title']}{C.RESET} {C.GRAY}({a['total']}){C.RESET}")
+        if a.get("note"): print(f"    {C.GRAY}{a['note']}{C.RESET}")
+        if a["cols"] == ["Item", "Value"]:
+            for k, v in a["rows"]: print(f"    {C.GRAY}{k + ':':<22}{C.RESET} {v}")
+            continue
+        for r in a["rows"][:40]:
+            print("    " + f"{C.GRAY} · {C.RESET}".join(str(x) for x in r if str(x) != ""))
+        if a["total"] > 40: print(f"    {C.GRAY}… and {a['total'] - 40} more{C.RESET}")
+    if d.get("notable") and not d.get("artifacts"):
         print(f"\n  {C.BOLD}Notable:{C.RESET}")
         for n in d["notable"]:
             col = C.RED if n["level"] == "high" else (C.YELLOW if n["level"] == "medium" else C.GRAY)
@@ -4006,6 +4488,273 @@ def _evtx_x_attr(xml, tag, attr):
     return m.group(1) if m else ""
 
 
+# ── detections over decoded records (the Hayabusa / Chainsaw idea: rules on EventData fields, ATT&CK-tagged) ──
+_EVTX_DATA = re.compile(r'<Data Name="([^"]{1,80})">([^<]*)</Data>')
+_LOGON_TYPES = {"2": "interactive", "3": "network", "4": "batch", "5": "service", "7": "unlock", "8": "network (cleartext)",
+                "9": "new credentials (runas /netonly)", "10": "remote desktop", "11": "cached interactive",
+                "12": "cached remote desktop", "13": "cached unlock"}
+_LOGON_FAIL = {"0xc000006a": "wrong password", "0xc0000064": "no such user", "0xc000006f": "outside allowed hours",
+               "0xc0000070": "workstation not allowed", "0xc0000072": "account disabled", "0xc0000234": "account locked out",
+               "0xc0000071": "password expired", "0xc0000193": "account expired", "0xc0000224": "must change password",
+               "0xc000015b": "logon type not granted", "0xc000005e": "no logon server", "0xc000006d": "bad user name or password"}
+# (rule id, level, title, ATT&CK technique, regex over a command line)
+_EVTX_CMD_RULES = (
+    ("ps-encoded", "high", "Encoded PowerShell command", "T1059.001",
+     re.compile(r"\b(?:powershell|pwsh)(?:\.exe)?\b.*?\s[-/]e(?:c|n\w*)?\s+[A-Za-z0-9+/=]{20,}", re.I)),
+    ("download", "high", "Download cradle in a command line", "T1105",
+     re.compile(r"downloadstring|downloadfile|invoke-webrequest|\biwr\s|net\.webclient|start-bitstransfer|\b(?:curl|wget)(?:\.exe)?\s[^\n|]{0,300}?https?://", re.I)),
+    ("certutil", "high", "certutil used to download or decode", "T1105",
+     re.compile(r"\bcertutil(?:\.exe)?\b.*?\s[-/](?:urlcache|decode|decodehex)\b", re.I)),
+    ("bitsadmin", "medium", "bitsadmin transfer", "T1197", re.compile(r"\bbitsadmin(?:\.exe)?\b.*?/(?:transfer|addfile)\b", re.I)),
+    ("mshta", "high", "mshta running remote or inline script", "T1218.005", re.compile(r"\bmshta(?:\.exe)?\b.*?(?:https?:|javascript:|vbscript:)", re.I)),
+    ("regsvr32", "high", "regsvr32 loading a remote scriptlet (Squiblydoo)", "T1218.010",
+     re.compile(r"\bregsvr32(?:\.exe)?\b.*?/i:\s*\S*(?:https?:|\.sct)|\bregsvr32\b.*?scrobj", re.I)),
+    ("rundll32", "high", "rundll32 running script or dumping memory", "T1218.011",
+     re.compile(r"\brundll32(?:\.exe)?\b.*?(?:javascript:|comsvcs(?:\.dll)?[ ,]+#?(?:minidump|24))", re.I)),
+    ("lsass-dump", "high", "Credential dumping tool or LSASS dump", "T1003.001",
+     re.compile(r"sekurlsa|lsadump::|mimikatz|\bprocdump(?:64)?(?:\.exe)?\b.*?\blsass|\bcomsvcs\b.*?minidump|\bnanodump\b", re.I)),
+    ("recovery-off", "high", "Backups or recovery deleted or disabled (ransomware step)", "T1490",
+     re.compile(r"\bvssadmin(?:\.exe)?\b.*?delete\s+shadows|\bwmic(?:\.exe)?\b.*?shadowcopy\s+delete|\bwbadmin(?:\.exe)?\b.*?delete\s+(?:catalog|systemstatebackup)|"
+                r"\bbcdedit(?:\.exe)?\b.*?(?:recoveryenabled\s+no|bootstatuspolicy\s+ignoreallfailures)", re.I)),
+    ("admin-add", "high", "User added to the local Administrators group", "T1098",
+     re.compile(r"\bnet1?(?:\.exe)?\s+localgroup\s+\"?administrators\"?\s+\S+.*?/add\b", re.I)),
+    ("user-add", "medium", "Local user created from a command line", "T1136.001", re.compile(r"\bnet1?(?:\.exe)?\s+user\s+\S+\s+\S*.*?/add\b", re.I)),
+    ("wmic-exec", "medium", "WMI used to start a process (often remote)", "T1047",
+     re.compile(r"\bwmic(?:\.exe)?\b.*?(?:/node:|process\s+call\s+create)", re.I)),
+    ("schtasks", "medium", "Scheduled task created from a command line", "T1053.005", re.compile(r"\bschtasks(?:\.exe)?\b.*?/create\b", re.I)),
+    ("discovery", "low", "Account and domain discovery commands", "T1087",
+     re.compile(r"\bwhoami(?:\.exe)?\s+/(?:all|priv|groups)|\bnet1?(?:\.exe)?\s+group\s+\"?domain admins|\bnltest(?:\.exe)?\b.*?/(?:dclist|domain_trusts)", re.I)),
+)
+_EVTX_OFFICE = re.compile(r"\\(?:winword|excel|powerpnt|outlook|msaccess|mspub|onenote)\.exe$", re.I)
+_EVTX_SHELLS = re.compile(r"\\(?:cmd|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32)\.exe$", re.I)
+_EVTX_PS_RULES = (
+    ("ps-amsi", "high", "PowerShell script disables AMSI (antivirus scanning)", "T1562.001", re.compile(r"amsiutils|amsiinitfailed|amsiscanbuffer", re.I)),
+    ("ps-mimikatz", "high", "PowerShell script with credential-theft code", "T1003", re.compile(r"invoke-mimikatz|sekurlsa|lsadump::|kerberos::", re.I)),
+    ("ps-download", "medium", "PowerShell script downloads something", "T1105",
+     re.compile(r"downloadstring|downloadfile|net\.webclient|invoke-webrequest|start-bitstransfer", re.I)),
+    ("ps-b64exec", "medium", "PowerShell script decodes Base64 and runs it", "T1027",
+     re.compile(r"frombase64string.{0,400}?(?:invoke-expression|\biex\b)|(?:invoke-expression|\biex\b).{0,400}?frombase64string", re.I | re.S)),
+)
+_EVTX_ADVICE = {
+    "log-cleared": "Find who cleared it (SubjectUserName) and what happened just before; attackers clear logs to hide.",
+    "audit-policy": "Check which audit setting was turned off; it blinds the logs from then on.",
+    "brute-force": "Block or investigate the source; check whether a success followed (rule: logon after failures).",
+    "spray": "One source tried many accounts: classic password spraying. Check which accounts then logged on.",
+    "fail-then-ok": "The password was guessed or the user typed it right at last; check the source address.",
+    "pth": "Logon type 9 with seclogo is how pass-the-hash tools (e.g. Mimikatz sekurlsa::pth) log on.",
+    "rdp-public": "Remote desktop from a public address: check whether RDP should be reachable from the internet at all.",
+    "admin-group": "Confirm the change was approved; a new administrator is a common persistence step.",
+    "user-created": "Confirm the account is expected.",
+    "service-sus": "A service that runs a shell or a file from a temporary folder is how PsExec and many attack tools execute.",
+    "task-sus": "Check the task's command; scheduled tasks are a common persistence method.",
+    "office-shell": "An Office document started a shell: typical of a malicious attachment (macro).",
+    "lsass-access": "A process opened LSASS with memory-read rights: credential dumping.",
+    "remote-thread": "Code injection into another process; check the source program.",
+    "defender-off": "Real-time protection or scanning was turned off; check by whom and turn it back on.",
+    "defender-hit": "Defender found malware; check the file, its path and whether it was removed.",
+    "kerberoast": "Many RC4 service tickets from one account in a short time is Kerberoasting; rotate those service account passwords.",
+    "asrep": "Pre-authentication is off for this account, so its hash can be requested and cracked offline (AS-REP roasting).",
+    "log-service-stop": "The logging service stopped: events after this may be missing.",
+    "ps-encoded": "Decode the Base64 (UTF-16LE) to see the real command; encoding is used to hide it.",
+    "download": "Find out what was downloaded and from where, and whether it ran.",
+    "certutil": "certutil is a built-in tool that attackers use to fetch or decode payloads; check the URL and the file it wrote.",
+    "bitsadmin": "BITS jobs can download files and survive reboots; check the URL and the target file.",
+    "mshta": "mshta runs HTML applications; one fetched from the internet or inline script is a common first stage.",
+    "regsvr32": "regsvr32 /i with a remote scriptlet runs code past application allow-listing.",
+    "rundll32": "rundll32 running JavaScript, or comsvcs.dll MiniDump (often of LSASS), is abuse of a built-in tool.",
+    "lsass-dump": "Credentials in memory were likely stolen: reset the passwords of accounts that logged on to this machine.",
+    "recovery-off": "Deleting shadow copies or disabling recovery usually comes right before ransomware encrypts files.",
+    "admin-add": "Confirm the change was approved; a new administrator is a common persistence step.",
+    "user-add": "Confirm the account is expected.",
+    "wmic-exec": "WMI process creation, especially with /node:, is a common way to move to other machines.",
+    "schtasks": "Check the task's command and who created it; scheduled tasks are a common persistence method.",
+    "discovery": "On its own this is routine; next to other detections it shows an attacker looking around.",
+    "ps-amsi": "AMSI lets antivirus see scripts; turning it off is done right before running something malicious.",
+    "ps-mimikatz": "Credential-theft code ran in PowerShell: reset the passwords of accounts that used this machine.",
+    "ps-download": "Find out what the script downloaded and whether it ran.",
+    "ps-b64exec": "Decode the Base64 to see the code that ran.",
+}
+
+
+def _evtx_epoch(t: str):
+    import calendar, time as _t
+    try:
+        return calendar.timegm(_t.strptime(t[:19], "%Y-%m-%dT%H:%M:%S"))
+    except (ValueError, TypeError):
+        return None
+
+
+def _evtx_fields(xml: str) -> dict:
+    import html
+    d = {}
+    for k, v in _EVTX_DATA.findall(xml or ""):
+        if k not in d: d[k] = html.unescape(v)
+    return d
+
+
+def _ip_public(ip: str) -> bool:
+    import ipaddress
+    try:
+        return ipaddress.ip_address((ip or "").strip()).is_global
+    except ValueError:
+        return False
+
+
+def evtx_detect(records: list) -> dict:
+    """Rules over decoded EVTX records ({'id', 'time', 'xml'}): returns {'detections', 'logons', 'failed_logons'}.
+    Each detection: rule, level, title, technique (MITRE ATT&CK), count, first, last, examples, advice."""
+    import collections
+    hits = collections.OrderedDict()
+
+    def hit(rule, level, title, tech, r, detail):
+        h = hits.get((rule, title))
+        if h is None:
+            h = hits[(rule, title)] = {"rule": rule, "level": level, "title": title, "technique": tech, "count": 0,
+                                       "first": r["time"], "last": r["time"], "examples": [],
+                                       "advice": _EVTX_ADVICE.get(rule, "")}
+        h["count"] += 1
+        if r["time"] and (not h["first"] or r["time"] < h["first"]): h["first"] = r["time"]
+        if r["time"] and (not h["last"] or r["time"] > h["last"]): h["last"] = r["time"]
+        if len(h["examples"]) < 5: h["examples"].append({"record_id": r["id"], "time": r["time"], "detail": str(detail)[:600]})
+
+    fails_by_user, fails_by_ip = collections.defaultdict(list), collections.defaultdict(list)
+    logons, failed = collections.OrderedDict(), collections.OrderedDict()
+    tgs = collections.defaultdict(list)
+    for r in records:
+        xml = r.get("xml") or ""
+        eid = _evtx_x_field(xml, "EventID")
+        if not eid: continue
+        f = _evtx_fields(xml)
+        prov = _evtx_x_attr(xml, "Provider", "Name")
+        t = r.get("time") or ""
+        user = f.get("TargetUserName") or f.get("SubjectUserName") or ""
+        dom = f.get("TargetDomainName") or ""
+        if eid in ("1102", "104") and "eventlog" in prov.lower():
+            hit("log-cleared", "high", "Event log cleared", "T1070.001", r,
+                f"by {f.get('SubjectUserName') or _evtx_x_field(xml, 'SubjectUserName') or 'unknown'}"
+                + (f" ({_evtx_x_field(xml, 'Channel')} log)" if eid == "104" else " (Security log)"))
+        elif eid == "4719":
+            hit("audit-policy", "medium", "Audit policy changed", "T1562.002", r, f"by {f.get('SubjectUserName', '?')}: {f.get('SubcategoryGuid', '')}")
+        elif eid == "1100" and "eventlog" in prov.lower():
+            hit("log-service-stop", "medium", "Event logging service shut down", "T1070", r, "")
+        elif eid == "4625":
+            ip = f.get("IpAddress", "")
+            reason = _LOGON_FAIL.get((f.get("SubStatus") or "").lower()) or _LOGON_FAIL.get((f.get("Status") or "").lower()) or f.get("SubStatus", "")
+            k = (user.lower(), ip, reason)
+            g = failed.setdefault(k, {"user": (dom + "\\" if dom and dom != "-" else "") + user, "source": ip if ip not in ("", "-") else f.get("WorkstationName", ""),
+                                      "reason": reason, "logon_type": _LOGON_TYPES.get(f.get("LogonType", ""), f.get("LogonType", "")),
+                                      "count": 0, "first": t, "last": t})
+            g["count"] += 1; g["first"] = min(g["first"] or t, t) if t else g["first"]; g["last"] = max(g["last"], t)
+            e = _evtx_epoch(t)
+            if e is not None:
+                fails_by_user[user.lower()].append((e, r, ip))
+                if ip not in ("", "-", "::1", "127.0.0.1"): fails_by_ip[ip].append((e, r, user.lower()))
+        elif eid == "4624":
+            lt, ip = f.get("LogonType", ""), f.get("IpAddress", "")
+            if lt == "9" and (f.get("LogonProcessName") or "").strip().lower() == "seclogo":
+                hit("pth", "high", "Possible pass-the-hash (logon type 9 via seclogo)", "T1550.002", r, f"{user} from {f.get('ProcessName', '')}")
+            if lt == "10" and _ip_public(ip):
+                hit("rdp-public", "medium", "Remote desktop logon from a public address", "T1021.001", r, f"{user} from {ip}")
+            if not user.endswith("$") and user.upper() not in ("SYSTEM", "LOCAL SERVICE", "NETWORK SERVICE", "ANONYMOUS LOGON") and \
+                    not re.match(r"(?:DWM|UMFD)-\d+$", user, re.I):
+                k = (user.lower(), lt, ip if ip not in ("", "-") else f.get("WorkstationName", ""))
+                g = logons.setdefault(k, {"user": (dom + "\\" if dom and dom != "-" else "") + user, "logon_type": _LOGON_TYPES.get(lt, lt),
+                                          "source": k[2], "count": 0, "first": t, "last": t})
+                g["count"] += 1; g["first"] = min(g["first"] or t, t) if t else g["first"]; g["last"] = max(g["last"], t)
+                e = _evtx_epoch(t)
+                prior = [x for x in fails_by_user.get(user.lower(), []) if e is not None and 0 <= e - x[0] <= 1800]
+                if len(prior) >= 5:
+                    hit("fail-then-ok", "high", "Successful logon after many failed attempts", "T1110", r,
+                        f"{user}: {len(prior)} failures in the 30 minutes before, then a {_LOGON_TYPES.get(lt, lt)} logon from {ip or '?'}")
+        elif eid in ("4732", "4728", "4756"):
+            grp = f.get("TargetUserName", "")
+            member = f.get("MemberName") or f.get("MemberSid", "")
+            if f.get("TargetSid") == "S-1-5-32-544" or grp.lower() in ("administrators", "domain admins", "enterprise admins", "schema admins"):
+                hit("admin-group", "high", f"Account added to {grp or 'Administrators'}", "T1098", r, f"{member} by {f.get('SubjectUserName', '?')}")
+        elif eid == "4720":
+            hit("user-created", "medium", "User account created", "T1136.001", r, f"{user} by {f.get('SubjectUserName', '?')}")
+        elif eid in ("7045", "4697"):
+            name, img = f.get("ServiceName", ""), f.get("ImagePath") or f.get("ServiceFileName", "")
+            if re.search(r"%comspec%|\bcmd(?:\.exe)?\s+/c|powershell|\\admin\$\\|\\(?:temp|tmp|appdata|programdata|users\\public)\\|^\\\\", img, re.I) or \
+                    re.fullmatch(r"psexesvc|paexec\w*|remcom\w*|csexecsvc", name, re.I):
+                hit("service-sus", "high", "Service installed that runs a shell or a file from a temporary place", "T1543.003", r, f"{name}: {img}")
+        elif eid == "4698":
+            cmd = " ".join(re.findall(r"<(?:Command|Arguments)>([^<]*)<", f.get("TaskContent", "")))[:8000]
+            if _reg_autostart_flag(cmd) or any(rx.search(cmd) for _i, lvl, _t, _m, rx in _EVTX_CMD_RULES if lvl == "high"):
+                hit("task-sus", "high", "Scheduled task runs a script host or a file from a user-writable folder", "T1053.005", r,
+                    f"{f.get('TaskName', '')}: {cmd}")
+        elif eid in ("5001", "5010", "5012") and "defender" in prov.lower():
+            hit("defender-off", "high", "Defender protection turned off", "T1562.001", r, {"5001": "real-time protection", "5010": "spyware scanning",
+                                                                                          "5012": "virus scanning"}[eid])
+        elif eid in ("1116", "1117") and "defender" in prov.lower():
+            hit("defender-hit", "high", "Defender detected malware", "T1204", r, f"{f.get('Threat Name', '')} {f.get('Path', '')}".strip())
+        elif eid == "4769":
+            svc = f.get("ServiceName", "")
+            if (f.get("TicketEncryptionType") or "").lower() == "0x17" and not svc.endswith("$") and svc.lower() != "krbtgt" and \
+                    (f.get("Status") or "0x0").lower() == "0x0":
+                e = _evtx_epoch(t)
+                if e is not None: tgs[user.lower()].append((e, r, svc))
+        elif eid == "4768" and (f.get("PreAuthType") or "") == "0" and (f.get("Status") or "0x0").lower() == "0x0":
+            hit("asrep", "medium", "Kerberos ticket without pre-authentication (AS-REP roastable account)", "T1558.004", r, f"{user} from {f.get('IpAddress', '')}")
+        elif eid == "10" and "sysmon" in prov.lower():
+            if (f.get("TargetImage") or "").lower().endswith("\\lsass.exe") and \
+                    (f.get("GrantedAccess") or "").lower() in ("0x1010", "0x1410", "0x1438", "0x143a", "0x1fffff", "0x1f3fff") and \
+                    not re.search(r"\\(?:msmpeng|wininit|csrss|wmiprvse|svchost|lsm)\.exe$", f.get("SourceImage") or "", re.I):
+                hit("lsass-access", "high", "Process opened LSASS memory (credential dumping)", "T1003.001", r,
+                    f"{f.get('SourceImage', '')} → lsass.exe ({f.get('GrantedAccess', '')})")
+        elif eid == "8" and "sysmon" in prov.lower():
+            hit("remote-thread", "medium", "Remote thread created in another process (injection)", "T1055", r,
+                f"{f.get('SourceImage', '')} → {f.get('TargetImage', '')}")
+        elif eid == "4104":
+            sb = f.get("ScriptBlockText", "")[:200000]
+            for rid, lvl, title, tech, rx in _EVTX_PS_RULES:
+                m = rx.search(sb)
+                if m: hit(rid, lvl, title, tech, r, sb[max(0, m.start() - 80):m.end() + 120].replace("\n", " "))
+        if eid in ("4688",) or (eid == "1" and "sysmon" in prov.lower()):
+            cmd = (f.get("CommandLine") or f.get("ProcessCommandLine") or "")[:8000]
+            img = f.get("NewProcessName") or f.get("Image") or ""
+            parent = f.get("ParentProcessName") or f.get("ParentImage") or ""
+            for rid, lvl, title, tech, rx in _EVTX_CMD_RULES:
+                if rx.search(cmd): hit(rid, lvl, title, tech, r, cmd)
+            if _EVTX_OFFICE.search(parent) and _EVTX_SHELLS.search(img):
+                hit("office-shell", "high", "Office application started a shell or script host", "T1566.001", r, f"{parent} → {img} {cmd}")
+
+    def windows(events, span, need, key_of):
+        """the first sliding window of `span` seconds that holds `need` events (or `need` distinct keys); linear time"""
+        events.sort(key=lambda x: x[0])
+        cnt, j = collections.Counter(), 0
+        for i, ev in enumerate(events):
+            cnt[key_of(ev) if key_of else i] += 1
+            while ev[0] - events[j][0] > span:
+                k = key_of(events[j]) if key_of else j
+                cnt[k] -= 1
+                if not cnt[k]: del cnt[k]
+                j += 1
+            if len(cnt) >= need: return events[j:i + 1]
+        return None
+
+    for u, ev in fails_by_user.items():
+        w = windows(ev, 300, 10, None)
+        if w:
+            for x in w[:1]:
+                hit("brute-force", "high", "Password guessing: 10+ failed logons for one account within 5 minutes", "T1110.001", x[1],
+                    f"{u}: {len(ev)} failures in total, from {', '.join(sorted({y[2] for y in ev if y[2] not in ('', '-')})[:5]) or 'local'}")
+    for ip, ev in fails_by_ip.items():
+        w = windows(ev, 600, 5, lambda x: x[2])
+        if w:
+            hit("spray", "high", "Password spraying: one source tried 5+ accounts within 10 minutes", "T1110.003", w[-1][1],
+                f"{ip}: {len({x[2] for x in ev})} accounts, {len(ev)} attempts")
+    for u, ev in tgs.items():
+        w = windows(ev, 600, 5, lambda x: x[2])
+        if w:
+            hit("kerberoast", "high", "Possible Kerberoasting: RC4 tickets for 5+ services within 10 minutes", "T1558.003", w[-1][1],
+                f"{u}: {', '.join(sorted({x[2] for x in ev})[:8])}")
+    order = {"high": 0, "medium": 1, "low": 2}
+    dets = sorted(hits.values(), key=lambda h: (order[h["level"]], -h["count"]))
+    key = lambda g: (-g["count"], g["user"].lower())
+    return {"detections": dets, "logons": sorted(logons.values(), key=key)[:200], "failed_logons": sorted(failed.values(), key=key)[:200]}
+
+
 def analyze_evtx(data: bytes) -> dict:
     import collections, hashlib
     if len(data) < 4096 or data[:8] != b"ElfFile\x00":
@@ -4072,7 +4821,11 @@ def analyze_evtx(data: bytes) -> dict:
     notable = sorted(groups.values(), key=lambda g: (sev_rank.get(g["level"], 3), -g["count"]))
     top_ids = eid_c.most_common(25)
     id_notes = {eid: _EVTX_NOTABLE[eid][1] for eid, _ in top_ids if eid in _EVTX_NOTABLE}
+    det = evtx_detect(records)
     return {
+        "detections": det["detections"],
+        "logons": det["logons"],
+        "failed_logons": det["failed_logons"],
         "chunks": nchunks,
         "record_count": len(records),
         "rendered": rendered,
@@ -4101,6 +4854,23 @@ def action_evtx(data: bytes):
           f"{C.GRAY}Decoded:{C.RESET} {d['rendered']}/{d['record_count']}")
     if d["time_range"][0]:
         print(f"  {C.GRAY}Time range:{C.RESET} {d['time_range'][0]} … {d['time_range'][1]}")
+    if d.get("detections"):
+        print(f"\n  {C.BOLD}Detections ({len(d['detections'])}):{C.RESET}")
+        for x in d["detections"]:
+            col = C.RED if x["level"] == "high" else (C.YELLOW if x["level"] == "medium" else C.GRAY)
+            span = x["first"] if x["first"] == x["last"] else f"{x['first']} … {x['last']}"
+            print(f"    {col}[{x['level']}]{C.RESET} {C.BOLD}{x['title']}{C.RESET} {C.GRAY}×{x['count']} · {x['technique']} · {span}{C.RESET}")
+            for e in x["examples"][:3]:
+                print(f"      {C.GRAY}#{e['record_id']} {e['time']}{C.RESET} {e['detail'][:200]}")
+            if x.get("advice"): print(f"      {C.GRAY}{x['advice']}{C.RESET}")
+    elif d["record_count"]:
+        print(f"\n  {C.GREEN}No detection rule matched.{C.RESET} {C.GRAY}(The rules cover common attack steps, not everything.){C.RESET}")
+    for key, title in (("logons", "Successful logons (people, not system accounts)"), ("failed_logons", "Failed logons")):
+        if d.get(key):
+            print(f"\n  {C.BOLD}{title}:{C.RESET}")
+            for g in d[key][:20]:
+                extra = f" · {g['reason']}" if g.get("reason") else ""
+                print(f"    {C.CYAN}{g['user']:<28}{C.RESET} {g['logon_type']:<20} {C.GRAY}from {g['source'] or '–':<18} ×{g['count']}{extra} · {g['first']} … {g['last']}{C.RESET}")
     if d["providers"]:
         print(f"\n  {C.BOLD}Top providers:{C.RESET}")
         for name, c in d["providers"][:10]:
@@ -11644,7 +12414,7 @@ def _selftests() -> List[Tuple[str, bool]]:
               ("Favicon-hash", lambda: mmh3_32(b"hello") == 613153351),
               ("Timestamp", lambda: parse_time("1700000000")["utc"].year == 2023),
               ("Dork linter", lambda: lint_dork("cache:x")[0][0] == "error"),
-              ("Secret finder", lambda: bool(find_secrets("AKIAQWERTYUIOPASDFGH"))),
+              ("Secret finder", lambda: bool(find_secrets("AKIA" + "QWERTYUIOPASDFGH"))),
               ("Web interface", lambda: web_route("/")[0] == 200 and web_route("/api/version")[0] == 200),
               ("Coordinates", lambda: plus_code(47.4979, 19.0402) == "8FVXF2XR+53"))
     out = []
@@ -12200,7 +12970,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font:13px/1.55 va
   background:var(--code-bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
 .desc{color:var(--mute);font-size:13.5px;margin-top:4px}
 .issues{list-style:none;margin:8px 0 0;padding:0}
-.issues li{font-size:13.5px;padding:3px 0 3px 22px;position:relative}
+.issues li{font-size:13.5px;padding:3px 0 3px 22px;position:relative;overflow-wrap:anywhere}
 .issues li::before{content:"";position:absolute;left:4px;top:9px;width:8px;height:8px;border-radius:50%;background:var(--mute)}
 .issues li.error::before{background:var(--err)}.issues li.warn::before{background:var(--warn)}.issues li.ok::before{background:var(--ok)}
 .risk{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12.5px;font-weight:600;margin-left:8px;vertical-align:2px}
@@ -12208,7 +12978,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font:13px/1.55 va
 .risk.medium{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
 .risk.high{background:color-mix(in srgb,var(--err) 18%,transparent);color:var(--err)}
 .kv{display:grid;grid-template-columns:fit-content(45%) minmax(0,1fr);gap:6px 18px;align-items:baseline}
-.kv .k{color:var(--mute);font-size:13px;font-weight:400}
+.kv .k{color:var(--mute);font-size:13px;font-weight:400;overflow-wrap:anywhere}.kv > .cat{overflow-wrap:anywhere;min-width:0}
 .kv .v{font:13.5px/1.5 var(--mono);overflow-wrap:anywhere}
 .dtable-wrap{overflow-x:auto;margin-top:8px}
 .dtable{border-collapse:collapse;font:12.5px/1.5 var(--mono);min-width:100%}
@@ -12225,7 +12995,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font:13px/1.55 va
 .msg{min-height:1.4em;margin:12px 0 4px;font-size:13.5px;color:var(--warn);overflow-wrap:anywhere}
 .msg:empty{min-height:0;margin:6px 0 0}
 .msg.okmsg{color:var(--mute)}
-.note{color:var(--mute);font-size:13px;margin:10px 0 0;display:flex;gap:6px;align-items:flex-start}
+.note{color:var(--mute);font-size:13px;margin:10px 0 0;display:flex;gap:6px;align-items:flex-start;overflow-wrap:anywhere;min-width:0}
 .note svg{width:15px;height:15px;margin-top:2px;color:var(--faint)}
 
 /* ── knowledge base ── */
@@ -12941,7 +13711,7 @@ nav.side button:hover{padding-left:16px}
 
 <section id="tab-regf" hidden>
   <div class="sec-head"><h2>Registry hive</h2>
-    <p>Upload a Windows registry hive (NTUSER.DAT, SYSTEM, SOFTWARE, SAM, UsrClass.dat, Amcache.hve, or any .hive). It parses the hive bins directly — no Windows API — enumerates keys and values, decodes the common value types, and highlights forensically notable keys: Run/RunOnce persistence, Services, AppCompatCache (ShimCache), Amcache, UserAssist and typed URLs. Read-only; parsed on your own local server.</p></div>
+    <p>Upload a Windows registry hive (NTUSER.DAT, SYSTEM, SOFTWARE, SAM, Amcache.hve, or any .hive). It parses the hive bins directly — no Windows API — and decodes the known artifacts the way RegRipper's plugins do: programs the user started (UserAssist, with run counts and times), recent files, Run-dialog commands and searches, USB storage devices, networks joined, local accounts (SAM), ShimCache and Amcache (with SHA-1), installed programs and every autostart entry, flagging the ones that run from user-writable folders or through script hosts. Each table downloads as CSV. Read-only; parsed on your own local server.</p></div>
   <div class="panel">
     <label for="regf-file">Hive</label>
     <input id="regf-file" type="file" accept=".dat,.hve,.hive,application/octet-stream">
@@ -12966,7 +13736,7 @@ nav.side button:hover{padding-left:16px}
 
 <section id="tab-evtx" hidden>
   <div class="sec-head"><h2>Windows Event Log (EVTX)</h2>
-    <p>Upload a Windows event log (.evtx — Security.evtx, System.evtx, Application.evtx, Sysmon, or any channel export). It parses the ElfFile/ElfChnk container and decodes each record's Binary-XML back into event XML — no Windows API and no external tools — then summarises the log: record count and time span, the busiest providers and Event IDs, and a severity-ranked list of notable security events (log cleared, service install, new accounts, failed logons, Defender detections, scheduled tasks, and more). Pick any row to read its full event XML. Read-only; parsed on your own local server.</p></div>
+    <p>Upload a Windows event log (.evtx — Security.evtx, System.evtx, Application.evtx, Sysmon, or any channel export). It parses the ElfFile/ElfChnk container and decodes each record's Binary-XML back into event XML — no Windows API and no external tools — then runs detection rules over the event fields, the way Hayabusa and Chainsaw do, each tagged with its MITRE ATT&CK technique: password guessing and spraying, a logon after many failures, pass-the-hash, remote desktop from public addresses, new administrators, services and scheduled tasks that run shells, encoded PowerShell and download cradles (4688, Sysmon 1, script blocks 4104), LSASS access, Defender turned off, Kerberoasting and AS-REP roasting, cleared logs. It also sums up who logged on, how and from where, the failed logons with their reasons, and the busiest providers and Event IDs. Pick any row to read its full event XML. Read-only; parsed on your own local server.</p></div>
   <div class="panel">
     <label for="evtx-file">Event log</label>
     <input id="evtx-file" type="file" accept=".evtx,.evt,application/octet-stream">
@@ -17394,20 +18164,44 @@ async function loadRegf() {
   if (stale("regf", t)) return;
   out.replaceChildren();
   if (d.error) { msg.className = "msg"; msg.textContent = d.error; return; }
-  const high = (d.notable || []).some((n) => n.level === "high");
+  const fs = d.findings || [], arts = d.artifacts || [];
+  const high = fs.some((f) => f.level === "high") || (d.notable || []).some((n) => n.level === "high");
   msg.className = "msg " + (high ? "" : "okmsg");
-  msg.textContent = `${d.hive_name || "hive"} · ${d.key_count} keys · ${d.value_count} values`;
+  msg.textContent = `${d.hive_name || "hive"} · ${d.key_count} keys · ${d.value_count} values · ${arts.length} decoded artifact${arts.length === 1 ? "" : "s"}`;
+  const tiles = el("div", "stats");
+  tiles.append(stat(String(d.key_count), "keys"), stat(String(d.value_count), "values"), stat(String(arts.length), "decoded artifacts"),
+    stat(String(fs.length), fs.length === 1 ? "finding" : "findings"));
+  out.appendChild(tiles);
+  if (d.dirty) out.appendChild(el("p", "note", d.warnings[0]));
+  for (const f of fs) out.appendChild(findingCard(f));
+  for (const a of arts) {
+    out.appendChild(el("div", "cat", `${a.title}${a.total > 1 ? ` (${a.total})` : ""}`));
+    const c = el("div", "card");
+    if (a.note) c.appendChild(el("p", "note", a.note));
+    if (a.cols.length === 2 && a.cols[0] === "Item") {
+      const kv = el("div", "kv");
+      for (const [k, v] of a.rows) kv.append(el("div", "k", k), el("div", "v", String(v)));
+      c.appendChild(kv);
+    } else if (a.rows.length) {
+      c.appendChild(npTable(a.cols, a.rows));
+      if (a.total > a.rows.length) c.appendChild(el("p", "note", `The first ${a.rows.length} of ${a.total}; the command line (--regf) prints them all.`));
+      const acts = el("div", "acts"), dl = el("a", "btn small", "Download CSV");
+      dl.href = URL.createObjectURL(new Blob([csvText([a.cols].concat(a.rows))], {type: "text/csv"}));
+      dl.download = `${(d.hive_name || "hive").replace(/[^\w.-]+/g, "_").slice(-40)}-${a.id}.csv`;
+      acts.append(dl, noteBtn(`Registry ${a.title}: ${a.total} rows, e.g. ${a.rows.slice(0, 3).map((r) => r.filter((x) => x !== "").slice(0, 2).join(" ")).join("; ")}`));
+      c.appendChild(acts);
+    }
+    out.appendChild(c);
+  }
   if (d.notable && d.notable.length) {
-    const c = el("div", "card"); c.appendChild(el("div", "cat", "Notable keys"));
+    const c = el("div", "card"); c.appendChild(el("div", "cat", "Where the artifacts live"));
     const ul = el("ul", "issues");
     for (const n of d.notable) ul.appendChild(el("li", n.level, `${n.path} — ${n.note}`));
     c.appendChild(ul); out.appendChild(c);
   }
-  const tiles = el("div", "stats");
-  tiles.append(stat(String(d.key_count), "keys"), stat(String(d.value_count), "values"),
-    stat(d.version, "version"), stat(String((d.notable || []).length), "notable"));
-  out.appendChild(tiles);
   if (d.keys && d.keys.length) {
+    const det = el("details"), sum = el("summary", "", `Raw keys and values (the first ${Math.min(60, d.keys.length)} keys that hold values)`);
+    det.appendChild(sum);
     for (const k of d.keys.slice(0, 60)) {
       if (!k.values || !k.values.length) continue;
       const c = el("div", "card kv");
@@ -17416,8 +18210,9 @@ async function loadRegf() {
         const val = Array.isArray(v.value) ? v.value.join(" | ") : String(v.value);
         c.append(el("div", "k", v.name + "  (" + v.type + ")"), el("div", "v", val));
       }
-      out.appendChild(c);
+      det.appendChild(c);
     }
+    out.appendChild(det);
   }
   if (d.warnings && d.warnings.length) out.appendChild(el("p", "note", d.warnings.join(" · ")));
 }
@@ -17483,17 +18278,48 @@ async function loadEvtx() {
   if (stale("evtx", t)) return;
   out.replaceChildren();
   if (d.error) { msg.className = "msg"; msg.textContent = d.error; return; }
-  const high = (d.notable || []).some((n) => n.level === "high");
+  const dets = d.detections || [];
+  const high = dets.some((x) => x.level === "high") || (d.notable || []).some((n) => n.level === "high");
   msg.className = "msg " + (high ? "" : "okmsg");
   const span = (d.time_range && d.time_range[0]) ? `  ·  ${d.time_range[0]} → ${d.time_range[1]}` : "";
   msg.textContent = `${d.record_count} records · ${d.chunks} chunk${d.chunks === 1 ? "" : "s"}${span}`;
   const tiles = el("div", "stats");
   tiles.append(stat(String(d.record_count), "records"),
     stat(`${d.rendered}/${d.record_count}`, "decoded"),
-    stat(String((d.providers || []).length), "providers"),
-    stat(String((d.notable || []).length), "notable"));
+    stat(String(dets.length), dets.length === 1 ? "detection" : "detections"),
+    stat(String((d.logons || []).length), "people logged on"));
   out.appendChild(tiles);
   if (d.truncated) out.appendChild(el("p", "note", "Stopped at 50,000 records — use the CLI --evtx for the full file."));
+  if (dets.length) {
+    out.appendChild(el("div", "cat", `Detections (${dets.length})`));
+    for (const x of dets) {
+      const c = el("div", "card finding " + x.level), title = el("div");
+      title.append(el("span", "lvl " + x.level, x.level.toUpperCase()), document.createTextNode(`${x.title} ×${x.count}`));
+      const meta = el("div", "desc", `MITRE ATT&CK ${x.technique} · ${x.first === x.last ? x.first : x.first + " → " + x.last}`);
+      const ex = el("code", "", x.examples.map((e) => `#${e.record_id} ${e.time}  ${e.detail}`).join("\n"));
+      c.append(title, meta, ex);
+      if (x.advice) c.appendChild(el("div", "desc", x.advice));
+      const a = el("div", "acts");
+      a.append(extLink(`https://attack.mitre.org/techniques/${x.technique.replace(".", "/")}/`, "ATT&CK " + x.technique, "btn small"),
+               copyBtn(`${x.title} (${x.technique}) ×${x.count}\n` + x.examples.map((e) => `#${e.record_id} ${e.time} ${e.detail}`).join("\n")),
+               noteBtn(`EVTX detection (${x.level}): ${x.title} ×${x.count}, ${x.first} → ${x.last}: ${x.examples[0] ? x.examples[0].detail.slice(0, 160) : ""}`));
+      c.appendChild(a); out.appendChild(c);
+    }
+    const acts = el("div", "acts"), dl = el("a", "btn small", "Download detections (CSV)");
+    dl.href = URL.createObjectURL(new Blob([csvText([["level", "title", "technique", "count", "first", "last", "record_id", "time", "detail"]].concat(
+      dets.flatMap((x) => x.examples.map((e) => [x.level, x.title, x.technique, x.count, x.first, x.last, e.record_id, e.time, e.detail]))))], {type: "text/csv"}));
+    dl.download = "evtx-detections.csv"; acts.appendChild(dl); out.appendChild(acts);
+  } else if (d.record_count) out.appendChild(el("p", "note", "No detection rule matched. The rules cover common attack steps (password guessing and spraying, pass-the-hash, new administrators, suspicious services and tasks, encoded PowerShell, LSASS access, Defender turned off, Kerberoasting…), not everything."));
+  for (const [key, title, cols] of [["logons", "Successful logons (people, not system accounts)", ["User", "Logon type", "From", "Count", "First", "Last"]],
+                                    ["failed_logons", "Failed logons", ["User", "Logon type", "From", "Reason", "Count", "First", "Last"]]]) {
+    const rows = d[key] || [];
+    if (!rows.length) continue;
+    out.appendChild(el("div", "cat", `${title} (${rows.length})`));
+    const c = el("div", "card");
+    c.appendChild(npTable(cols, rows.map((g) => key === "logons" ? [g.user, g.logon_type, g.source, g.count, g.first, g.last]
+                                                              : [g.user, g.logon_type, g.source, g.reason, g.count, g.first, g.last])));
+    out.appendChild(c);
+  }
   // high-severity events are rare and each matters: list them with XML drill-down
   if (d.high_events && d.high_events.length) {
     const c = el("div", "card"); c.appendChild(el("div", "cat", "High-severity events"));
@@ -19795,7 +20621,7 @@ def cli_main():
         action_regf(data)
         r = analyze_regf(data)
         if "error" in r: return 1
-        return 2 if any(n["level"] == "high" for n in r.get("notable", [])) else 0
+        return 2 if any(n["level"] == "high" for n in r.get("notable", []) + r.get("findings", [])) else 0
     if cmd == "--yara":
         if len(args) < 3: err("Usage: --yara <rules.yar> <target-file>"); return 1
         try:
