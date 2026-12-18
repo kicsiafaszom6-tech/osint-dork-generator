@@ -113,6 +113,29 @@ jobs:
               print(s["name"], s["count"], s["error"], s["note"])
           PY
           echo "::endgroup::"
+          echo "::group::archive sources: what each one answered (python.org)"
+          python - <<'PY'
+          import dork, json, time, urllib.parse
+          def show(label, url, timeout=60):
+              t = time.time()
+              b, e = dork._http_get(url, timeout=timeout, limit=30000000, cache=False)
+              print(f"{label} | {time.time() - t:.1f} s |", e or f"{len(b)} bytes", "|", (b or b"")[:500])
+              return b
+          b = show("cc collinfo", "https://index.commoncrawl.org/collinfo.json")
+          if b:
+              api = json.loads(b)[0]["cdx-api"]
+              print("latest index:", api)
+              show("cc all", api + "?url=" + urllib.parse.quote("*.python.org") + "&output=json&fl=url,timestamp,mime,status&limit=50")
+              show("cc files", api + "?url=" + urllib.parse.quote("*.python.org") + "&output=json&fl=url,timestamp,mime,status&limit=200&filter="
+                   + urllib.parse.quote(r"url:.*\.(pdf|docx?|xlsx?|sql|bak|zip|env|log|conf|txt|json|xml)$"))
+          show("wb params", "https://web.archive.org/cdx/search/cdx?url=" + urllib.parse.quote("*.python.org/*")
+               + "&fl=timestamp,original&collapse=urlkey&limit=3000&filter=" + urllib.parse.quote(r"original:.*\?.+=.*"))
+          show("wb files (domain)", "https://web.archive.org/cdx/search/cdx?url=" + urllib.parse.quote("*.python.org/*")
+               + "&output=json&fl=timestamp,original,mimetype&collapse=urlkey&limit=300&filter=statuscode:200&filter="
+               + urllib.parse.quote(dork._ARCHIVE_FILES))
+          show("otx urls", "https://otx.alienvault.com/api/v1/indicators/domain/python.org/url_list?limit=100&page=1")
+          PY
+          echo "::endgroup::"
           echo "::group::wayback"; python dork.py --wayback python.org | head -40; echo "::endgroup::"
           echo "::group::robots"; python dork.py --robots https://www.python.org | head -40; echo "::endgroup::"
           echo "::group::dns"; python dork.py --dns python.org; echo "::endgroup::"

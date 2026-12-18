@@ -8817,6 +8817,9 @@ def _src_lines(url: str, timeout: float = 30.0, limit: int = 8000000):
     return text.splitlines(), None
 
 
+_CRTSH_PAUSE = 2.0
+
+
 def _cert_rows(rows, domain: str) -> List[dict]:
     """Certificate rows ({name_value, not_before, not_after}) -> one record per name and certificate."""
     out = []
@@ -8836,7 +8839,12 @@ def _names(values, domain: str) -> List[dict]:
 
 
 def _subs_crtsh(domain: str):
-    d, e = _src_json(f"https://crt.sh/?q={urllib.parse.quote('%.' + domain)}&output=json", timeout=40, limit=25000000)
+    import time
+    url = f"https://crt.sh/?q={urllib.parse.quote('%.' + domain)}&output=json"
+    d, e = _src_json(url, timeout=40, limit=25000000)
+    if e and "HTTP 404" in e:            # crt.sh answers 404 now and then when it is overloaded: one more try
+        time.sleep(_CRTSH_PAUSE)
+        d, e = _src_json(url, timeout=40, limit=25000000)
     if e: return None, ("invalid answer (crt.sh is often overloaded)" if e == "invalid answer" else e), None
     if not isinstance(d, list): return None, "unexpected answer", None
     return _cert_rows(d, domain), None, None
@@ -8869,21 +8877,6 @@ def _subs_hackertarget(domain: str):
     return out, None, None
 
 
-def _subs_otx(domain: str):
-    d, e = _src_json(f"https://otx.alienvault.com/api/v1/indicators/domain/{urllib.parse.quote(domain)}/passive_dns", timeout=30)
-    if e: return None, e, None
-    if not isinstance(d, dict) or not isinstance(d.get("passive_dns"), list): return None, "unexpected answer", None
-    out = []
-    for r in d["passive_dns"]:
-        if not isinstance(r, dict): continue
-        n, _w = _sub_clean(r.get("hostname"), domain)
-        if not n: continue
-        rec = {"name": n, "seen": (_day(r.get("first")), _day(r.get("last")))}
-        if r.get("record_type") in ("A", "AAAA") and _ip_ok(r.get("address")): rec["ip"] = str(r["address"]).strip()
-        out.append(rec)
-    return out, None, None
-
-
 def _subs_urlscan(domain: str):
     d, e = _src_json(f"https://urlscan.io/api/v1/search/?q={urllib.parse.quote('domain:' + domain)}&size=100", timeout=25)
     if e: return None, e, None
@@ -8900,67 +8893,57 @@ def _subs_urlscan(domain: str):
     return out, None, ("the latest 100 scans only" if len(d["results"]) >= 100 else None)
 
 
-def _subs_anubis(domain: str):
-    d, e = _src_json(f"https://jldc.me/anubis/subdomains/{urllib.parse.quote(domain)}", timeout=25)
+def _hosts_text(text: str, domain: str) -> List[dict]:
+    """Every host name under the domain written anywhere in a page (a result table, links, plain text)."""
+    rx = re.compile(r"(?<![a-z0-9_-])((?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+" + re.escape(domain) +
+                    r")(?!\.?[a-z0-9_-])", re.I)        # not "a.example.com.evil.org"
+    seen, out = set(), []
+    for m in rx.finditer(urllib.parse.unquote(text[:20000000])):       # "%2F%2Fwww.example.com" in a share link
+        n, _w = _sub_clean(m.group(1), domain)
+        if n and n not in seen:
+            seen.add(n); out.append({"name": n})
+    return out
+
+
+def _src_page(url: str, domain: str, timeout: float = 30.0):
+    """An HTML result page -> (text, None) or (None, reason). A bot check, or a page that does not even mention the
+    domain (an error page), is no answer."""
+    body, e = _http_get(url, timeout=timeout, limit=20000000, headers={"Accept": "text/html,application/xhtml+xml"})
+    if e: return None, e
+    text = body.decode("utf-8", "replace")
+    low = text[:6000].lower()
+    if any(w in low for w in ("captcha", "just a moment", "are you a robot", "access denied", "attention required")):
+        return None, "the site asked for a bot check (CAPTCHA)"
+    if domain not in text.lower(): return None, "unexpected answer (not a result page)"
+    return text, None
+
+
+def _subs_rapiddns(domain: str):
+    text, e = _src_page(f"https://rapiddns.io/subdomain/{urllib.parse.quote(domain)}?full=1", domain)
+    if e: return None, e, None
+    return _hosts_text(text, domain), None, None
+
+
+def _subs_digitorus(domain: str):
+    text, e = _src_page(f"https://certificatedetails.com/{urllib.parse.quote(domain)}", domain)
+    if e: return None, e, None
+    return _hosts_text(text, domain), None, None
+
+
+def _subs_sitedossier(domain: str):
+    text, e = _src_page(f"https://www.sitedossier.com/parentdomain/{urllib.parse.quote(domain)}", domain)
+    if e: return None, e, None
+    more = f"/parentdomain/{domain}/101" in text
+    return _hosts_text(text, domain), None, ("the first page (100 names) only" if more else None)
+
+
+def _subs_columbus(domain: str):
+    d, e = _src_json(f"https://columbus.elmasy.com/api/lookup/{urllib.parse.quote(domain)}?days=-1", timeout=25)
     if e: return None, e, None
     if not isinstance(d, list): return None, "unexpected answer", None
-    return _names(d, domain), None, None
-
-
-_WB_SUBS_MAX = 20000
-
-
-def _subs_wayback(domain: str):
-    """Host names in the URLs the Wayback Machine archived (the bare domain and www left out: they would fill the list)."""
-    skip = r"!original:https?://(www\.)?" + domain.replace(".", r"\.") + r"(:[0-9]+)?(/.*)?"
-    lines, e = _src_lines("https://web.archive.org/cdx/search/cdx?url=" + urllib.parse.quote("*." + domain) +
-                          f"&fl=timestamp,original&collapse=urlkey&limit={_WB_SUBS_MAX}&filter=" + urllib.parse.quote(skip),
-                          timeout=40, limit=8000000)
-    if e: return None, e, None
-    out = []
-    for line in lines:
-        ts, _, u = line.partition(" ")
-        try:
-            host = urllib.parse.urlsplit(u.strip()).hostname
-        except ValueError:
-            continue
-        n, _w = _sub_clean(host, domain)
-        if n: out.append({"name": n, "seen": (_day(ts), _day(ts))})
-    return out, None, (f"the first {_WB_SUBS_MAX:,} archived URLs only".replace(",", " ") if len(lines) >= _WB_SUBS_MAX else None)
-
-
-def _subs_threatminer(domain: str):
-    d, e = _src_json(f"https://api.threatminer.org/v2/domain.php?q={urllib.parse.quote(domain)}&rt=5", timeout=25)
-    if e: return None, e, None
-    if not isinstance(d, dict): return None, "unexpected answer", None
-    if str(d.get("status_code")) == "404": return [], None, None
-    if not isinstance(d.get("results"), list): return None, "unexpected answer", None
-    return _names(d["results"], domain), None, None
-
-
-def _subs_leakix(domain: str):
-    d, e = _src_json(f"https://leakix.net/api/subdomains/{urllib.parse.quote(domain)}", timeout=25)
-    if e: return None, e, None
-    if not isinstance(d, list): return None, "unexpected answer", None
-    out = []
-    for r in d:
-        if not isinstance(r, dict): continue
-        n, _w = _sub_clean(r.get("subdomain"), domain)
-        if n: out.append({"name": n, "seen": ("", _day(r.get("last_seen")))})
-    return out, None, None
-
-
-def _subs_center(domain: str):
-    d, e = _src_json(f"https://api.subdomain.center/?domain={urllib.parse.quote(domain)}", timeout=30)
-    if e: return None, e, None
-    if not isinstance(d, list): return None, "unexpected answer", None
-    return _names(d, domain), None, None
-
-
-def _subs_shrewdeye(domain: str):
-    lines, e = _src_lines(f"https://shrewdeye.app/domains/{urllib.parse.quote(domain)}.txt", timeout=25)
-    if e: return None, e, None
-    return _names(lines[:200000], domain), None, None
+    full = [x if not isinstance(x, str) or x == domain or x.endswith("." + domain) else (x + "." + domain if x else "")
+            for x in d]
+    return _names(full, domain), None, None
 
 
 def _hosts_in(obj, domain: str, out: list, depth: int = 0):
@@ -8992,24 +8975,24 @@ def _subs_hudsonrock(domain: str):
     return out, None, None
 
 
-# name, what kind of data, function, a page where the user can see the same data
+# name, what kind of data, function, a page where the user can see the same data. Checked live; sources that wanted
+# a key (AlienVault OTX, LeakIX), had shut down or refused (ThreatMiner, ShrewdEye, Anubis), were too slow for what they
+# gave (the Wayback Machine: the Archive tool covers it) or mixed generated guesses in with observed names
+# (subdomain.center) were left out.
 _SUB_SOURCES = (
     ("crt.sh", "certificate logs", _subs_crtsh, lambda d: f"https://crt.sh/?q=%25.{d}"),
     ("Cert Spotter", "certificate logs", _subs_certspotter,
      lambda d: f"https://api.certspotter.com/v1/issuances?domain={d}&include_subdomains=true&expand=dns_names"),
     ("HackerTarget", "DNS host records", _subs_hackertarget, lambda d: f"https://api.hackertarget.com/hostsearch/?q={d}"),
-    ("AlienVault OTX", "passive DNS", _subs_otx, lambda d: f"https://otx.alienvault.com/indicator/domain/{d}"),
     ("urlscan.io", "web page scans", _subs_urlscan, lambda d: f"https://urlscan.io/search/#domain%3A{d}"),
-    ("Anubis", "aggregated", _subs_anubis, lambda d: f"https://jldc.me/anubis/subdomains/{d}"),
-    ("Wayback Machine", "archived URLs", _subs_wayback, lambda d: f"https://web.archive.org/web/*/*.{d}*"),
-    ("ThreatMiner", "aggregated", _subs_threatminer, lambda d: f"https://www.threatminer.org/domain.php?q={d}"),
-    ("LeakIX", "internet scans", _subs_leakix, lambda d: f"https://leakix.net/domain/{d}"),
-    ("subdomain.center", "aggregated", _subs_center, lambda d: f"https://api.subdomain.center/?domain={d}"),
-    ("ShrewdEye", "aggregated", _subs_shrewdeye, lambda d: f"https://shrewdeye.app/domains/{d}.txt"),
+    ("RapidDNS", "DNS records", _subs_rapiddns, lambda d: f"https://rapiddns.io/subdomain/{d}?full=1"),
+    ("Digitorus", "certificate logs", _subs_digitorus, lambda d: f"https://certificatedetails.com/{d}"),
+    ("Columbus", "DNS records", _subs_columbus, lambda d: f"https://columbus.elmasy.com/api/lookup/{d}?days=-1"),
+    ("SiteDossier", "web crawl", _subs_sitedossier, lambda d: f"https://www.sitedossier.com/parentdomain/{d}"),
     ("Hudson Rock", "infostealer logs, URLs only", _subs_hudsonrock,
      lambda d: f"https://cavalier.hudsonrock.com/api/json/v2/osint-tools/urls-by-domain?domain={d}"),
 )
-_SUB_DNS_SOURCES = ("HackerTarget", "AlienVault OTX", "LeakIX")     # names seen in DNS, not only in a certificate
+_SUB_DNS_SOURCES = ("HackerTarget", "RapidDNS", "Columbus")     # names seen in DNS, not only in a certificate
 _RESOLVE_MAX = 300
 
 
@@ -18832,6 +18815,19 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
         def _wants_html(self) -> bool:
             return "text/html" in self.headers.get("Accept", "")
 
+        def _discard_body(self, n, cap=1 << 20):
+            """Read and drop a body we refuse, so the client can read the answer: closing a socket with unread data
+            makes Windows reset the connection, and the client then sees an abort instead of the 413."""
+            self.close_connection = True
+            left = min(n, cap)
+            try:
+                while left > 0:
+                    chunk = self.rfile.read(min(65536, left))
+                    if not chunk: break
+                    left -= len(chunk)
+            except OSError:
+                pass
+
         def _reply(self, head_only=False, result=None):
             ip = self._client_ip()
             path = urllib.parse.urlsplit(self.path).path
@@ -18953,6 +18949,7 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
             except ValueError:
                 n = -1
             if not 0 < n <= 4096:
+                if n > 4096: self._discard_body(n)
                 return self._reply(result=(413 if n > 4096 else 400, "text/plain; charset=utf-8", b"", {}))
             form = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace"), keep_blank_values=True)
             pw = (form.get("password") or [""])[0].encode("utf-8")

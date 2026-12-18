@@ -3820,22 +3820,19 @@ class TestSubdomainSources(unittest.TestCase):
         "certspotter": json.dumps([{"dns_names": ["www.example.com", "pay.example.com"], "not_before": "2024-01-01T00:00:00Z",
                                     "not_after": "2099-02-02T00:00:00Z"}, {"dns_names": "junk"}, 7]),
         "hackertarget": "www.example.com,93.184.216.34\nmail.example.com,93.184.216.35\nbad line\nx.evil.com,1.2.3.4\nnoip.example.com,\n",
-        "otx": json.dumps({"passive_dns": [
-            {"address": "93.184.216.34", "first": "2019-01-01T00:00:00", "last": "2024-05-01T00:00:00", "hostname": "api.example.com", "record_type": "A"},
-            {"address": "cdn.other.net", "first": "2020-02-02T00:00:00", "last": "2020-03-03T00:00:00", "hostname": "cdn.example.com", "record_type": "CNAME"},
-            {"address": "1.1.1.1", "hostname": "evil.com", "record_type": "A"}, "junk"], "count": 3}),
         "urlscan": json.dumps({"results": [
             {"task": {"domain": "shop.example.com", "time": "2024-02-03T10:00:00.000Z"}, "page": {"domain": "shop.example.com", "ip": "192.0.2.7"}},
             {"task": {"domain": "other.org", "time": "2023-01-01T00:00:00Z"}, "page": {"domain": "cdn.example.com", "ip": "not-an-ip"}},
             {"task": "x", "page": None}], "total": 3}),
-        "anubis": json.dumps(["dev.example.com", "EXAMPLE.COM.", 5, "x.evil.com", "a..example.com"]),
-        "web.archive.org": "20090101000000 http://old.example.com/index.html\n20150101000000 https://OLD.example.com:8443/x\n"
-                           "20200101000000 http://www.blog.example.com/\nbad line\n20210101000000 http://[::1/\n",
-        "threatminer": json.dumps({"status_code": "200", "status_message": "Results found.", "results": ["vpn.example.com", None]}),
-        "leakix": json.dumps([{"subdomain": "git.example.com", "distinct_ips": 1, "last_seen": "2024-06-01T00:00:00Z"}, {"subdomain": 3}]),
-        "subdomain.center": json.dumps(["staging.example.com"]),
-        "shrewdeye": "a.example.com\nb.example.com\n",
-        "hudsonrock": json.dumps({"data": {"employees_urls": [{"url": "https://sso.example.com/login", "occurrence": 3}],
+        "rapiddns": "<html><title>rapiddns.io</title><table><tr><td>www.example.com</td><td>93.184.216.34</td><td>A</td></tr>"
+                    "<tr><td><a href='https://Dev.Example.com/'>dev.example.com</a></td></tr><tr><td>cdn.example.com.evil.org</td></tr>"
+                    "<tr><td>xexample.com</td></tr></table></html>",
+        "certificatedetails": "<a href='/api.example.com'>api.example.com</a> <b>*.wild.example.com</b> mailto:a@ops.example.com",
+        "sitedossier": "<ol><li><a href='/site/blog.example.com'>http://blog.example.com/</a></li></ol>"
+                       "<a href='/parentdomain/example.com/101'>Show next 100</a>",
+        "columbus": json.dumps(["www", "mail", "", "api.example.com", 5, "bad name"]),
+        "hudsonrock": json.dumps({"message": "URLs identified based on Infostealers infections",
+                                  "data": {"employees_urls": [{"url": "https://sso.example.com/login", "occurrence": 3}],
                                            "clients_urls": [{"url": "portal.example.com/x"}, {"url": "https://evil.org/"}]}}),
     }
 
@@ -3858,12 +3855,11 @@ class TestSubdomainSources(unittest.TestCase):
             "_subs_crtsh": ["www.example.com", "dev.example.com", "www.example.com"],
             "_subs_certspotter": ["www.example.com", "pay.example.com"],
             "_subs_hackertarget": ["www.example.com", "mail.example.com", "noip.example.com"],
-            "_subs_otx": ["api.example.com", "cdn.example.com"],
             "_subs_urlscan": ["shop.example.com", "shop.example.com", "cdn.example.com"],
-            "_subs_anubis": ["dev.example.com", "example.com"],
-            "_subs_wayback": ["old.example.com", "old.example.com", "www.blog.example.com"],
-            "_subs_threatminer": ["vpn.example.com"], "_subs_leakix": ["git.example.com"],
-            "_subs_center": ["staging.example.com"], "_subs_shrewdeye": ["a.example.com", "b.example.com"],
+            "_subs_rapiddns": ["www.example.com", "dev.example.com"],
+            "_subs_digitorus": ["api.example.com", "wild.example.com", "ops.example.com"],
+            "_subs_sitedossier": ["blog.example.com"],
+            "_subs_columbus": ["www.example.com", "mail.example.com", "api.example.com"],
             "_subs_hudsonrock": ["sso.example.com", "portal.example.com"],
         }
         self.assertEqual(sorted(expect), sorted(s[2].__name__ for s in dork._SUB_SOURCES))
@@ -3875,32 +3871,33 @@ class TestSubdomainSources(unittest.TestCase):
                 json.dumps(recs)
             ht = dork._subs_hackertarget("example.com")[0]
             self.assertEqual((ht[0]["ip"], "ip" in ht[2]), ("93.184.216.34", False))
-            otx = dork._subs_otx("example.com")[0]
-            self.assertEqual((otx[0]["seen"], otx[0]["ip"], "ip" in otx[1]), (("2019-01-01", "2024-05-01"), "93.184.216.34", False))
             us = dork._subs_urlscan("example.com")[0]
             self.assertEqual((us[0]["seen"], us[0]["ip"], "ip" in us[2]), (("2024-02-03", "2024-02-03"), "192.0.2.7", False))
-            self.assertEqual(dork._subs_wayback("example.com")[0][0]["seen"], ("2009-01-01", "2009-01-01"))
             crt = dork._subs_crtsh("example.com")[0]
             self.assertEqual((crt[1]["wildcard"], crt[0]["cert"]), (True, ("2020-01-01", "2099-01-01")))
-        wb = next(u for u in calls if "web.archive.org" in u)
-        self.assertIn("url=%2A.example.com", wb); self.assertIn("filter=%21original%3Ahttps%3F%3A//%28www%5C.%29%3Fexample%5C.com", wb)
-        self.assertIn("collapse=urlkey", wb)
+            self.assertIn("first page", dork._subs_sitedossier("example.com")[2])
+        self.assertTrue(any("columbus.elmasy.com/api/lookup/example.com?days=-1" in u for u in calls))
 
     def test_source_errors_and_odd_answers(self):
-        odd = {"hackertarget": "API count exceeded - Increase Quota with Membership", "otx": json.dumps({"detail": "x"}),
-               "threatminer": json.dumps({"status_code": "404", "status_message": "No results found.", "results": []}),
-               "web.archive.org": "<html><body>Wayback is down</body></html>", "shrewdeye": "",
-               "hudsonrock": json.dumps({"message": "x"})}
+        odd = {"hackertarget": "API count exceeded - Increase Quota with Membership", "sitedossier": "<html>Please solve this CAPTCHA</html>",
+               "rapiddns": "<html><title>Just a moment...</title></html>", "hudsonrock": json.dumps({"message": "x"}),
+               "columbus": json.dumps({"error": "not found"})}
         calls, get = self.fake(odd)
         with mock.patch.object(dork, "_http_get", get):
             self.assertIn("daily limit", dork._subs_hackertarget("example.com")[1])
-            self.assertEqual(dork._subs_otx("example.com")[1], "unexpected answer")
-            self.assertEqual(dork._subs_threatminer("example.com")[:2], ([], None))         # "nothing found" is an answer
-            self.assertIn("unexpected", dork._subs_wayback("example.com")[1])               # an HTML error page is not a list
-            self.assertEqual(dork._subs_shrewdeye("example.com")[:2], ([], None))
+            self.assertIn("bot check", dork._subs_sitedossier("example.com")[1])
+            self.assertIn("bot check", dork._subs_rapiddns("example.com")[1])
             self.assertEqual(dork._subs_hudsonrock("example.com")[1], "unexpected answer")
+            self.assertEqual(dork._subs_columbus("example.com")[1], "unexpected answer")
+        calls, get = self.fake({"hackertarget": "error check your search parameter"})
+        with mock.patch.object(dork, "_http_get", get):
+            self.assertIn("unexpected answer", dork._subs_hackertarget("example.com")[1])
+        calls, get = self.fake({"hackertarget": ""})
+        with mock.patch.object(dork, "_http_get", get):
+            self.assertEqual(dork._subs_hackertarget("example.com")[:2], ([], None))        # nothing found is an answer
         for fn in (s[2] for s in dork._SUB_SOURCES):
-            for body in (b"", b"null", b"[]", b"{}", b"[1,2]", b'{"results": 5, "passive_dns": "x", "data": "y"}', b"\xff\xfe<", b"a,b\n" * 3):
+            for body in (b"", b"null", b"[]", b"{}", b"[1,2]", b'{"results": 5, "data": "y"}', b"\xff\xfe<", b"a,b\n" * 3,
+                         b"<html>" + b"x.example.com " * 5):
                 with mock.patch.object(dork, "_http_get", lambda url, **k: (body, None)):
                     r = dork._run_source(fn, "example.com")
                 self.assertEqual(len(r), 3)
@@ -3908,23 +3905,37 @@ class TestSubdomainSources(unittest.TestCase):
         with mock.patch.object(dork, "_http_get", lambda url, **k: 1 / 0):
             self.assertEqual(dork._run_source(dork._subs_crtsh, "example.com"), (None, "failed: ZeroDivisionError", None))
 
+    def test_crtsh_404_is_retried_once(self):
+        answers = [(None, "The service returned an error (HTTP 404). Try again later."), (self.PAYLOADS["crt.sh"].encode(), None)]
+        with mock.patch.object(dork, "_http_get", lambda url, **k: answers.pop(0)), mock.patch.object(dork, "_CRTSH_PAUSE", 0):
+            recs, e, _n = dork._subs_crtsh("example.com")
+        self.assertEqual((len(recs), e, answers), (3, None, []))
+        with mock.patch.object(dork, "_http_get", lambda url, **k: (None, "x (HTTP 404) y")), mock.patch.object(dork, "_CRTSH_PAUSE", 0):
+            self.assertIn("HTTP 404", dork._subs_crtsh("example.com")[1])
+
+    def test_hosts_text(self):
+        t = ("a.example.com A.EXAMPLE.COM *.w.example.com https%3A%2F%2Fenc.example.com x-y.example.com. "
+             "notexample.com example.com.evil.org q.example.com.evil.org a_b.example.com -bad.example.com " + "l" * 64 + ".example.com")
+        self.assertEqual([r["name"] for r in dork._hosts_text(t, "example.com")],
+                         ["a.example.com", "w.example.com", "enc.example.com", "x-y.example.com", "a_b.example.com"])
+
     def test_merge(self):
-        calls, get = self.fake(broken=("anubis",))
+        calls, get = self.fake(broken=("columbus",))
         with mock.patch.object(dork, "_http_get", get):
             r = dork.subdomains("example.com")
         by = {d["name"]: d for d in r["subdomains"]}
         www = by["www.example.com"]
-        self.assertEqual(www["sources"], ["crt.sh", "Cert Spotter", "HackerTarget"])
+        self.assertEqual(www["sources"], ["crt.sh", "Cert Spotter", "HackerTarget", "RapidDNS"])
         self.assertEqual((www["certs"], www["first"], www["last"], www["active"]), (2, "2018-01-01", "2099-02-02", True))
         self.assertEqual(www["ips"], ["93.184.216.34"])
         self.assertTrue(by["dev.example.com"]["wildcard"]); self.assertEqual(by["dev.example.com"]["interesting"], "dev")
-        api = by["api.example.com"]
-        self.assertEqual((api["certs"], api["active"], api["seen_first"], api["seen_last"]), (0, False, "2019-01-01", "2024-05-01"))
-        self.assertEqual(by["old.example.com"]["seen_first"], "2009-01-01"); self.assertEqual(by["old.example.com"]["seen_last"], "2015-01-01")
-        self.assertEqual(sorted(by["cdn.example.com"]["sources"]), ["AlienVault OTX", "urlscan.io"])
-        self.assertNotIn("example.com", by)                                    # only Anubis had the bare domain, and it failed
+        self.assertEqual(by["dev.example.com"]["sources"], ["crt.sh", "RapidDNS"])
+        shop = by["shop.example.com"]
+        self.assertEqual((shop["certs"], shop["active"], shop["seen_first"], shop["seen_last"]), (0, False, "2024-02-03", "2024-02-03"))
+        self.assertEqual(by["cdn.example.com"]["sources"], ["urlscan.io"])     # not RapidDNS: that was cdn.example.com.evil.org
+        self.assertNotIn("example.com", by)
         st = {s["name"]: s for s in r["sources"]}
-        self.assertIn("HTTP 503", st["Anubis"]["error"]); self.assertEqual(st["Anubis"]["count"], 0)
+        self.assertIn("HTTP 503", st["Columbus"]["error"]); self.assertEqual(st["Columbus"]["count"], 0)
         self.assertEqual((st["crt.sh"]["count"], st["HackerTarget"]["count"], st["urlscan.io"]["count"]), (2, 3, 2))
         self.assertEqual(r["answered"], len(dork._SUB_SOURCES) - 1)
         self.assertEqual(r["total"], len(by)); self.assertEqual(r["active"], 3)       # www, pay and the *.dev certificate
@@ -3934,14 +3945,12 @@ class TestSubdomainSources(unittest.TestCase):
         self.assertTrue(all("evil" not in n for n in names))
         json.dumps(r)
 
-    def test_wayback_limit_note_and_certspotter_page(self):
-        many = "".join(f"2020010100000{i % 10} http://h{i}.example.com/\n" for i in range(dork._WB_SUBS_MAX))
+    def test_certspotter_page_note(self):
         cs = json.dumps([{"dns_names": [f"c{i}.example.com"], "not_before": "", "not_after": ""} for i in range(100)])
-        calls, get = self.fake({"web.archive.org": many, "certspotter": cs})
+        calls, get = self.fake({"certspotter": cs})
         with mock.patch.object(dork, "_http_get", get):
-            self.assertIn("first 20 000", dork._subs_wayback("example.com")[2])
             self.assertIn("first page", dork._subs_certspotter("example.com")[2])
-            self.assertIsNone(dork._subs_threatminer("example.com")[2])
+            self.assertIsNone(dork._subs_rapiddns("example.com")[2])
 
     def test_resolve(self):
         asked = []
@@ -3950,7 +3959,7 @@ class TestSubdomainSources(unittest.TestCase):
             asked.append((name, rtype, cache))
             if name.startswith("www."): return {"answers": ["93.184.216.34"], "ad": False, "nx": False}
             if name.startswith("mail."): return {"error": "DNS is not reachable."}
-            if name.startswith("pay."): return {"answers": [], "ad": False, "nx": False}     # no A record, has AAAA
+            if name.startswith("pay."): return {"answers": [], "ad": False, "nx": False}     # no A record: AAAA is asked too
             return {"answers": [], "ad": False, "nx": True}
         calls, get = self.fake()
         with mock.patch.object(dork, "_http_get", get), mock.patch.object(dork, "dns_query", dq):
@@ -3963,7 +3972,7 @@ class TestSubdomainSources(unittest.TestCase):
         self.assertIn(("pay.example.com", "AAAA", False), asked)
         self.assertTrue(all(c is False for _n, _t, c in asked))                   # mass lookups do not flood the answer cache
         self.assertEqual(r["resolved"]["checked"] + r["resolved"]["failed"], r["total"])
-        self.assertEqual((r["resolved"]["resolving"], r["resolved"]["failed"], r["resolved"]["skipped"]), (2, 1, 0))   # www and www.blog
+        self.assertEqual((r["resolved"]["resolving"], r["resolved"]["failed"], r["resolved"]["skipped"]), (1, 1, 0))
         asked.clear()
         with mock.patch.object(dork, "_http_get", get), mock.patch.object(dork, "dns_query", dq), \
                 mock.patch.object(dork, "_RESOLVE_MAX", 3):
@@ -3976,12 +3985,11 @@ class TestSubdomainSources(unittest.TestCase):
     def test_takeover_uses_dns_and_recently_expired_names(self):
         import datetime
         old = (datetime.date.today() - datetime.timedelta(days=100)).isoformat()
-        ancient = "2015-01-01"
         subs = {"domain": "example.com", "total": 5, "source": "x", "subdomains": [
             {"name": "a.example.com", "active": True, "wildcard": False, "last": "2099-01-01", "sources": ["crt.sh"]},
-            {"name": "b.example.com", "active": False, "wildcard": False, "last": "", "sources": ["AlienVault OTX"]},
+            {"name": "b.example.com", "active": False, "wildcard": False, "last": "", "sources": ["HackerTarget"]},
             {"name": "c.example.com", "active": False, "wildcard": False, "last": old, "sources": ["crt.sh"]},
-            {"name": "d.example.com", "active": False, "wildcard": False, "last": ancient, "sources": ["crt.sh"]},
+            {"name": "d.example.com", "active": False, "wildcard": False, "last": "2015-01-01", "sources": ["crt.sh"]},
             {"name": "e.example.com", "active": False, "wildcard": True, "last": "", "sources": ["HackerTarget"]}]}
         with mock.patch.object(dork, "subdomains", lambda d: subs), mock.patch.object(dork, "takeover_check", lambda h: None):
             r = dork.takeover_scan("example.com")
@@ -5659,7 +5667,12 @@ class TestTlsDeep(unittest.TestCase):
                 self.assertIn("A strict modern client cannot connect", t2)
             # a port that is not TLS at all
             ls = socket.socket(); ls.bind(("127.0.0.1", 0)); ls.listen(8); servers.append(ls)
-            threading.Thread(target=lambda: [ls.accept()[0].close() for _ in range(40)], daemon=True).start()
+            def closer(ls=ls):
+                try:
+                    for _ in range(40): ls.accept()[0].close()
+                except OSError:       # the test closed the listener (Windows says "not a socket")
+                    pass
+            threading.Thread(target=closer, daemon=True).start()
             self.assertIn("error", dork.tls_info("localhost", ls.getsockname()[1], timeout=3, allow_private=True))
             self.assertEqual(dork.jarm_fingerprint("127.0.0.1", ls.getsockname()[1])["jarm"], "0" * 62)
         finally:
