@@ -4,10 +4,19 @@
 Source: Natural Earth 1:50m Admin 0 - Countries (public domain), e.g.
   https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_admin_0_countries.geojson
 
-Usage:  python3 tools/build_globe_data.py ne_50m_admin_0_countries.geojson > globe.txt
-The output is one JSON line: {"q": scale, "c": [[name, iso2, label_lon, label_lat, [ring lengths]], ...], "p": base64}
+Optional second source: Natural Earth 1:10m Populated Places (simple), public domain, e.g.
+  https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_populated_places_simple.geojson
+
+Usage:  python3 tools/build_globe_data.py COUNTRIES.geojson [PLACES.geojson] [--python] > globe.txt
+The output is one JSON line: {"q": scale, "c": [[name, iso2, label_lon, label_lat, [ring lengths]], ...], "p": base64,
+                              "t": {"q": scale, "p": base64, "n": [[name, index, population, capital], ...]}}
 where "p" is every ring's points as zigzag-varint deltas of (lon*q, lat*q), restarting at each ring.
 Rings are simplified (Douglas-Peucker, finer for small islands) and slivers dropped, but every country keeps its largest ring.
+"t" (only with PLACES) holds the populated places for the night-side city lights: per place the zigzag-varint deltas of
+(lon*q, lat*q) and one byte of population class (round((log10(population) - 3) * 13), so 0 = a thousand people);
+"n" names the larger ones for labels (at least a million people, or a national capital), largest first; index points
+into the place list. Research stations, weather stations and historic places are left out: they are not lit towns.
+--python prints the GLOBE_DATA = (...) block for dork.py instead of the bare JSON line.
 """
 import base64, json, math, sys
 
@@ -76,9 +85,47 @@ def main(path):
                 varint(x - px, buf); varint(y - py, buf); px, py = x, y
             lens.append(len(q))
         meta.append([pr["NAME"], iso, round(pr["LABEL_X"], 2), round(pr["LABEL_Y"], 2), lens])
-    sys.stdout.write(json.dumps({"q": Q, "c": meta, "p": base64.b64encode(bytes(buf)).decode()},
-                                ensure_ascii=False, separators=(",", ":")))
+    return {"q": Q, "c": meta, "p": base64.b64encode(bytes(buf)).decode()}
+
+
+NOT_LIT = {"Scientific station", "Meteorological Station", "Historic place"}
+
+
+def places(path):
+    d = json.load(open(path, encoding="utf-8"))
+    rows = []
+    for f in d["features"]:
+        pr = f["properties"]
+        pop = pr.get("pop_max") or 0
+        if pr.get("featurecla") in NOT_LIT or pop <= 0: continue
+        lon, lat = f["geometry"]["coordinates"][:2]
+        cls = max(0, min(63, round((math.log10(max(pop, 1000)) - 3) * 13)))
+        cap = 1 if pr.get("adm0cap") == 1 or pr.get("featurecla") == "Admin-0 capital" else 0
+        rows.append((round(lat * Q), round(lon * Q), cls, pr["name"], int(pop), cap))
+    rows.sort(key=lambda r: (r[0] // (5 * Q), r[1], r[0]))          # 5-degree bands, west to east: small deltas
+    buf, px, py, names = bytearray(), 0, 0, []
+    for i, (la, lo, cls, name, pop, cap) in enumerate(rows):
+        varint(lo - px, buf); varint(la - py, buf); buf.append(cls); px, py = lo, la
+        if pop >= 1000000 or cap: names.append([name, i, pop, cap])
+    names.sort(key=lambda n: (-n[2], n[0]))
+    return {"q": Q, "p": base64.b64encode(bytes(buf)).decode(), "n": names}
+
+
+def python_block(text, width=118):
+    lit = json.dumps(text, ensure_ascii=False)[1:-1]
+    parts, i = [], 0
+    while i < len(lit):
+        j = min(len(lit), i + width)
+        while j < len(lit) and lit[j - 1] == "\\":   # never split an escape sequence
+            j -= 1
+        if j == i: j = i + width
+        parts.append(lit[i:j]); i = j
+    return "GLOBE_DATA = (\n" + "\n".join(f'    "{p}"' for p in parts) + "\n)\n"
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    data = main(args[0])
+    if len(args) > 1: data["t"] = places(args[1])
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    sys.stdout.write(python_block(text) if "--python" in sys.argv else text)

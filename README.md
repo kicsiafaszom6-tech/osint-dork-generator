@@ -129,9 +129,11 @@ Option mode does not clear the screen and does not wait for Enter, so the output
 
 ## Globe
 
-**Investigation → Globe** is an interactive 3D globe drawn in your browser with WebGL, and on a 2D canvas when WebGL is not available. No map service or API key is needed: the country borders (Natural Earth 1:50m, public domain) are built into `dork.py`. To rebuild them, run `tools/build_globe_data.py`.
+**Investigation → Globe** is an interactive 3D globe drawn in your browser with WebGL, and on a 2D canvas when WebGL is not available. No map service or API key is needed: the country borders (Natural Earth 1:50m) and 7,000+ populated places (Natural Earth 1:10m), both public domain, are built into `dork.py`. To rebuild them, run `tools/build_globe_data.py`.
 
-- **Day and night:** the real day/night line for the current minute, and the point where the sun is overhead.
+- **Day and night:** the real day/night line for the current minute, and the point where the sun is overhead. Hover anywhere to see how high the sun stands there right now (or which twilight it is).
+- **City lights and names:** the night side lights up where people live, drawn from the Natural Earth place list (not a satellite photo). Zoom in for the names of large cities and capitals; click one for its country, population estimate and the sun there.
+- **Full screen and PNG export:** save the current view as an image, stamped with the time and the sources of the layers shown.
 - **Your pins:** add them from Coordinates, EXIF GPS, Sun & shadow, Phone number and IBAN with **Show on globe**, or add them by hand. You can export them as GeoJSON.
 - **Live layers:** off until you switch them on, and each one is a single request made by the server:
   - **Earthquakes** from USGS (M2.5+ in the last 24 hours, M4.5+ in the last 7 days, or significant ones in the last 30 days);

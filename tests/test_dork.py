@@ -4748,6 +4748,25 @@ def _globe_countries():
     return out
 
 
+def _globe_towns():
+    """Decode the populated places (GLOBE_DATA["t"]) like the page: (dlon, dlat) zigzag varints, then a population byte."""
+    import base64, json as _json
+    t = _json.loads(dork.GLOBE_DATA)["t"]
+    buf, i, x, y, out = base64.b64decode(t["p"]), 0, 0, 0, []
+
+    def rd():
+        nonlocal i
+        r = s = 0
+        while True:
+            b = buf[i]; i += 1
+            r |= (b & 127) << s; s += 7
+            if not b & 128: break
+        return -((r + 1) >> 1) if r & 1 else r >> 1
+    while i < len(buf):
+        x += rd(); y += rd(); out.append((x / t["q"], y / t["q"], buf[i])); i += 1
+    return out, t["n"]
+
+
 def _inside(rings, lon, lat):
     hit = False
     for r in rings:
@@ -4773,6 +4792,36 @@ class TestGlobe(unittest.TestCase):
         iso, lx, ly, rings = self.c["Hungary"]
         self.assertEqual(iso, "HU")
         self.assertTrue(_inside(rings, lx, ly), "label point lies inside the country")
+
+    def test_city_lights_data(self):
+        import math
+        towns, names = _globe_towns()
+        self.assertGreater(len(towns), 7000)
+        self.assertTrue(all(-180 <= lo <= 180 and -90 <= la <= 90 and 0 <= c <= 63 for lo, la, c in towns))
+        by = {n[0]: n for n in names}
+        for city, lon, lat, cap in (("Budapest", 19.04, 47.5, 1), ("Tokyo", 139.75, 35.69, 1), ("New York", -74.0, 40.75, 0),
+                                    ("São Paulo", -46.63, -23.56, 0), ("Canberra", 149.13, -35.28, 1)):
+            _, idx, pop, c = by[city]
+            lo, la, cls = towns[idx]
+            self.assertAlmostEqual(lo, lon, delta=.3, msg=city); self.assertAlmostEqual(la, lat, delta=.3, msg=city)
+            self.assertEqual(c, cap, city)
+            self.assertEqual(cls, max(0, min(63, round((math.log10(pop) - 3) * 13))), city)
+        pops = [n[2] for n in names]
+        self.assertEqual(pops, sorted(pops, reverse=True))                     # largest first: labels go to big cities
+        self.assertTrue(all(n[2] >= 1000000 or n[3] for n in names))           # only large cities and capitals are named
+        self.assertGreaterEqual(sum(n[3] for n in names), 190)
+        self.assertEqual(len({n[1] for n in names}), len(names))
+        self.assertTrue(_inside(self.c["Hungary"][3], *towns[by["Budapest"][1]][:2]))      # and the dot lies inside Hungary
+
+    def test_build_tool_embeds_text_safely(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("build_globe_data", os.path.join(ROOT, "tools", "build_globe_data.py"))
+        tool = importlib.util.module_from_spec(spec); spec.loader.exec_module(tool)
+        text = '{"n":[["São Paulo",1],["Côte d\'Ivoire \\ \\\" end",2]],"p":"' + "A" * 500 + '"}'
+        for width in (7, 8, 9, 118):
+            ns = {}
+            exec(tool.python_block(text, width), ns)
+            self.assertEqual(ns["GLOBE_DATA"], text, width)
 
     def test_iso_codes(self):
         isos = dork._globe_isos()
@@ -4895,7 +4944,8 @@ class TestGlobe(unittest.TestCase):
         page = dork.web_route("/")[2].decode()
         for s in ('data-tab="globe"', 'id="tab-globe"', 'id="globe-gl"', 'id="globe-ov"', "function globeOpen", "function globeBtn",
                   "/api/globe-data", "/api/quakes", "/api/outages", "/api/claims", "earthquake.usgs.gov", "www.ransomlook.io",
-                  "api.ioda.inetintel.cc.gatech.edu", "Claimed"):
+                  "api.ioda.inetintel.cc.gatech.edu", "Claimed", 'id="gl-lights"', 'id="globe-full"', 'id="globe-shot"',
+                  'id="i-expand"', 'id="i-camera"', "function gbLightsTex", "function gbShot", "function gbSunEl"):
             self.assertIn(s, page)
         self.assertNotIn("mapbox", page.lower())
         self.assertIn('" Show on globe"', page)
