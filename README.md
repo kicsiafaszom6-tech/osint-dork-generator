@@ -3,7 +3,7 @@
 **The OSINT Vault — Google Dork Generator (CLI)**
 
 A terminal Google-dork generator and OSINT helper. It uses only the Python standard library, so there is nothing to install.
-Runs on Termux (Android), Windows, Linux and macOS under Python 3.7+.
+Runs on Termux (Android), Windows, Linux and macOS under Python 3.8+ (the photo time-zone clue needs 3.9+).
 
 ## Getting started
 

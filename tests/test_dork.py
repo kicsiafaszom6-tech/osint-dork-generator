@@ -3364,7 +3364,8 @@ class TestMoreTools(unittest.TestCase):
         w = " ".join(dork.parse_email_headers(back)["warnings"])
         self.assertIn("earlier", w); self.assertIn("future", w)
         self.assertIsNone(dork.parse_email_headers(""))
-        for junk in ("x" * 50000, "Received: from\n\n", "From: <>\nDate: nonsense\nReceived: ;;;\n\n", "\r\n\r\n:", "A: [999.1.1.1]\n"):
+        for junk in ("x" * 50000, "Received: from\n\n", "From: <>\nDate: nonsense\nReceived: ;;;\n\n", "\r\n\r\n:", "A: [999.1.1.1]\n",
+                     'From: "x <a@b.c>" <d@e.f>\n\t\ud800Z)\nSubject: \udfff\n'):    # lone surrogates, as JSON can carry them
             dork.parse_email_headers(junk)                                    # never raises
         self.assertEqual(self.api("/api/mailheaders?text=")[0], 400)
 
@@ -4991,6 +4992,20 @@ class TestPhotoClue(unittest.TestCase):
             self.assertEqual((w["local"], w["offset"], w["utc"]), ("2024-07-01 12:00:00", None, None), off)
         w = dork.parse_exif(make_exif_jpeg(dto="2024:07:01 12:00:00", gps_when=("2024:07:01", (25, 0, 0))))["when"]
         self.assertEqual((w["gps_utc"], w["utc"]), (None, None))
+
+    def test_without_zoneinfo(self):
+        """Python 3.8 has no zoneinfo module: a clear LookupError (503 on the web), not a crash."""
+        import datetime
+        saved = dork._TZ_TABLE, sys.modules.get("zoneinfo", self)
+        dork._TZ_TABLE = None; sys.modules["zoneinfo"] = None                 # None makes the import fail
+        try:
+            with self.assertRaises(LookupError):
+                dork.tz_countries(120, datetime.datetime(2024, 7, 1, 10, tzinfo=datetime.timezone.utc))
+            self.assertEqual(dork.web_route("/api/tzcountries?offset=%2B02:00&at=2024-07-01T10:00:00Z")[0], 503)
+        finally:
+            dork._TZ_TABLE = saved[0]
+            if saved[1] is self: sys.modules.pop("zoneinfo", None)
+            else: sys.modules["zoneinfo"] = saved[1]
 
     def test_utc_offset_parsing(self):
         cases = {"+02:00": 120, "+0200": 120, "UTC+2": 120, "gmt-3:30": -210, "+5.75": 345, "Z": 0, "\u221205:00": -300,

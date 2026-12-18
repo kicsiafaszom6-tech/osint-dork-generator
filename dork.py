@@ -3,7 +3,7 @@
 """
 The OSINT Vault — Google Dork Generator (CLI/TUI) v2.1
 Cross-platform: Termux (Android), Windows, Linux, macOS
-No external dependencies — only Python 3.7+ stdlib.
+No external dependencies — only Python 3.8+ stdlib.
 
 Sources:
   • Stodelov, D. & Miloslavskaya, N. (2022). Open Source INTeLLigence Tools.
@@ -848,7 +848,7 @@ def action_selftest():
     header()
     print(f"{C.BOLD}  SELF-TEST{C.RESET}\n")
     print(f"  {C.GRAY}Python:{C.RESET} {sys.version.split()[0]}", end=" ")
-    print("(OK)" if sys.version_info >= (3, 7) else "(needs 3.7+)")
+    print("(OK)" if sys.version_info >= (3, 8) else "(needs 3.8+)")
     print(f"  {C.GRAY}Platform:{C.RESET} {platform.system()} {platform.release()}")
     print(f"  {C.GRAY}Clipboard:{C.RESET} ", end="")
     if clipboard_available(): ok("available")
@@ -5338,8 +5338,8 @@ def tz_countries(offset_min: int, at) -> dict:
     owner's setting), so this narrows a photo down to a list of countries: it is a clue, not a location.
     Raises LookupError when no tz database is installed."""
     import datetime
+    rows, names, ver = _tz_table()          # first: it explains a missing zoneinfo module or tz database
     from zoneinfo import ZoneInfo
-    rows, names, ver = _tz_table()
     at = at.astimezone(datetime.timezone.utc)
     by = {}
     for cc, la, lo, zone, note in rows:
@@ -7082,6 +7082,7 @@ def _net_install() -> bool:
     """Start logging outbound connections (idempotent; audit hooks cannot be removed)."""
     import collections, time
     global _NET_RECENT
+    if not hasattr(sys, "addaudithook"): return False      # Python 3.7: the page then says logging is not active
     with _NET_LOCK:
         if _NET_STATE["installed"]: return False
         _NET_RECENT = collections.deque(maxlen=500)
@@ -8306,6 +8307,7 @@ def parse_email_headers(raw: str) -> Optional[dict]:
     from email import policy
     from email.utils import parseaddr, parsedate_to_datetime
     raw = (raw or "").replace("\r\n", "\n").lstrip("\n")[:200000]
+    raw = re.sub("[\ud800-\udfff]", "\ufffd", raw)      # lone surrogates (e.g. from JSON) break the email module
     head = raw.split("\n\n", 1)[0] + "\n\n"
     try:
         msg = email.message_from_string(head, policy=policy.compat32)
