@@ -2292,6 +2292,71 @@ class TestTypoAndPhone(unittest.TestCase):
             self.assertIn("-site:bbc.co.uk", q)
             self.assertEqual(dork.lint_dork(q), [])
 
+    ZONE = {"paypal.com": {"NS": ["ns1.paypal.com.", "ns2.paypal.com."], "MX": ["10 mx1.paypal.com."]},
+            "paypl.com": {"NS": ["ns1.paypal.com."], "A": ["64.4.250.36"]},                                  # the owner's own
+            "paypall.com": {"NS": ["ns1.sedoparking.com.", "ns2.sedoparking.com."], "A": ["91.195.240.94"]},  # parked
+            "papyal.com": {"NS": ["ns1.evil-dns.net."], "A": ["203.0.113.9", "not-an-ip"], "MX": ["10 mail.papyal.com."]},
+            "paypal.net": {"NS": [], "A": ["203.0.113.10"]},       # answers, but no name servers of its own: unclear
+            "paypa1.com": "error"}
+
+    def zone_dns(self, calls):
+        def dns(name, rtype, cache=True):
+            calls.append((name, rtype, cache))
+            z = self.ZONE.get(name)
+            if z == "error": return {"error": "DNS is not reachable."}
+            if z is None: return {"answers": [], "nx": True, "ad": False}
+            return {"answers": z.get(rtype, []), "nx": False, "ad": False}
+        return dns
+
+    def test_typo_check(self):
+        calls = []
+        with mock.patch.object(dork, "dns_query", self.zone_dns(calls)):
+            r = dork.typo_check("https://www.paypal.com/x")
+        self.assertEqual(r["domain"], "paypal.com")
+        self.assertEqual(r["checked"], len(dork.typo_domains("paypal.com")))
+        self.assertEqual((r["registered"], r["unclear"], r["failed"], r["with_mail"], r["same_owner"], r["parked"]), (3, 1, 1, 1, 1, 1))
+        self.assertEqual([x["domain"] for x in r["variants"][:3]], ["papyal.com", "paypall.com", "paypl.com"])   # worth a look first
+        v = {x["domain"]: x for x in r["variants"]}
+        self.assertEqual((v["papyal.com"]["mx"], v["papyal.com"]["a"], v["papyal.com"]["ns"]),
+                         (["mail.papyal.com"], ["203.0.113.9"], ["ns1.evil-dns.net"]))
+        self.assertEqual(v["papyal.com"]["label"], "Swapped letters")
+        self.assertTrue(v["paypl.com"]["same_owner"] and not v["paypl.com"]["parked"])
+        self.assertTrue(v["paypall.com"]["parked"] and not v["paypall.com"]["same_owner"])
+        self.assertIsNone(v["paypal.net"]["registered"])
+        self.assertEqual(v["paypa1.com"]["error"], "DNS is not reachable.")
+        self.assertIs(v["pay-pal.com"]["registered"], False)
+        self.assertEqual(r["own"], {"ns": ["ns1.paypal.com", "ns2.paypal.com"], "mx": ["mx1.paypal.com"]})
+        self.assertTrue(all(c[2] is False for c in calls))                       # never from the cache: "registered now"
+        self.assertEqual([c[1] for c in calls if c[0] == "pay-pal.com"], ["NS"])  # a free name costs one question
+        json.dumps(r)
+        calls = []
+        with mock.patch.object(dork, "dns_query", self.zone_dns(calls)):        # a subdomain: checked on its registrable domain
+            r = dork.typo_check("mail.paypal.com")
+        self.assertEqual((r["variants"][0]["domain"], r["variants"][0]["ascii"]), ("mail.papyal.com", "papyal.com"))
+        self.assertNotIn("mail.papyal.com", [c[0] for c in calls])
+        self.assertEqual(dork.typo_check("not a domain"), {"error": "Invalid domain."})
+
+    def test_typo_check_route_and_cli(self):
+        with mock.patch.object(dork, "dns_query", self.zone_dns([])):
+            st, _ct, body, _h = dork.web_route("/api/typocheck?domain=paypal.com")
+            self.assertEqual((st, json.loads(body)["registered"]), (200, 3))
+            buf = io.StringIO()
+            with mock.patch.object(sys, "argv", ["dork.py", "--typo", "paypal.com", "--check"]), redirect_stdout(buf):
+                rc = dork.cli_main()
+            dork.CLI_MODE = False
+        out = buf.getvalue()
+        self.assertEqual(rc, 0)
+        for part in ("Registered now (DNS): 3 of", "papyal.com", "mail server", "same servers as the original", "parked",
+                     "Registered is not the same as malicious", "1 unclear", "1 not checked (DNS error)"):
+            self.assertIn(part, out)
+        self.assertEqual(dork.web_route("/api/typocheck?domain=x")[0], 400)
+        with mock.patch.object(dork, "dns_query", lambda *a, **k: {"error": "down"}):
+            self.assertEqual(dork.web_route("/api/typocheck?domain=paypal.com")[0], 502)
+        page = dork.WEB_PAGE
+        for part in ('id="typo-check"', "checkTypo", "renderTypoCheck", "Typosquatting: “Find registered”"):
+            self.assertIn(part, page)
+        self.assertIn("/api/typocheck", dork._HEAVY_ROUTES)
+
     def test_phone(self):
         p = dork.phone_info("+36 30 123 4567")
         f = dict(p["facts"])
@@ -2339,9 +2404,13 @@ class TestTypoAndPhone(unittest.TestCase):
 
     def test_menus(self):
         t = InteractiveBase(); t.drive = InteractiveBase.drive.__get__(t)
-        out, _, _ = t.drive(dork.action_typo, ["x", "paypal.com", ""])
+        out, _, _ = t.drive(dork.action_typo, ["x", "paypal.com", "n", ""])
         self.assertIn("Invalid domain", out)
         self.assertIn("paypa1.com", out)
+        self.assertNotIn("Registered now (DNS)", out)                           # "n": no lookup
+        with mock.patch.object(dork, "dns_query", self.zone_dns([])):
+            out, _, _ = t.drive(dork.action_typo, ["paypal.com", "y", ""])
+        self.assertIn("Registered now (DNS): 3 of", out)
         out, _, _ = t.drive(dork.action_phone, ["123", "06301234567", "0"])
         self.assertIn("Invalid number", out)
         self.assertIn("Telekom", out)
@@ -3010,6 +3079,11 @@ class TestNewSources(unittest.TestCase):
             r = dork.wayback("example.com")
         self.assertTrue(r["first"] and r["unknown"])            # partial answer, failures named
         self.assertTrue(any(x.startswith("archived backup, config and key files:") for x in r["unknown"]))
+        slow = (None, "The service is unreachable: TimeoutError: The read operation timed out")
+        calls, get = self.fake_get([("&limit=1", (json.dumps(first).encode(), None)), ("ppk", slow)])
+        with mock.patch.object(dork, "_http_get", get):
+            r = dork.wayback("example.com")
+        self.assertTrue(any(x.startswith("archived backup, config and key files: archive.org did not answer in time") for x in r["unknown"]))
         with mock.patch.object(dork, "_http_get", lambda *a, **k: (None, "le")):
             self.assertEqual(dork.wayback("example.com"), {"error": "le"})
 

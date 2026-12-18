@@ -775,7 +775,7 @@ def action_help():
         ("--lint <dork>", "check a query (syntax, removed operators)"),
         ("--url <url>", "split a URL into parts + phishing signals"),
         ("--hash <file|text|->", "MD5 / SHA-1 / SHA-256 / SHA-512"),
-        ("--typo <domain>", "mistyped / deceptive domain variants (typosquatting)"),
+        ("--typo <domain> [--check]", "mistyped / deceptive domain variants (typosquatting); --check: which are registered now (DNS)"),
         ("--phone <number>", "phone number: formats, country, dorks"),
         ("--exif <image>", "EXIF: camera, date, GPS + map links"),
         ("--time <value>", "timestamp: Unix, FILETIME, WebKit, ISO, e-mail date, now"),
@@ -4833,6 +4833,57 @@ def typo_dorks(domain: str) -> List[Tuple[str, str]]:
             (f'inurl:{base} -site:{reg}', "The name in the URL of other domains")]
 
 
+# Name servers of the big parking services: a lookalike on them is for sale or shows ads.
+_PARKING_NS = ("sedoparking.com", "parkingcrew.net", "bodis.com", "above.com", "dan.com")
+
+
+def typo_check(domain: str, workers: int = 8) -> dict:
+    """Which lookalike variants exist now, the way dnstwist checks them: an NS lookup per variant over DNS-over-HTTPS
+    (NXDOMAIN = nobody registered it), then A and MX for the ones that exist. The same name servers or mail servers as
+    the original usually mean the owner registered it to protect the brand; parking name servers mean it is for sale or
+    shows ads. Registered is not the same as malicious."""
+    import concurrent.futures
+    d = normalize_domain(domain)
+    rows = typo_domains(d) if d and "." in d else []
+    if not rows: return {"error": "Invalid domain."}
+    pre, _base, _sfx = _split_domain(d)
+    reg = lambda name: name[len(pre):] if pre and name.startswith(pre) else name     # the registrable part
+    names = lambda r: sorted({x.split()[-1].rstrip(".").lower() for x in (r.get("answers") or []) if x.strip()})
+
+    def ask(name):
+        try:
+            q = reg(name).encode("idna").decode("ascii")
+        except (UnicodeError, ValueError):
+            return {"error": "not a valid internationalized name"}
+        ns = dns_query(q, "NS", cache=False)
+        if "error" in ns: return {"ascii": q, "error": ns["error"]}
+        if ns.get("nx"): return {"ascii": q, "registered": False}
+        a, mx = dns_query(q, "A", cache=False), dns_query(q, "MX", cache=False)
+        return {"ascii": q, "registered": True if ns.get("answers") else None, "ns": names(ns)[:4],
+                "a": [x for x in a.get("answers") or [] if _ip_ok(x)][:4], "mx": names(mx)[:4]}
+
+    own = reg(d)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(workers, 16))) as ex:
+        home = ex.submit(lambda: (names(dns_query(own, "NS", cache=False)), names(dns_query(own, "MX", cache=False))))
+        answers = list(ex.map(lambda r: ask(r[1]), rows))
+        own_ns, own_mx = home.result()
+    out = []
+    for (kind, name), r in zip(rows, answers):
+        x = {"domain": name, "kind": kind, "label": dict(TYPO_KINDS).get(kind, kind), "ascii": r.get("ascii", ""),
+             "registered": r.get("registered"),
+             "ns": r.get("ns", []), "a": r.get("a", []), "mx": r.get("mx", []), "error": r.get("error")}
+        x["same_owner"] = bool((set(x["ns"]) & set(own_ns)) or (set(x["mx"]) & set(own_mx)))
+        x["parked"] = any(n == p or n.endswith("." + p) for n in x["ns"] for p in _PARKING_NS)
+        out.append(x)
+    order = {True: 0, None: 1, False: 2}
+    out.sort(key=lambda x: (order[x["registered"]] if not x["error"] else 1, x["same_owner"], x["parked"], not x["mx"], not x["a"]))
+    live = [x for x in out if x["registered"]]
+    return {"domain": d, "checked": len(out), "registered": len(live), "unclear": sum(x["registered"] is None and not x["error"] for x in out),
+            "failed": sum(bool(x["error"]) for x in out), "with_mail": sum(bool(x["mx"]) for x in live),
+            "same_owner": sum(x["same_owner"] for x in live), "parked": sum(x["parked"] for x in live),
+            "own": {"ns": own_ns, "mx": own_mx}, "variants": out}
+
+
 PHONE_CC = {"1": "USA / Canada", "7": "Russia / Kazakhstan", "20": "Egypt", "27": "South Africa",
             "30": "Greece", "31": "Netherlands", "32": "Belgium", "33": "France", "34": "Spain",
             "36": "Hungary", "39": "Italy", "40": "Romania", "41": "Switzerland", "43": "Austria",
@@ -4941,14 +4992,35 @@ def phone_info(raw: str) -> Optional[dict]:
             "dorks": dorks, "links": links, "expanded": True}
 
 
-def action_typo(domain: Optional[str] = None):
+def action_typo(domain: Optional[str] = None, check: Optional[bool] = None, r: Optional[dict] = None):
     header()
-    print(f"{C.BOLD}  TYPOSQUATTING{C.RESET} {C.GRAY}— deceptive, misspelled variants of the domain (does not query anything){C.RESET}\n")
+    print(f"{C.BOLD}  TYPOSQUATTING{C.RESET} {C.GRAY}— deceptive, misspelled variants of the domain, and which of them are registered{C.RESET}\n")
     while domain is None:
         v = prompt("Domain (e.g. example.com, 0 = back):")
         if v in ("0", ""): return
         if typo_domains(v): domain = v
         else: warn("Invalid domain.")
+    if check is None and r is None:
+        check = prompt("Check which variants are registered now (DNS lookups via dns.google)? [y/N]:").lower() in ("y", "yes", "i", "igen")
+    if check and r is None:
+        print(f"  {C.GRAY}Asking DNS about every variant… (5–30 seconds){C.RESET}\n")
+        r = typo_check(domain)
+    if r is not None:
+        if "error" in r: err(r["error"])
+        else:
+            live = [x for x in r["variants"] if x["registered"] is not False and not x["error"]]
+            print(f"  {C.BOLD}Registered now (DNS): {r['registered']} of {r['checked']}{C.RESET}"
+                  f"{C.GRAY} · {r['with_mail']} with a mail server · {r['same_owner']} on the original's name or mail servers"
+                  f" · {r['parked']} on parking name servers{' · ' + str(r['unclear']) + ' unclear' if r['unclear'] else ''}"
+                  f"{' · ' + str(r['failed']) + ' not checked (DNS error)' if r['failed'] else ''}{C.RESET}")
+            for x in live[:150]:
+                notes = ([f"{C.YELLOW}mail server{C.RESET}"] if x["mx"] else []) + (["same servers as the original"] if x["same_owner"] else []) + \
+                        (["parked"] if x["parked"] else []) + (["unclear: no name servers of its own"] if x["registered"] is None else [])
+                print(f"    {C.CYAN}{x['domain']:<34}{C.RESET} {x['label']:<24} {C.GRAY}{' '.join(x['a'][:2]) or '–':<32}"
+                      f" MX {', '.join(x['mx'][:2]) or '–'} · NS {', '.join(x['ns'][:2]) or '–'}{C.RESET}"
+                      + (f"  {', '.join(notes)}" if notes else ""))
+            print(f"  {C.GRAY}Registered is not the same as malicious: brands register lookalikes to protect themselves, and parked"
+                  f" names are for sale.{C.RESET}\n")
     rows = typo_domains(domain)
     labels = dict(TYPO_KINDS)
     for kind, _ in TYPO_KINDS:
@@ -4956,7 +5028,7 @@ def action_typo(domain: Optional[str] = None):
         if not items: continue
         print(f"  {C.BOLD}{labels[kind]}{C.RESET} {C.GRAY}({len(items)}){C.RESET}")
         print("    " + f"{C.CYAN}, {C.RESET}".join(f"{C.CYAN}{c}" for c in items) + C.RESET)
-    print(f"\n  {C.GRAY}{len(rows)} variants in total. Registration is checked by whois / DNS, not by this tool.{C.RESET}\n")
+    print(f"\n  {C.GRAY}{len(rows)} variants in total.{' Run with --check to see which are registered.' if r is None else ''}{C.RESET}\n")
     for q, desc in typo_dorks(domain):
         print(f"  {C.CYAN}{q}{C.RESET}\n    {C.GRAY}{desc}{C.RESET}")
     print()
@@ -9257,7 +9329,10 @@ def wayback(domain: str) -> dict:
     for key, what in (("first", "first capture"), ("last", "last capture"), ("years", "captures per year"),
                       ("files_risky", "archived backup, config and key files"), ("files_docs", "archived documents"),
                       ("params", "pages with parameters"), ("scans", "urlscan.io scans")):
-        if key in errs: out["unknown"].append(f"{what}: {errs[key]}")
+        if key in errs:
+            slow = "timed out" in errs[key].lower()
+            out["unknown"].append(f"{what}: " + ("archive.org did not answer in time (very large sites take longer there); try again "
+                                                 "later, or open “All archived URLs”" if slow else errs[key]))
     return out
 
 
@@ -12707,8 +12782,12 @@ nav.side button:hover{padding-left:16px}
 
 <section id="tab-typo" hidden>
   <div class="sec-head"><h2>Typosquatting</h2>
-    <p>Misspelled and deceptive variants of a domain (dropped or swapped letter, look-alike character, different TLD …) for spotting phishing sites. It queries nothing: check the registration with whois / DNS.</p></div>
-  <div class="panel"><label for="typo-domain">Domain</label><input id="typo-domain" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url"></div>
+    <p>Misspelled and deceptive variants of a domain (dropped or swapped letter, look-alike character, different TLD …) for spotting phishing sites. The list is made here, without any lookup; “Find registered” then asks DNS about every variant: does it exist, does it have a website or a mail server, is it on the original's own servers or on a parking service.</p></div>
+  <form class="panel" id="typo-form"><label for="typo-domain">Domain</label>
+    <div class="inline"><input id="typo-domain" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
+      <button type="submit" class="btn primary" id="typo-check" title="Ask DNS which variants are registered now">Find registered</button></div></form>
+  <p class="msg" id="typo-check-msg"></p>
+  <div id="typo-check-out"></div>
   <p class="msg" id="typo-msg"></p>
   <div class="acts" id="typo-acts"></div>
   <div id="typo-out"></div>
@@ -13240,13 +13319,13 @@ nav.side button:hover{padding-left:16px}
   <div id="np-out"></div>
 
   <div class="cat np-head"><svg class="i"><use href="#i-globe"/></svg>Tools that go online, and what they send</div>
-  <div class="card"><div class="dtable-wrap"><table class="dtable np-online"><thead><tr><th>Tool</th><th>Contacts</th><th>Sends</th></tr></thead><tbody><tr><td>DNS records, Email security, Email address check</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>the domain name</td></tr><tr><td>WHOIS / RDAP</td><td>rdap.org</td><td>the domain or IP address</td></tr><tr><td>Subdomains</td><td>crt.sh, api.certspotter.com, api.hackertarget.com, rapiddns.io, urlscan.io, cavalier.hudsonrock.com; with “resolve now”: dns.google (fallback: cloudflare-dns.com)</td><td>the domain name; with “resolve now”, each found name</td></tr><tr><td>Archive</td><td>web.archive.org, urlscan.io</td><td>the domain</td></tr><tr><td>Password checker</td><td>api.pwnedpasswords.com</td><td>only the first 5 characters of the password's SHA-1 hash (k-anonymity), never the password</td></tr><tr><td>Username</td><td>raw.githubusercontent.com (WhatsMyName site list), then each listed site</td><td>the username, to each site</td></tr><tr><td>Website scanner, robots.txt, Favicon fingerprint</td><td>the site you enter, directly</td><td>ordinary requests, like a browser would</td></tr><tr><td>TLS certificate</td><td>the server you enter, directly</td><td>about 20 short TLS hellos (one per TLS version, one per weak cipher family, the ten JARM hellos); nothing after the hello</td></tr><tr><td>Website scanner screenshot</td><td>s.wordpress.com (mShots), fallback image.thum.io</td><td>the page URL</td></tr><tr><td>Subdomain takeover</td><td>the subdomain sources and DNS (as above), then each subdomain directly</td><td>the domain; ordinary requests to its subdomains</td></tr><tr><td>Full domain report</td><td>all of the services above for one domain, plus the site itself</td><td>the domain name</td></tr><tr><td>Globe: Earthquakes layer (only when switched on)</td><td>earthquake.usgs.gov</td><td>nothing; it downloads the public feed</td></tr><tr><td>Globe: Internet outages layer (only when switched on)</td><td>api.ioda.inetintel.cc.gatech.edu</td><td>only the time window (last 24 hours)</td></tr><tr><td>Globe: Ransomware claims layer (only when switched on)</td><td>www.ransomlook.io</td><td>nothing; it downloads the public list of recent posts</td></tr><tr><td>Globe: Time machine earthquake replay (only when you load one)</td><td>earthquake.usgs.gov (catalog search)</td><td>the time window, the minimum magnitude and, for an area, its centre and radius</td></tr><tr><td>Globe: a country's regions (only when you ask for that country)</td><td>media.githubusercontent.com (geoBoundaries files)</td><td>only the country's three-letter code, in the file name; the map is then kept on this computer (~/.osint-vault/maps) and not downloaded again</td></tr><tr><td>System status (only when you press Check)</td><td>the services above, archive.org, raw.githubusercontent.com</td><td>fixed test queries about example.com</td></tr><tr><td>Crypto balance (command line only: --crypto)</td><td>blockchain.info (Bitcoin), eth.blockscout.com (Ethereum)</td><td>the address</td></tr><tr><td>Self-update (command line only: --check-update / --update)</td><td>raw.githubusercontent.com (this repository)</td><td>nothing; it downloads dork.py</td></tr></tbody></table></div>
+  <div class="card"><div class="dtable-wrap"><table class="dtable np-online"><thead><tr><th>Tool</th><th>Contacts</th><th>Sends</th></tr></thead><tbody><tr><td>DNS records, Email security, Email address check</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>the domain name</td></tr><tr><td>WHOIS / RDAP</td><td>rdap.org</td><td>the domain or IP address</td></tr><tr><td>Subdomains</td><td>crt.sh, api.certspotter.com, api.hackertarget.com, rapiddns.io, urlscan.io, cavalier.hudsonrock.com; with “resolve now”: dns.google (fallback: cloudflare-dns.com)</td><td>the domain name; with “resolve now”, each found name</td></tr><tr><td>Archive</td><td>web.archive.org, urlscan.io</td><td>the domain</td></tr><tr><td>Typosquatting: “Find registered”</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>each lookalike name (a few hundred DNS questions) and the domain itself</td></tr><tr><td>Password checker</td><td>api.pwnedpasswords.com</td><td>only the first 5 characters of the password's SHA-1 hash (k-anonymity), never the password</td></tr><tr><td>Username</td><td>raw.githubusercontent.com (WhatsMyName site list), then each listed site</td><td>the username, to each site</td></tr><tr><td>Website scanner, robots.txt, Favicon fingerprint</td><td>the site you enter, directly</td><td>ordinary requests, like a browser would</td></tr><tr><td>TLS certificate</td><td>the server you enter, directly</td><td>about 20 short TLS hellos (one per TLS version, one per weak cipher family, the ten JARM hellos); nothing after the hello</td></tr><tr><td>Website scanner screenshot</td><td>s.wordpress.com (mShots), fallback image.thum.io</td><td>the page URL</td></tr><tr><td>Subdomain takeover</td><td>the subdomain sources and DNS (as above), then each subdomain directly</td><td>the domain; ordinary requests to its subdomains</td></tr><tr><td>Full domain report</td><td>all of the services above for one domain, plus the site itself</td><td>the domain name</td></tr><tr><td>Globe: Earthquakes layer (only when switched on)</td><td>earthquake.usgs.gov</td><td>nothing; it downloads the public feed</td></tr><tr><td>Globe: Internet outages layer (only when switched on)</td><td>api.ioda.inetintel.cc.gatech.edu</td><td>only the time window (last 24 hours)</td></tr><tr><td>Globe: Ransomware claims layer (only when switched on)</td><td>www.ransomlook.io</td><td>nothing; it downloads the public list of recent posts</td></tr><tr><td>Globe: Time machine earthquake replay (only when you load one)</td><td>earthquake.usgs.gov (catalog search)</td><td>the time window, the minimum magnitude and, for an area, its centre and radius</td></tr><tr><td>Globe: a country's regions (only when you ask for that country)</td><td>media.githubusercontent.com (geoBoundaries files)</td><td>only the country's three-letter code, in the file name; the map is then kept on this computer (~/.osint-vault/maps) and not downloaded again</td></tr><tr><td>System status (only when you press Check)</td><td>the services above, archive.org, raw.githubusercontent.com</td><td>fixed test queries about example.com</td></tr><tr><td>Crypto balance (command line only: --crypto)</td><td>blockchain.info (Bitcoin), eth.blockscout.com (Ethereum)</td><td>the address</td></tr><tr><td>Self-update (command line only: --check-update / --update)</td><td>raw.githubusercontent.com (this repository)</td><td>nothing; it downloads dork.py</td></tr></tbody></table></div>
     <p class="desc">Nothing is sent anywhere else. The connection log above shows each of these as it happens.</p></div>
 
   <div class="cat np-head"><svg class="i"><use href="#i-lock"/></svg>Tools that never touch the network</div>
   <div class="card"><p class="desc">The test suite runs each of these with real input and checks that it opens zero connections. Uploaded files are analysed in memory on this machine and are not stored.</p>
     <div class="np-off"><b>File forensics</b><ul class="np-list"><li data-offline="pe"><a href="#pe">PE analyzer</a></li><li data-offline="lnk"><a href="#lnk">LNK analyzer</a></li><li data-offline="pcap"><a href="#pcap">PCAP analyzer</a></li><li data-offline="document"><a href="#document">Document analyzer</a></li><li data-offline="sqlite"><a href="#sqlite">SQLite inspector</a></li><li data-offline="regf"><a href="#regf">Registry hive</a></li><li data-offline="yara"><a href="#yara">YARA scanner</a></li><li data-offline="evtx"><a href="#evtx">Event log (EVTX)</a></li></ul></div>
-    <div class="np-off"><b>Text, data &amp; dorks</b><ul class="np-list"><li data-offline="iocs"><a href="#ioc">IOC extractor</a></li><li data-offline="psdeobf"><a href="#psdeobf">PowerShell deobfuscator</a></li><li data-offline="hunt"><a href="#hunt">Hunting queries</a></li><li data-offline="weblog"><a href="#weblog">Web log analyzer</a></li><li data-offline="url"><a href="#url">URL analyzer</a></li><li data-offline="mailheaders"><a href="#mh">Email header</a></li><li data-offline="hash"><a href="#hash">Hash</a></li><li data-offline="encode"><a href="#codec">Encoding</a></li><li data-offline="time"><a href="#time">Timestamp</a></li><li data-offline="idtime"><a href="#idt">ID → timestamp</a></li><li data-offline="textinspect"><a href="#txt">Hidden text</a></li><li data-offline="useragent"><a href="#ua">User-Agent</a></li><li data-offline="ip"><a href="#ip">IP / CIDR</a></li><li data-offline="phone"><a href="#phone">Phone number</a></li><li data-offline="iban"><a href="#iban">IBAN</a></li><li data-offline="crypto"><a href="#crypto">Crypto address</a></li><li data-offline="geo"><a href="#geo">Coordinates</a></li><li data-offline="sun"><a href="#sun">Sun &amp; shadow</a></li><li data-offline="typo"><a href="#typo">Typosquatting</a></li><li data-offline="puzzle"><a href="#pz">Cipher cracker</a></li><li data-offline="runes"><a href="#rune">Runes</a></li><li data-offline="recon"><a href="#recon">Domain recon (links)</a></li><li data-offline="globe-data"><a href="#globe">Globe (map, day &amp; night, your pins)</a></li><li data-offline="dorks"><a href="#dorks">Dork library</a></li><li data-offline="build"><a href="#build">Builder</a></li><li data-offline="lint"><a href="#build">Dork linter</a></li></ul></div></div>
+    <div class="np-off"><b>Text, data &amp; dorks</b><ul class="np-list"><li data-offline="iocs"><a href="#ioc">IOC extractor</a></li><li data-offline="psdeobf"><a href="#psdeobf">PowerShell deobfuscator</a></li><li data-offline="hunt"><a href="#hunt">Hunting queries</a></li><li data-offline="weblog"><a href="#weblog">Web log analyzer</a></li><li data-offline="url"><a href="#url">URL analyzer</a></li><li data-offline="mailheaders"><a href="#mh">Email header</a></li><li data-offline="hash"><a href="#hash">Hash</a></li><li data-offline="encode"><a href="#codec">Encoding</a></li><li data-offline="time"><a href="#time">Timestamp</a></li><li data-offline="idtime"><a href="#idt">ID → timestamp</a></li><li data-offline="textinspect"><a href="#txt">Hidden text</a></li><li data-offline="useragent"><a href="#ua">User-Agent</a></li><li data-offline="ip"><a href="#ip">IP / CIDR</a></li><li data-offline="phone"><a href="#phone">Phone number</a></li><li data-offline="iban"><a href="#iban">IBAN</a></li><li data-offline="crypto"><a href="#crypto">Crypto address</a></li><li data-offline="geo"><a href="#geo">Coordinates</a></li><li data-offline="sun"><a href="#sun">Sun &amp; shadow</a></li><li data-offline="typo"><a href="#typo">Typosquatting (the list)</a></li><li data-offline="puzzle"><a href="#pz">Cipher cracker</a></li><li data-offline="runes"><a href="#rune">Runes</a></li><li data-offline="recon"><a href="#recon">Domain recon (links)</a></li><li data-offline="globe-data"><a href="#globe">Globe (map, day &amp; night, your pins)</a></li><li data-offline="dorks"><a href="#dorks">Dork library</a></li><li data-offline="build"><a href="#build">Builder</a></li><li data-offline="lint"><a href="#build">Dork linter</a></li></ul></div></div>
 </section>
 
 <section id="tab-ui" hidden>
@@ -13856,12 +13935,15 @@ function row(href, text, tags, meta) {
   if (meta) r.appendChild(el("span", "meta", meta));
   return r;
 }
-function subsCsv(d) {
+function csvText(rows) {   // formula-safe: a cell that starts with = + - @ cannot run in a spreadsheet
   const cell = (v) => { v = String(v == null ? "" : v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return /[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+  return rows.map((r) => r.map(cell).join(",")).join("\n") + "\n";
+}
+function subsCsv(d) {
   const rows = [["name", "sources", "cert_first", "cert_last", "cert_valid_now", "seen_first", "seen_last", "seen_ips", "resolves_now", "dns_now", "wildcard", "interesting"]];
   for (const x of d.subdomains) rows.push([x.name, x.sources.join(" "), x.first, x.last, x.certs ? x.active : "", x.seen_first, x.seen_last,
     x.ips.join(" "), x.resolves === null ? "" : x.resolves, x.dns.join(" "), x.wildcard, x.interesting || ""]);
-  return rows.map((r) => r.map(cell).join(",")).join("\n") + "\n";
+  return csvText(rows);
 }
 function renderSubs(d, out) {
   const st = el("div", "stats"), res = d.resolved;
@@ -16759,6 +16841,52 @@ async function loadTypo() {
     d.dorks.forEach((x) => out.appendChild(dorkCard(x)));
   } catch (e) { if (!stale("typo", t)) { msg.className = "msg"; msg.textContent = e.message; } }
 }
+async function checkTypo(ev) {
+  if (ev) ev.preventDefault();
+  const dom = $("typo-domain").value.trim(), out = $("typo-check-out"), msg = $("typo-check-msg"), go = $("typo-check"), t = ticket("typocheck");
+  out.replaceChildren();
+  if (!dom) { msg.className = "msg"; msg.textContent = "Enter a domain."; return; }
+  msg.className = "msg okmsg"; msg.textContent = "Asking DNS about every variant… (5–30 seconds)";
+  go.disabled = true;
+  try {
+    const d = await api(`/api/typocheck?domain=${enc(dom)}`);
+    if (stale("typocheck", t)) return;
+    msg.textContent = ""; renderTypoCheck(d, out);
+  } catch (e) { if (!stale("typocheck", t)) { msg.className = "msg"; msg.textContent = e.message; } }
+  finally { if (!stale("typocheck", t)) go.disabled = false; }
+}
+function renderTypoCheck(d, out) {
+  const st = el("div", "stats");
+  st.append(stat(`${d.registered}/${d.checked}`, "registered now"), stat(d.with_mail, "with a mail server (MX)"),
+            stat(d.same_owner, "on the original's servers"), stat(d.parked, "on parking servers"));
+  out.append(st, el("p", "note", "Registered is not the same as malicious: brands register lookalikes to protect themselves (same name or mail servers as the original), and parked names are for sale or show ads. The rest – above all the ones with a mail server – are worth a closer look."));
+  const live = d.variants.filter((x) => x.registered !== false && !x.error);
+  const a = el("div", "acts"), cp = copyBtn(live.map((x) => x.domain).join("\n")); cp.textContent = "Copy registered";
+  const csv = el("a", "btn small", "Download CSV");
+  csv.href = URL.createObjectURL(new Blob([csvText([["domain", "ascii", "kind", "registered", "a", "mx", "ns", "same_owner", "parked", "error"]].concat(
+    d.variants.map((x) => [x.domain, x.ascii, x.label, x.registered === null ? "unclear" : x.registered, x.a.join(" "), x.mx.join(" "),
+                           x.ns.join(" "), x.same_owner, x.parked, x.error || ""])))], {type: "text/csv"}));
+  csv.download = `typosquatting-${d.domain}.csv`;
+  a.append(cp, csv, noteBtn(`Typosquatting (${d.domain}): ${d.registered} of ${d.checked} registered, ${d.with_mail} with a mail server: ` +
+    live.filter((x) => !x.same_owner && !x.parked).map((x) => x.domain).slice(0, 30).join(", ")));
+  out.appendChild(a);
+  if (live.length) {
+    out.appendChild(el("div", "cat", `Registered variants (${d.registered}${d.unclear ? ` + ${d.unclear} unclear` : ""})`));
+    const box = el("div", "links");
+    for (const x of live) {
+      const tags = [["dim", x.label]];
+      if (x.mx.length) tags.push(["warn", "mail server"]);
+      if (x.a.length) tags.push(["dim", "website address"]);
+      if (x.same_owner) tags.push(["ok", "original's servers"]);
+      if (x.parked) tags.push(["dim", "parked"]);
+      if (x.registered === null) tags.push(["dim", "unclear: no name servers of its own"]);
+      const meta = [x.a.slice(0, 2).join(" "), x.mx.length ? "MX " + x.mx.slice(0, 2).join(", ") : "", x.ns.length ? "NS " + x.ns.slice(0, 2).join(", ") : ""].filter(Boolean).join(" · ");
+      box.appendChild(row("https://" + x.ascii, x.domain + (x.ascii && x.ascii !== x.domain ? ` (${x.ascii})` : ""), tags, meta));
+    }
+    const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
+  } else out.appendChild(el("p", "note", "None of the variants is registered now."));
+  if (d.failed) out.appendChild(el("p", "note", `${d.failed} variant${d.failed === 1 ? "" : "s"} could not be checked (DNS error); try again later.`));
+}
 async function loadPhone() {
   const q = $("phone-q").value.trim(), out = $("phone-out"), msg = $("phone-msg"), t = ticket("phone");
   out.replaceChildren(); msg.textContent = "";
@@ -18138,6 +18266,7 @@ async function init() {
   $("cd-text").addEventListener("input", () => debounce("codec", loadCodec));
   $("ip-q").addEventListener("input", () => debounce("ip", loadIp));
   $("typo-domain").addEventListener("input", () => debounce("typo", loadTypo));
+  $("typo-form").addEventListener("submit", checkTypo);
   $("time-q").addEventListener("input", () => debounce("time", loadTime));
   $("wc-form").addEventListener("submit", runWebcheck);
   $("subs-form").addEventListener("submit", (e) => lookup("subs", "subdomains", e, renderSubs, () => ($("subs-resolve").checked ? "resolve=1" : "")));
@@ -18379,7 +18508,7 @@ def _refusal(path: str, why: str):
     return 429, "text/plain; charset=utf-8", why.encode("utf-8"), {"Retry-After": "60"}
 HEAVY_MAX, HEAVY_WINDOW = 40, 600                # lookups that reach other services, per IP / seconds
 CONN_PER_IP, CONN_TOTAL = 32, 256                # open connections per IP / in total (connection floods, slowloris)
-_HEAVY_ROUTES = {"/api/webcheck", "/api/report", "/api/subdomains", "/api/wayback", "/api/robots", "/api/dns",
+_HEAVY_ROUTES = {"/api/webcheck", "/api/report", "/api/subdomains", "/api/wayback", "/api/robots", "/api/dns", "/api/typocheck",
                  "/api/mailsec", "/api/whois", "/api/pwned", "/api/takeover", "/api/tls", "/api/favicon", "/api/emailcheck",
                  "/api/health", "/api/screenshot", "/api/userscan", "/api/quakes", "/api/outages", "/api/claims", "/api/regions"}
 
@@ -18717,6 +18846,18 @@ def web_route(path: str):
                              for k, l in TYPO_KINDS if any(kk == k for kk, _ in rows)],
                    "dorks": [{"category": "Brand protection", "dork": q, "description": x, "search_url": search_url(q, eng)}
                              for q, x in typo_dorks(domain)]})
+    if route == "/api/typocheck":
+        domain = normalize_domain(arg("domain") or arg("q"))
+        if not domain or not typo_domains(domain): return bad(f"Invalid domain: {short(arg('domain') or arg('q'))}")
+        if not _EXT_SLOTS.acquire(blocking=False):
+            return bad("Too many lookups are running at once; wait a few seconds.", 429)
+        try:
+            r = typo_check(domain)
+        finally:
+            _EXT_SLOTS.release()
+        if "error" in r: return bad(r["error"], 502)
+        if r["checked"] and r["failed"] == r["checked"]: return bad("DNS could not be reached: " + (r["variants"][0]["error"] or ""), 502)
+        return js(r)
     if route == "/api/phone":
         p = phone_info(arg("q"))
         if not p: return bad("Invalid phone number (give it with +country code, or 06 for Hungary).")
@@ -19749,8 +19890,10 @@ def cli_main():
         if len(args) < 2: err(f"{cmd} needs a value."); return 1
         val = " ".join(args[1:])
         if cmd == "--typo":
+            check = "--check" in args[2:]
+            val = args[1]
             if not typo_domains(val): err(f"Invalid domain: {val}"); return 1
-            action_typo(val); return 0
+            action_typo(val, check=check); return 0
         if not phone_info(val):
             err(f"Invalid phone number: {val} (give it with +country code, or 06 for Hungary)"); return 1
         action_phone(val); return 0

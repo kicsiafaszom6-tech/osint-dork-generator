@@ -22,13 +22,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import dork  # noqa: E402
 
 dork._http_get = lambda *a, **k: (None, "offline")
-dork.dns_query = lambda name, rtype: {"error": "offline"}
+dork.dns_query = lambda name, rtype, **k: {"error": "offline"}
 _real_gai = socket.getaddrinfo
 socket.getaddrinfo = lambda *a, **k: (_ for _ in ()).throw(socket.gaierror("offline"))
 
 ROUTES = ("dns mailsec whois subdomains wayback robots version build decode dorks emails encode hash iocs ip lint meta phone "
           "recon reference time typo url username webcheck report idtime textinspect pwned mailheaders geo crypto iban imgsearch "
-          "archivelinks useragent health takeover tls favicon emailcheck puzzle runes pgp tzcountries regions quake-history").split()
+          "archivelinks useragent health takeover tls favicon emailcheck puzzle runes pgp tzcountries regions quake-history typocheck").split()
 KEYS = "domain name q target u mode type kind text op prefix key to net fix offset at iso3 cached start end minmag lat lon radius".split()
 PIECES = list("[]{}()<>\"'`%:/\\?#&=@.-_ \t\n\x00\x01é€😀0aZᚠᛝ•") + [
     "http://", "https://[", "::", "1.2.3.4", "999999999999999999999", "-1", "1e309", "nan", "site:", "example.com", "%ff", "%zz",
@@ -231,7 +231,7 @@ def main():
     for i in range(n):
         v = "".join(rnd.choice(PIECES) for _ in range(rnd.randint(0, 12)))
         route = rnd.choice(ROUTES)
-        if route in ("webcheck", "report", "health", "takeover", "tls", "favicon", "robots", "recon") and rnd.random() < 0.9:
+        if route in ("webcheck", "report", "health", "takeover", "tls", "favicon", "robots", "recon", "typocheck") and rnd.random() < 0.9:
             route = rnd.choice(("decode", "hash", "geo", "iban", "crypto", "idtime", "puzzle", "runes"))   # slow routes: sample less
         path = "/api/" + route + "?" + "&".join(
             f"{rnd.choice(KEYS)}={urllib.parse.quote(v, safe=rnd.choice(['', '%&=']), errors='replace')}" for _ in range(rnd.randint(0, 3)))
