@@ -748,7 +748,6 @@ def action_help():
         ("--recon <domain>", "passive domain-recon links"),
         ("--username <name>", "profile links on 14 platforms"),
         ("--strip <image> [output]", "strip metadata (EXIF, GPS, XMP, IPTC) from a JPEG/PNG/WebP image, without quality loss"),
-        ("--crypto <btc-or-eth-address>", "Bitcoin or Ethereum address lookup - balance, transactions"),
         ("--ocr <image> [--lang hun+eng]", "text recognition (OCR) from images - Tesseract"),
         ("--reverse-image <image-or-URL>", "reverse image search (Google, TinEye, Yandex, Bing)"),
         ("--sun <lat,lon> <date> [hh:mm]", "sun position and shadows at a place (when/where a photo was taken)"),
@@ -792,7 +791,7 @@ def action_help():
         ("--password", "password strength + whether it leaked (k-anonymous HIBP check)"),
         ("--mailheaders <file|->", "e-mail header: route, sender IP, SPF/DKIM/DMARC, phishing signals"),
         ("--geo <coordinate|link>", "coordinate formats, Plus Code, 10 maps, distance"),
-        ("--crypto <address>", "crypto address: chain, type, checksum, explorers"),
+        ("--crypto <address>", "crypto address: chain, type, checksum, explorers; BTC/ETH balance (online)"),
         ("--iban <IBAN>", "IBAN check, (for Hungarian) bank and account number"),
         ("--imgsearch <image-URL>", "reverse image search in 5 engines"),
         ("--useragent <UA>", "User-Agent: browser, system, device, bot"),
@@ -1012,7 +1011,7 @@ def action_weblayers():
 def action_forensics():
     header()
     print(f"{C.BOLD}  DIGITAL FORENSICS{C.RESET} {C.GRAY}(ch. 10–11){C.RESET}\n")
-    print(f"{C.BOLD}Folyamat:{C.RESET}")
+    print(f"{C.BOLD}Process:{C.RESET}")
     for n, d in FORENSICS_PROCESS: print(f"  {C.YELLOW}{n}{C.RESET} — {d}")
     print(f"\n{C.BOLD}OSINT forensics-hez:{C.RESET}")
     for n, d in OSINT_FOR_FORENSICS:
@@ -1040,8 +1039,8 @@ def action_book():
     print(f"  {C.BOLD}{b['authors']}{C.RESET}")
     print(f"  {C.GRAY}{b['publisher']}, {b['year']}{C.RESET}")
     print(f"  {C.GRAY}ISBN: {b['isbn']}{C.RESET}")
-    print(f"  {C.GRAY}Fejezetek: {b['chapters']}{C.RESET}\n")
-    print(f"  {C.BOLD}Fejezetek:{C.RESET}")
+    print(f"  {C.GRAY}Chapters: {b['chapters']}{C.RESET}\n")
+    print(f"  {C.BOLD}Chapters:{C.RESET}")
     for ch in BOOK_CHAPTERS: print(f"    {C.GRAY}• {ch}{C.RESET}")
     pause("\nEnter...")
 
@@ -1245,7 +1244,7 @@ def print_dork_rows(rows):
 
 def pick_dork(rows):
     while True:
-        ch = prompt(f"Dork (1-{len(rows)}, 0 = vissza):")
+        ch = prompt(f"Dork (1-{len(rows)}, 0 = back):")
         if ch in ("0", ""): return
         try:
             i = int(ch) - 1
@@ -1383,7 +1382,7 @@ def email_dorks(full_name: str, domain: str) -> List[Tuple[str, str]]:
     name = " ".join((full_name or "").split())
     rows = [(f'"@{domain}"', "Any public address on this domain"),
             (f'"@{domain}" filetype:pdf OR filetype:docx OR filetype:xlsx', "Addresses in documents"),
-            (f'site:{domain} "mailto:"', "mailto-linkek a domainen"),
+            (f'site:{domain} "mailto:"', "mailto links on the domain"),
             (f'site:linkedin.com "{company_of(domain)}"', "Employees on LinkedIn")]
     if name:
         rows.insert(0, (f'"{name}" "@{domain}"', "The person's address"))
@@ -4681,7 +4680,7 @@ def action_url(raw: Optional[str] = None):
     header()
     print(f"{C.BOLD}  URL ANALYZER{C.RESET} {C.GRAY}— parts, parameters, phishing signals (does not open it){C.RESET}\n")
     while raw is None:
-        v = prompt("URL (defangolt is lehet, 0 = vissza):")
+        v = prompt("URL (defanged is fine, 0 = back):")
         if v in ("0", ""): return
         if analyze_url(v): raw = v
         else: warn("Invalid URL.")
@@ -4931,7 +4930,7 @@ def action_typo(domain: Optional[str] = None):
     header()
     print(f"{C.BOLD}  TYPOSQUATTING{C.RESET} {C.GRAY}— deceptive, misspelled variants of the domain (does not query anything){C.RESET}\n")
     while domain is None:
-        v = prompt("Domain (pl. example.com, 0 = vissza):")
+        v = prompt("Domain (e.g. example.com, 0 = back):")
         if v in ("0", ""): return
         if typo_domains(v): domain = v
         else: warn("Invalid domain.")
@@ -4961,7 +4960,7 @@ def action_phone(raw: Optional[str] = None):
     for k, v in p["facts"]:
         print(f"  {C.GRAY}{k + ':':<22}{C.RESET} {C.BOLD}{v}{C.RESET}")
     print(f"\n  {C.BOLD}Spellings:{C.RESET} " + ", ".join(p["variants"]))
-    print(f"\n  {C.BOLD}Dorkok:{C.RESET}")
+    print(f"\n  {C.BOLD}Dorks:{C.RESET}")
     for q, desc in p["dorks"]:
         print(f"  {C.CYAN}{q}{C.RESET}\n    {C.GRAY}{desc}{C.RESET}")
     print()
@@ -5064,7 +5063,7 @@ def strip_metadata(data: bytes) -> dict:
                 return {"data": bytes(out), "format": "JPEG", "removed": removed, "before": n, "after": len(out)}
             keep = m in (0xE0, 0xEE) or not (0xE0 <= m <= 0xEF or m == 0xFE) or (m == 0xE2 and seg[4:16] == b"ICC_PROFILE\x00")
             if keep: out += seg
-            else: note(_JPEG_APP.get(m, f"APP{m - 0xE0} szegmens" if m != 0xE2 else "APP2 (MPF/FlashPix)"))
+            else: note(_JPEG_APP.get(m, f"APP{m - 0xE0} segment" if m != 0xE2 else "APP2 (MPF/FlashPix)"))
             i += 2 + ln
         return {"error": "Corrupt or truncated JPEG (no image data)."}
     if data[:8] == b"\x89PNG\r\n\x1a\n":
@@ -5157,7 +5156,7 @@ def ocr_image(image_data: bytes, lang: str = "hun+eng") -> dict:
             'words': len(text.split())
         }
     except Exception as e:
-        return {"error": f"OCR hiba: {str(e)[:100]}"}
+        return {"error": f"OCR error: {str(e)[:100]}"}
 
 
 def parse_exif(data: bytes) -> Optional[dict]:
@@ -5997,9 +5996,9 @@ def tls_info(host: str, port: int = 443, timeout: float = 8.0, allow_private: bo
                     der, ver, ciph = s.getpeercert(binary_form=True), s.version(), s.cipher()
             cert = None
         except (OSError, ssl.SSLError) as e2:
-            return {"error": f"TLS-hiba: {e2}"}
+            return {"error": f"TLS error: {e2}"}
     except (OSError, ssl.SSLError) as e:
-        return {"error": f"TLS-hiba: {e}"}
+        return {"error": f"TLS error: {e}"}
     out = {"host": host, "port": port, "verified": verified, "verify_error": verr, "version": ver,
            "cipher": ciph[0] if ciph else None, "bits": ciph[2] if ciph else None,
            "sha256": hashlib.sha256(der).hexdigest() if der else None, "sans": [], "subject": None, "issuer": None,
@@ -6233,7 +6232,7 @@ def web_check(raw: str, allow_private: bool = False, timeout: float = 8.0) -> di
         ct = (h.get("Content-Type") or "").lower() if h else ""
         if e3 or st != 200 or not verify(b, ct): return item, st, b, e3, False
         cst, ch, cb, ce = _wc_fetch(origin + control_dir + path, allow_private, timeout, verify=not cert_bad, limit=65536)
-        if ce: return item, st, b, "kontrollkérés sikertelen: " + ce, False
+        if ce: return item, st, b, "control request failed: " + ce, False
         fake = cst == 200 and (cb == b or verify(cb, (ch.get("Content-Type") or "").lower() if ch else ""))
         return item, st, b, None, not fake
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
@@ -6416,9 +6415,9 @@ def site_screenshot(raw: str, width: int = 1280, wait: float = 24.0, _sleep=None
     key = f"{width}|{u}"
     hit = _SHOT_CACHE.get(key)
     if hit and time.time() - hit[0] < _SHOT_TTL:
-        return {"image": hit[1], "type": hit[2], "source": "gyorsítótár", "url": u}
+        return {"image": hit[1], "type": hit[2], "source": "cache", "url": u}
     q = urllib.parse.quote(u, safe="")
-    shot, src, last = None, None, "a képernyőkép-szolgáltatás nem válaszolt"
+    shot, src, last = None, None, "the screenshot service did not answer"
     deadline = time.time() + wait
     while True:                            # mShots answers a placeholder GIF until the picture is ready
         b, e = _http_get(f"https://s.wordpress.com/mshots/v1/{q}?w={width}&h={width * 3 // 4}", timeout=15,
@@ -6436,7 +6435,7 @@ def site_screenshot(raw: str, width: int = 1280, wait: float = 24.0, _sleep=None
         t = _img_type(b)
         if t and len(b) > 3000: shot, src = (b, t), "thum.io"
         else: last = e or last
-    if not shot: return {"error": f"Nem sikerült képernyőképet készíteni: {last}"}
+    if not shot: return {"error": f"Could not take a screenshot: {last}"}
     if len(_SHOT_CACHE) > 40:
         for k in sorted(_SHOT_CACHE, key=lambda k: _SHOT_CACHE[k][0])[:20]: _SHOT_CACHE.pop(k, None)
     _SHOT_CACHE[key] = (time.time(), shot[0], shot[1])
@@ -6446,10 +6445,10 @@ def site_screenshot(raw: str, width: int = 1280, wait: float = 24.0, _sleep=None
 # ── username scan on 500+ sites (WhatsMyName open dataset, CC BY-SA 4.0, fetched fresh, no key) ──
 WMN_URL = "https://raw.githubusercontent.com/WebBreacher/WhatsMyName/main/wmn-data.json"
 WMN_SKIP_CATS = {"xx NSFW xx", "archived"}
-WMN_CATS = {"social": "közösségi", "coding": "programozás", "tech": "technológia", "gaming": "játék", "hobby": "hobbi",
-            "finance": "pénzügy", "business": "üzlet", "music": "zene", "shopping": "vásárlás", "images": "képek",
-            "blog": "blog", "art": "művészet", "dating": "társkereső", "video": "videó", "political": "politika",
-            "news": "hírek", "health": "egészség", "misc": "egyéb"}
+WMN_CATS = {"social": "social", "coding": "coding", "tech": "tech", "gaming": "gaming", "hobby": "hobby",
+            "finance": "finance", "business": "business", "music": "music", "shopping": "shopping", "images": "images",
+            "blog": "blog", "art": "art", "dating": "dating", "video": "video", "political": "politics",
+            "news": "news", "health": "health", "misc": "other"}
 _WMN: dict = {"t": 0.0, "sites": None}
 
 
@@ -6459,11 +6458,11 @@ def _wmn_sites(_get=None) -> Tuple[Optional[list], Optional[str]]:
     if _WMN["sites"] is not None and time.time() - _WMN["t"] < 43200: return _WMN["sites"], None
     body, e = (_get or _http_get)(WMN_URL, timeout=25, limit=4000000, cache=False)
     if e or not body:
-        return (_WMN["sites"], None) if _WMN["sites"] else (None, e or "Nem érem el a WhatsMyName listát.")
+        return (_WMN["sites"], None) if _WMN["sites"] else (None, e or "Cannot reach the WhatsMyName list.")
     try:
         raw = json.loads(body.decode("utf-8"))["sites"]
     except Exception:
-        return (_WMN["sites"], None) if _WMN["sites"] else (None, "Hibás WhatsMyName lista.")
+        return (_WMN["sites"], None) if _WMN["sites"] else (None, "The WhatsMyName list is invalid.")
     sites = []
     for x in raw:
         try:
@@ -6513,20 +6512,20 @@ def username_scan(name: str, cat: str = "", deadline: float = 55.0, _probe=None,
     import time
     name = (name or "").strip().lstrip("@")
     if not re.fullmatch(r"[A-Za-z0-9._-]{2,40}", name):
-        return {"error": "Érvénytelen felhasználónév (2–40 karakter: betű, szám, pont, kötőjel, aláhúzás)."}
+        return {"error": "Invalid username (2–40 characters: letters, digits, dot, hyphen, underscore)."}
     sites, e = _wmn_sites(_get)
-    if not sites: return {"error": e or "Nem érem el a WhatsMyName listát."}
+    if not sites: return {"error": e or "Cannot reach the WhatsMyName list."}
     if cat: sites = [x for x in sites if x["cat"] == cat]
-    if not sites: return {"error": "Ebben a kategóriában nincs oldal."}
+    if not sites: return {"error": "There are no sites in this category."}
     probe = _probe or _wmn_probe
     q = urllib.parse.quote(name, safe="")
 
     def check(site):
         url = site["uri"].replace("{account}", q)
         st, body = probe(url, site["headers"], 8.0)
-        if st is None: return site, url, "hiba"
-        if st == site["e_code"] and site["e_string"] in body: return site, url, "van"
-        return site, url, "nincs"
+        if st is None: return site, url, "error"
+        if st == site["e_code"] and site["e_string"] in body: return site, url, "found"
+        return site, url, "none"
     found, failed, checked = [], 0, 0
     t_end = time.time() + deadline
     ex = concurrent.futures.ThreadPoolExecutor(max_workers=24)
@@ -6535,17 +6534,17 @@ def username_scan(name: str, cat: str = "", deadline: float = 55.0, _probe=None,
         for f in concurrent.futures.as_completed(futs, timeout=max(1.0, t_end - time.time())):
             site, url, res = f.result()
             checked += 1
-            if res == "van":
+            if res == "found":
                 found.append({"site": site["name"], "url": site["pretty"].replace("{account}", q), "cat": site["cat"],
                               "cat_hu": WMN_CATS.get(site["cat"], site["cat"])})
-            elif res == "hiba": failed += 1
+            elif res == "error": failed += 1
     except concurrent.futures.TimeoutError:
         pass
     for f in futs: f.cancel()
     ex.shutdown(wait=False)
     found.sort(key=lambda x: (x["cat"] != "social", x["site"].lower()))
     return {"username": name, "found": found, "checked": checked, "failed": failed, "total": len(sites),
-            "timed_out": checked < len(sites), "source": "WhatsMyName (CC BY-SA 4.0, Micah Hoffman és közreműködők)"}
+            "timed_out": checked < len(sites), "source": "WhatsMyName (CC BY-SA 4.0, Micah Hoffman and contributors)"}
 
 
 # ── sun & shadow (chronolocation): NOAA solar position, no network ──
@@ -6618,14 +6617,14 @@ def sun_report(lat: float, lon: float, date: str, time_s: str = "", tz: str = "e
         lat, lon = float(lat), float(lon)
         if not (-90 <= lat <= 90 and -180 <= lon <= 180) or math.isnan(lat) or math.isnan(lon): raise ValueError
     except (TypeError, ValueError):
-        return {"error": "Érvénytelen koordináta (szélesség −90…90, hosszúság −180…180)."}
+        return {"error": "Invalid coordinates (latitude −90…90, longitude −180…180)."}
     try:
         day = datetime.date.fromisoformat((date or "").strip()[:10])
         if not 1900 <= day.year <= 2100: raise ValueError
     except ValueError:
-        return {"error": "Érvénytelen dátum (ÉÉÉÉ-HH-NN, 1900–2100)."}
+        return {"error": "Invalid date (YYYY-MM-DD, 1900–2100)."}
     if tz not in ("eu", "us", "utc", "") and not re.fullmatch(r"[+-]?\d{1,4}", tz or ""):
-        return {"error": "Érvénytelen időzóna."}
+        return {"error": "Invalid time zone."}
     mid = _local_to_utc(datetime.datetime(day.year, day.month, day.day), tz)
     curve, prev = [], None
     events = {"sunrise": None, "sunset": None, "dawn": None, "dusk": None}
@@ -6711,7 +6710,7 @@ def action_webcheck(raw: Optional[str] = None, result: Optional[dict] = None):
     print(f"{C.BOLD}  WEBSITE CHECKER{C.RESET} {C.GRAY}— verified facts only, with evidence{C.RESET}\n")
     print(f"  {C.GRAY}Only check a site you own or are authorized to test. It sends a few ordinary GET requests, not an attack.{C.RESET}\n")
     if raw is None:
-        raw = prompt("Weboldal (pl. example.com, 0 = vissza):")
+        raw = prompt("Website (e.g. example.com, 0 = back):")
         if raw in ("0", ""): return
     if result is None: print(f"  {C.GRAY}Checking…{C.RESET}\n")
     r = result or web_check(raw, allow_private=True)
@@ -7307,14 +7306,14 @@ def dns_query(name: str, rtype: str) -> dict:
         try:
             d = json.loads(body.decode("utf-8", "replace"))
         except ValueError:
-            last = "hibás DNS-válasz"; continue
+            last = "invalid DNS answer"; continue
         if not isinstance(d, dict) or d.get("Status") not in (0, 3):
-            last = f"DNS-hiba (kód: {d.get('Status') if isinstance(d, dict) else '?'})"; continue
+            last = f"DNS error (code: {d.get('Status') if isinstance(d, dict) else '?'})"; continue
         code = DNS_TYPES[rtype]
         ans = [str(a.get("data", "")) for a in d.get("Answer") or [] if isinstance(a, dict) and a.get("type") == code]
         if rtype == "TXT": ans = [_txt(x) for x in ans]
         return {"answers": ans, "ad": bool(d.get("AD")), "nx": d.get("Status") == 3}
-    return {"error": last or "A DNS nem elérhető."}
+    return {"error": last or "DNS is not reachable."}
 
 
 def _pool(jobs: dict) -> dict:
@@ -7359,29 +7358,29 @@ def mail_security(domain: str, dkim: bool = False) -> dict:
         unknown.append("SPF: " + r["txt"]["error"])
     elif not spf:
         if accepts:
-            add("medium", "Nincs SPF-rekord: bárki küldhet e-mailt a domain nevében", f"TXT {domain}: nincs v=spf1 rekord",
-                "Adj meg SPF-et a valódi levelezőidre, pl.: v=spf1 include:_spf.google.com -all")
+            add("medium", "No SPF record: anyone can send email in the domain's name", f"TXT {domain}: no v=spf1 record",
+                "Add SPF for your real mail servers, e.g.: v=spf1 include:_spf.google.com -all")
         else:
-            add("low", "Nincs SPF-rekord (a domain nem fogad levelet, mégis hamisítható a feladó)",
-                f"TXT {domain}: nincs v=spf1 rekord", "Levelet nem küldő domainre: v=spf1 -all")
+            add("low", "No SPF record (the domain takes no mail, but its sender can still be forged)",
+                f"TXT {domain}: no v=spf1 record", "For a domain that sends no mail: v=spf1 -all")
     elif len(spf) > 1:
-        add("medium", "Több SPF-rekord: érvénytelen, a levelezők figyelmen kívül hagyják", " | ".join(x[:150] for x in spf),
-            "Vond össze egyetlen v=spf1 rekordba.")
+        add("medium", "Several SPF records: invalid, mail servers ignore them", " | ".join(x[:150] for x in spf),
+            "Merge them into a single v=spf1 record.")
     else:
         rec = spf[0]
         m = re.search(r"(?i)(?:^|\s)([+?~-]?)all(?:\s|$)", rec)
         q = (m.group(1) or "+") if m else None
         if q == "+":
-            add("high", "SPF „+all”: kifejezetten bárkinek engedi a levélküldést a domain nevében", rec[:200], "Cseréld -all-ra.")
+            add("high", "SPF \"+all\": explicitly lets anyone send mail in the domain's name", rec[:200], "Change it to -all.")
         elif q == "?":
-            add("medium", "SPF „?all”: semleges, nem véd a hamisítás ellen", rec[:200], "Használj ~all-t vagy -all-t.")
+            add("medium", "SPF \"?all\": neutral, does not protect against forgery", rec[:200], "Use ~all or -all.")
         elif q in ("~", "-"):
-            passed.append(f"SPF rendben ({q}all): {rec[:120]}")
+            passed.append(f"SPF OK ({q}all): {rec[:120]}")
         elif "redirect=" in rec.lower():
-            passed.append(f"SPF (átirányítva): {rec[:120]}")
+            passed.append(f"SPF (redirected): {rec[:120]}")
         else:
-            add("low", "Az SPF nem zárul „all” szabállyal (nem mondja meg, mi legyen a többi feladóval)", rec[:200],
-                "Tedd a végére: -all (vagy ~all).")
+            add("low", "SPF does not end with an \"all\" rule (it does not say what to do with other senders)", rec[:200],
+                "Add at the end: -all (or ~all).")
     dm = [t for t in r["dmarc"].get("answers", []) if t.lower().startswith("v=dmarc1")]
     where = "_dmarc." + domain
     if not dm and "dmarc_org" in r:
@@ -7391,20 +7390,20 @@ def mail_security(domain: str, dkim: bool = False) -> dict:
         unknown.append("DMARC: " + r["dmarc"]["error"])
     elif not dm:
         add("medium" if accepts or spf else "low",
-            "Nincs DMARC-rekord: a hamis feladójú leveleket a címzettek nem utasítják el",
-            f"TXT _dmarc.{domain}: nincs v=DMARC1 rekord",
-            f"Kezdd így: v=DMARC1; p=none; rua=mailto:dmarc@{org} — majd szigoríts p=quarantine / p=reject-re.")
+            "No DMARC record: receivers do not reject mail with a forged sender",
+            f"TXT _dmarc.{domain}: no v=DMARC1 record",
+            f"Start with: v=DMARC1; p=none; rua=mailto:dmarc@{org} — then tighten to p=quarantine / p=reject.")
     else:
         rec = dm[0]
         pm = re.search(r"(?i)(?:^|;)\s*p\s*=\s*(\w+)", rec)
         pol = pm.group(1).lower() if pm else None
         if pol in ("quarantine", "reject"):
-            passed.append(f"DMARC rendben (p={pol}, {where})")
+            passed.append(f"DMARC OK (p={pol}, {where})")
         elif pol == "none":
-            add("low", "A DMARC csak megfigyel (p=none): a hamis leveleket nem szűri", f"{where}: {rec[:200]}",
-                "Ha a jelentések rendben vannak: p=quarantine, majd p=reject.")
+            add("low", "DMARC only monitors (p=none): forged mail is not filtered", f"{where}: {rec[:200]}",
+                "Once the reports look right: p=quarantine, then p=reject.")
         else:
-            add("medium", "Hibás DMARC-rekord (hiányzik a p= szabály)", f"{where}: {rec[:200]}", "Adj meg p=none/quarantine/reject értéket.")
+            add("medium", "Invalid DMARC record (the p= rule is missing)", f"{where}: {rec[:200]}", "Set p=none/quarantine/reject.")
     dkim_found = []
     if dkim:
         for sel in DKIM_SELECTORS:
@@ -7412,7 +7411,7 @@ def mail_security(domain: str, dkim: bool = False) -> dict:
             rec = next((t for t in v.get("answers", []) if "p=" in t), None)
             if rec: dkim_found.append({"selector": sel, "record": rec[:300]})
     if any(v.get("ad") for v in r.values() if isinstance(v, dict)):
-        passed.append("DNSSEC: a zóna aláírt, a válaszok hitelesítettek")
+        passed.append("DNSSEC: the zone is signed, answers are authenticated")
     return {"domain": domain, "mx": [x for x in mx if x not in ("", ".")], "null_mx": null_mx and not accepts,
             "spf": spf, "dmarc": dm, "dmarc_at": where if dm else None, "dkim": dkim_found,
             "dkim_checked": list(DKIM_SELECTORS) if dkim else [], "findings": findings, "passed": passed, "unknown": unknown}
@@ -7440,19 +7439,19 @@ def rdap_lookup(q: str) -> dict:
     except ValueError:
         ip = None; kind = "domain"
         q = normalize_domain(q) or ""
-        if not q: return {"error": "Érvénytelen domain vagy IP-cím."}
+        if not q: return {"error": "Invalid domain or IP address."}
     target = ip or q
     body, e = _http_get(f"https://rdap.org/{kind}/{urllib.parse.quote(target)}", timeout=25, limit=2000000)
     if e:
         if "HTTP 404" in e:
-            return {"error": "Ehhez nincs nyilvános RDAP-adat (például a .hu nem támogatja). Próbáld a regisztrátor WHOIS-oldalát.",
+            return {"error": "There is no public RDAP data for this (for example .hu does not support it). Try the registrar's WHOIS page.",
                     "links": {"who.is": f"https://who.is/whois/{target}", "ICANN Lookup": f"https://lookup.icann.org/en/lookup?name={target}"}}
         return {"error": e}
     try:
         d = json.loads(body.decode("utf-8", "replace"))
     except ValueError:
-        return {"error": "Hibás RDAP-válasz."}
-    if not isinstance(d, dict): return {"error": "Hibás RDAP-válasz."}
+        return {"error": "Invalid RDAP answer."}
+    if not isinstance(d, dict): return {"error": "Invalid RDAP answer."}
     events = {}
     for ev in d.get("events") or []:
         if isinstance(ev, dict) and isinstance(ev.get("eventAction"), str) and isinstance(ev.get("eventDate"), str):
@@ -7487,12 +7486,12 @@ def rdap_lookup(q: str) -> dict:
         age = -days(reg)
         out["age_days"] = age
         if kind == "domain" and age < 90:
-            out["notes"].append(("warn", f"Nagyon új domain ({age} napos): az adathalász oldalak jellemzően frissen regisztráltak."))
+            out["notes"].append(("warn", f"Very new domain ({age} days old): phishing sites are usually freshly registered."))
     if exp and days(exp) is not None:
         left = days(exp)
         out["expires_in"] = left
-        if 0 <= left < 30: out["notes"].append(("warn", f"{left} nap múlva lejár: ha nem újítják meg, bárki megszerezheti."))
-        elif left < 0: out["notes"].append(("warn", "A regisztráció lejárt."))
+        if 0 <= left < 30: out["notes"].append(("warn", f"Expires in {left} days: if it is not renewed, anyone can register it."))
+        elif left < 0: out["notes"].append(("warn", "The registration has expired."))
     if kind == "ip":
         out["range"] = f"{d.get('startAddress', '')} – {d.get('endAddress', '')}".strip(" –")
         out["country"] = d.get("country")
@@ -7517,11 +7516,11 @@ def subdomains(domain: str) -> dict:
         try:
             rows = json.loads(body.decode("utf-8", "replace") or "[]")
         except ValueError:
-            e = "A crt.sh hibás választ adott (gyakran túlterhelt)."
-        if rows is not None and not isinstance(rows, list): rows, e = None, "A crt.sh váratlan választ adott."
+            e = "crt.sh sent an invalid answer (it is often overloaded)."
+        if rows is not None and not isinstance(rows, list): rows, e = None, "crt.sh sent an unexpected answer."
     if rows is None:     # self-healing: the second certificate-transparency source
         rows, e2 = _certspotter(domain)
-        if rows is None: return {"error": f"{e} Tartalék forrás (Cert Spotter): {e2}"}
+        if rows is None: return {"error": f"{e} Fallback source (Cert Spotter): {e2}"}
         source = f"https://sslmate.com/certspotter/?q={domain}"
     names: dict = {}
     for r in rows:
@@ -7557,8 +7556,8 @@ def _certspotter(domain: str):
     try:
         data = json.loads(body.decode("utf-8", "replace") or "[]")
     except ValueError:
-        return None, "hibás válasz"
-    if not isinstance(data, list): return None, "váratlan válasz"
+        return None, "invalid answer"
+    if not isinstance(data, list): return None, "unexpected answer"
     return [{"name_value": "\n".join(x for x in r.get("dns_names") or [] if isinstance(x, str)),
              "not_before": r.get("not_before"), "not_after": r.get("not_after")} for r in data if isinstance(r, dict)], None
 
@@ -7569,8 +7568,8 @@ def _cdx(params: str):
     try:
         rows = json.loads(body.decode("utf-8", "replace") or "[]")
     except ValueError:
-        return None, "Az archive.org hibás választ adott."
-    if not isinstance(rows, list): return None, "Az archive.org váratlan választ adott."
+        return None, "archive.org sent an invalid answer."
+    if not isinstance(rows, list): return None, "archive.org sent an unexpected answer."
     return [r for r in rows[1:] if isinstance(r, list) and r and all(isinstance(x, str) for x in r)], None
 
 
@@ -7593,8 +7592,8 @@ def wayback(domain: str) -> dict:
                      f"&filter=statuscode:200&filter={urllib.parse.quote(_ARCHIVE_FILES)}")
     if e1 and e2 and e3 and e4: return {"error": e1}
     out = {"domain": domain, "first": None, "last": None, "years": [], "files": [], "unknown": [],
-           "links": {"Naptár (archive.org)": f"https://web.archive.org/web/*/{domain}",
-                     "Összes archivált URL": f"https://web.archive.org/web/*/{domain}/*",
+           "links": {"Calendar (archive.org)": f"https://web.archive.org/web/*/{domain}",
+                     "All archived URLs": f"https://web.archive.org/web/*/{domain}/*",
                      "archive.today": f"https://archive.ph/{domain}"}}
     if first: out["first"] = {"date": _ts_date(first[0][0]), "url": snap(first[0][0], first[0][1])}
     if last: out["last"] = {"date": _ts_date(last[-1][0]), "url": snap(last[-1][0], last[-1][1])}
@@ -7603,7 +7602,7 @@ def wayback(domain: str) -> dict:
     for r in files or []:
         if len(r) >= 3:
             out["files"].append({"name": r[1], "date": _ts_date(r[0]), "type": r[2], "url": snap(r[0], r[1])})
-    for e, what in ((e1 or e2, "első/utolsó mentés"), (e3, "évenkénti mentések"), (e4, "archivált fájlok")):
+    for e, what in ((e1 or e2, "first/last capture"), (e3, "captures per year"), (e4, "archived files")):
         if e: out["unknown"].append(f"{what}: {e}")
     return out
 
@@ -7675,7 +7674,7 @@ def robots_check(raw: str, allow_private: bool = False, timeout: float = 8.0) ->
             try:
                 b2 = gzip.GzipFile(fileobj=io.BytesIO(b2)).read(20000000)
             except (OSError, EOFError):
-                out["sitemaps"].append({"url": sm, "status": st2, "count": 0, "error": "hibás gzip"}); continue
+                out["sitemaps"].append({"url": sm, "status": st2, "count": 0, "error": "invalid gzip"}); continue
         locs = [m.group(1).decode("utf-8", "replace") for m in _SITEMAP_LOC.finditer(b2[:20000000])]
         if b"<sitemapindex" in b2[:2000].lower():
             queue.extend(locs[:20])
@@ -7691,19 +7690,19 @@ def robots_check(raw: str, allow_private: bool = False, timeout: float = 8.0) ->
 
 def action_subdomains(domain: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  ALDOMAIN-KERESŐ{C.RESET} {C.GRAY}— tanúsítvány-naplókból (crt.sh), csak valódi adat{C.RESET}\n")
+    print(f"{C.BOLD}  SUBDOMAIN FINDER{C.RESET} {C.GRAY}— from certificate logs (crt.sh), real data only{C.RESET}\n")
     if domain is None:
-        raw = prompt("Domain (pl. example.com, 0 = vissza):")
+        raw = prompt("Domain (e.g. example.com, 0 = back):")
         if raw in ("0", ""): return
         domain = normalize_domain(raw)
-        if not domain: err("Érvénytelen domain."); pause(); return
-    print(f"  {C.GRAY}Lekérdezés: crt.sh … (10–40 másodperc){C.RESET}\n")
+        if not domain: err("Invalid domain."); pause(); return
+    print(f"  {C.GRAY}Looking up: crt.sh … (10–40 seconds){C.RESET}\n")
     r = subdomains(domain)
     if "error" in r: err(r["error"]); pause(); return
-    print(f"  {C.BOLD}{r['total']} név{C.RESET}, {r['active']} érvényes tanúsítvánnyal, {r['interesting']} érdekes\n")
+    print(f"  {C.BOLD}{r['total']} names{C.RESET}, {r['active']} with a valid certificate, {r['interesting']} interesting\n")
     for d in r["subdomains"]:
         mark = f"{C.YELLOW}★ {d['interesting']}{C.RESET} " if d["interesting"] else ""
-        act = f"{C.GREEN}aktív{C.RESET}" if d["active"] else f"{C.GRAY}lejárt{C.RESET}"
+        act = f"{C.GREEN}active{C.RESET}" if d["active"] else f"{C.GRAY}expired{C.RESET}"
         print(f"  {d['name']:<45} {act} {C.GRAY}{d['first']} → {d['last']}{' *' if d['wildcard'] else ''}{C.RESET} {mark}")
     print()
     links = [(d["name"], "https://" + d["name"]) for d in r["subdomains"] if d["interesting"]][:30]
@@ -7715,24 +7714,24 @@ def action_subdomains(domain: Optional[str] = None):
 
 def action_wayback(domain: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  ARCHÍVUM{C.RESET} {C.GRAY}— Wayback Machine: régi verziók, elfelejtett fájlok{C.RESET}\n")
+    print(f"{C.BOLD}  ARCHIVE{C.RESET} {C.GRAY}— Wayback Machine: old versions, forgotten files{C.RESET}\n")
     if domain is None:
-        raw = prompt("Domain (pl. example.com, 0 = vissza):")
+        raw = prompt("Domain (e.g. example.com, 0 = back):")
         if raw in ("0", ""): return
         domain = normalize_domain(raw)
-        if not domain: err("Érvénytelen domain."); pause(); return
-    print(f"  {C.GRAY}Lekérdezés: web.archive.org …{C.RESET}\n")
+        if not domain: err("Invalid domain."); pause(); return
+    print(f"  {C.GRAY}Looking up: web.archive.org …{C.RESET}\n")
     r = wayback(domain)
     if "error" in r: err(r["error"]); pause(); return
-    if r["first"]: print(f"  {C.CYAN}Első mentés:{C.RESET} {r['first']['date']}  {r['first']['url']}")
-    if r["last"]: print(f"  {C.CYAN}Utolsó mentés:{C.RESET} {r['last']['date']}  {r['last']['url']}")
-    if not (r["first"] or r["last"]): info("Nincs mentés erről a címről.")
+    if r["first"]: print(f"  {C.CYAN}First capture:{C.RESET} {r['first']['date']}  {r['first']['url']}")
+    if r["last"]: print(f"  {C.CYAN}Last capture:{C.RESET} {r['last']['date']}  {r['last']['url']}")
+    if not (r["first"] or r["last"]): info("There are no captures of this address.")
     if r["years"]:
-        print(f"\n  {C.BOLD}Évenként{C.RESET}")
+        print(f"\n  {C.BOLD}Per year{C.RESET}")
         for y in r["years"]: print(f"    {y['year']}  {y['url']}")
-    print(f"\n  {C.BOLD}Archivált fájlok ({len(r['files'])}){C.RESET}")
+    print(f"\n  {C.BOLD}Archived files ({len(r['files'])}){C.RESET}")
     for f in r["files"][:100]: print(f"    {f['date']}  {f['name']}  {C.GRAY}{f['url']}{C.RESET}")
-    for x in r["unknown"]: info("Nem sikerült: " + x)
+    for x in r["unknown"]: info("Failed: " + x)
     print()
     links = list(r["links"].items()) + [(f["name"], f["url"]) for f in r["files"][:20]]
     if not CLI_MODE:
@@ -7741,9 +7740,9 @@ def action_wayback(domain: Optional[str] = None):
 
 def action_robots(raw: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  ROBOTS.TXT + SITEMAP{C.RESET} {C.GRAY}— amit az oldal maga listáz, de nem szeretné, ha keresnék{C.RESET}\n")
+    print(f"{C.BOLD}  ROBOTS.TXT + SITEMAP{C.RESET} {C.GRAY}— what the site lists itself but would rather keep out of search{C.RESET}\n")
     if raw is None:
-        raw = prompt("Weboldal (pl. example.com, 0 = vissza):")
+        raw = prompt("Website (e.g. example.com, 0 = back):")
         if raw in ("0", ""): return
     r = robots_check(raw, allow_private=True)
     if "error" in r: err(r["error"]); pause(); return
@@ -7751,12 +7750,12 @@ def action_robots(raw: Optional[str] = None):
     for x in r["rules"]:
         mark = f" {C.YELLOW}★ {x['interesting']}{C.RESET}" if x["interesting"] else ""
         print(f"  {x['type']:<9} {x['path']:<40} {C.GRAY}({x['agent'][:30]}){C.RESET}{mark}")
-    if not r["rules"]: info("Nincs Disallow/Allow szabály.")
+    if not r["rules"]: info("No Disallow/Allow rules.")
     print()
     for s in r["sitemaps"]:
         print(f"  {C.CYAN}Sitemap:{C.RESET} {s['url']} → {s.get('status')}, {s['count']} {'sitemap' if s.get('index') else 'URL'}")
     if r["interesting_urls"]:
-        print(f"\n  {C.BOLD}Érdekes URL-ek a sitemapben{C.RESET}")
+        print(f"\n  {C.BOLD}Interesting URLs in the sitemap{C.RESET}")
         for x in r["interesting_urls"][:50]: print(f"    ★ {x['why']:<10} {x['url']}")
     print()
     links = [(x["path"], x["url"]) for x in r["rules"] if x["interesting"]][:20] + \
@@ -7769,70 +7768,70 @@ def action_robots(raw: Optional[str] = None):
 
 def action_dns(domain: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  DNS-REKORDOK{C.RESET} {C.GRAY}— A, AAAA, MX, NS, TXT, CAA, SOA (DNS-over-HTTPS){C.RESET}\n")
+    print(f"{C.BOLD}  DNS RECORDS{C.RESET} {C.GRAY}— A, AAAA, MX, NS, TXT, CAA, SOA (DNS-over-HTTPS){C.RESET}\n")
     if domain is None:
-        raw = prompt("Domain (pl. example.com, 0 = vissza):")
+        raw = prompt("Domain (e.g. example.com, 0 = back):")
         if raw in ("0", ""): return
         domain = normalize_domain(raw)
-        if not domain: err("Érvénytelen domain."); pause(); return
+        if not domain: err("Invalid domain."); pause(); return
     r = dns_records(domain)
     if "error" in r: err(r["error"]); pause(); return
-    if not r["exists"]: warn("Ilyen név nincs a DNS-ben (NXDOMAIN).")
+    if not r["exists"]: warn("This name does not exist in DNS (NXDOMAIN).")
     for t, vals in r["records"].items():
         for v in vals: print(f"  {C.CYAN}{t:<6}{C.RESET} {v}")
     print()
-    (ok if r["dnssec"] else info)("DNSSEC: " + ("aláírt zóna, hitelesített válasz" if r["dnssec"] else "nincs (vagy nem hitelesített)"))
-    for x in r["errors"]: info("Nem sikerült: " + x)
+    (ok if r["dnssec"] else info)("DNSSEC: " + ("signed zone, authenticated answer" if r["dnssec"] else "none (or not authenticated)"))
+    for x in r["errors"]: info("Failed: " + x)
     pause()
 
 
 def action_mailsec(domain: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  E-MAIL-BIZTONSÁG{C.RESET} {C.GRAY}— SPF, DMARC, DKIM: hamisítható-e a domain nevében küldött levél{C.RESET}\n")
+    print(f"{C.BOLD}  EMAIL SECURITY{C.RESET} {C.GRAY}— SPF, DMARC, DKIM: can mail in the domain's name be forged{C.RESET}\n")
     if domain is None:
-        raw = prompt("Domain (pl. example.com, 0 = vissza):")
+        raw = prompt("Domain (e.g. example.com, 0 = back):")
         if raw in ("0", ""): return
         domain = normalize_domain(raw)
-        if not domain: err("Érvénytelen domain."); pause(); return
+        if not domain: err("Invalid domain."); pause(); return
     r = mail_security(domain, dkim=True)
     if "error" in r: err(r["error"]); pause(); return
-    print(f"  {C.CYAN}MX:{C.RESET}    {', '.join(r['mx']) or '(nincs: nem fogad levelet)'}")
+    print(f"  {C.CYAN}MX:{C.RESET}    {', '.join(r['mx']) or '(none: does not accept mail)'}")
     print(f"  {C.CYAN}SPF:{C.RESET}   {' | '.join(r['spf']) or '(none)'}")
     print(f"  {C.CYAN}DMARC:{C.RESET} {' | '.join(r['dmarc']) or '(none)'}" + (f" {C.GRAY}({r['dmarc_at']}){C.RESET}" if r["dmarc_at"] else ""))
-    print(f"  {C.CYAN}DKIM:{C.RESET}  " + (", ".join(d["selector"] for d in r["dkim"]) or f"{C.GRAY}nem találtam a {len(r['dkim_checked'])} szokásos szelektorral (ettől még lehet){C.RESET}"))
+    print(f"  {C.CYAN}DKIM:{C.RESET}  " + (", ".join(d["selector"] for d in r["dkim"]) or f"{C.GRAY}not found with the {len(r['dkim_checked'])} usual selectors (one may still exist){C.RESET}"))
     print()
     color = {"high": C.RED, "medium": C.YELLOW, "low": C.CYAN}
     for f in r["findings"]:
         print(f"  {color[f['level']]}[{f['level'].upper()}]{C.RESET} {C.BOLD}{f['title']}{C.RESET}")
         print(f"      {C.GRAY}Evidence:{C.RESET} {f['evidence']}\n      {C.GRAY}Fix:{C.RESET} {f['fix']}")
     for x in r["passed"]: ok(x)
-    for x in r["unknown"]: info("Nem sikerült: " + x)
+    for x in r["unknown"]: info("Failed: " + x)
     pause()
 
 
 def action_whois(q: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  WHOIS / RDAP{C.RESET} {C.GRAY}— regisztráció, lejárat, regisztrátor, névszerverek, IP-tulajdonos{C.RESET}\n")
+    print(f"{C.BOLD}  WHOIS / RDAP{C.RESET} {C.GRAY}— registration, expiry, registrar, name servers, IP owner{C.RESET}\n")
     if q is None:
-        q = prompt("Domain vagy IP-cím (0 = vissza):")
+        q = prompt("Domain or IP address (0 = back):")
         if q in ("0", ""): return
     r = rdap_lookup(q)
     if "error" in r:
         err(r["error"])
         for k, v in (r.get("links") or {}).items(): print(f"  {C.GRAY}{k}:{C.RESET} {v}")
         pause(); return
-    rows = [("Név", r.get("name")), ("Azonosító", r.get("handle")), ("Regisztrátor", r.get("registrar")),
-            ("Tulajdonos", r.get("registrant")), ("Visszaélés-bejelentés", r.get("abuse")),
-            ("Regisztrálva", r["events"].get("registration")), ("Utolsó módosítás", r["events"].get("last changed")),
-            ("Lejár", r["events"].get("expiration")), ("Tartomány", r.get("range")), ("Ország", r.get("country")),
-            ("CIDR", ", ".join(r.get("cidrs") or [])), ("Névszerverek", ", ".join(r["nameservers"])),
-            ("Állapot", ", ".join(r["status"]))]
+    rows = [("Name", r.get("name")), ("Handle", r.get("handle")), ("Registrar", r.get("registrar")),
+            ("Registrant", r.get("registrant")), ("Abuse contact", r.get("abuse")),
+            ("Registered", r["events"].get("registration")), ("Last changed", r["events"].get("last changed")),
+            ("Expires", r["events"].get("expiration")), ("Range", r.get("range")), ("Country", r.get("country")),
+            ("CIDR", ", ".join(r.get("cidrs") or [])), ("Name servers", ", ".join(r["nameservers"])),
+            ("Status", ", ".join(r["status"]))]
     for k, v in rows:
         if v: print(f"  {C.CYAN}{k + ':':<22}{C.RESET} {v}")
-    if r.get("age_days") is not None: print(f"  {C.CYAN}{'Kor:':<22}{C.RESET} {r['age_days']} nap")
+    if r.get("age_days") is not None: print(f"  {C.CYAN}{'Age:':<22}{C.RESET} {r['age_days']} days")
     print()
     for kind, msg in r["notes"]: warn(msg)
-    print(f"  {C.GRAY}Forrás: {r['source']}{C.RESET}")
+    print(f"  {C.GRAY}Source: {r['source']}{C.RESET}")
     pause()
 
 
@@ -7856,7 +7855,7 @@ _KEYBOARD_ROWS = ("qwertyuiop", "qwertzuiop", "asdfghjkl", "yxcvbnm", "zxcvbnm",
 def password_strength(pw: str) -> dict:
     """Entropy estimate with penalties for what attackers try first. The same rules run in the web page (JS)."""
     import math
-    if not pw: return {"bits": 0.0, "score": 0, "label": "üres", "crack": "azonnal", "notes": []}
+    if not pw: return {"bits": 0.0, "score": 0, "label": "empty", "crack": "instantly", "notes": []}
     low = pw.lower()
     pool = (26 if re.search(r"[a-z]", pw) else 0) + (26 if re.search(r"[A-Z]", pw) else 0) + \
         (10 if re.search(r"[0-9]", pw) else 0) + (33 if re.search(r"[\x20-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]", pw) else 0) + \
@@ -7865,11 +7864,11 @@ def password_strength(pw: str) -> dict:
     bits = len(pw) * per
     notes = []
     if low in COMMON_PASSWORDS:
-        return {"bits": 1.0, "score": 0, "label": "nagyon gyenge", "crack": "azonnal",
-                "notes": ["A leggyakoribb jelszavak egyike: a támadók ezzel kezdik."]}
+        return {"bits": 1.0, "score": 0, "label": "very weak", "crack": "instantly",
+                "notes": ["One of the most common passwords: attackers try these first."]}
     for w in sorted({w for w in COMMON_PASSWORDS if len(w) >= 4 and w in low}, key=len, reverse=True)[:1]:
         bits -= len(w) * per - math.log2(len(COMMON_PASSWORDS))
-        notes.append(f"Gyakori jelszót / szót tartalmaz: „{w}”.")
+        notes.append(f"Contains a common password or word: \"{w}\".")
     seq = 0
     for i in range(2, len(low)):
         a, b, c = ord(low[i - 2]), ord(low[i - 1]), ord(low[i])
@@ -7879,29 +7878,29 @@ def password_strength(pw: str) -> dict:
             if row[i:i + 3] in low or row[i:i + 3][::-1] in low: seq += 1
     if seq:
         bits -= seq * per
-        notes.append("Sorozatot vagy ismétlést tartalmaz (abc, 123, qwe, aaa).")
+        notes.append("Contains a sequence or repetition (abc, 123, qwe, aaa).")
     if re.search(r"(19|20)\d\d", pw):
         bits -= 4 * per - math.log2(150)
-        notes.append("Évszámot tartalmaz (könnyen kitalálható, pl. születési év).")
-    if len(pw) < 12: notes.append("12 karakternél rövidebb.")
-    if pool <= 36 and len(pw) < 16: notes.append("Kevés karaktertípus: keverj kis- és nagybetűt, számot, jelet – vagy legyen hosszabb.")
+        notes.append("Contains a year (easy to guess, e.g. a year of birth).")
+    if len(pw) < 12: notes.append("Shorter than 12 characters.")
+    if pool <= 36 and len(pw) < 16: notes.append("Few kinds of characters: mix lower and upper case, digits and symbols, or make it longer.")
     bits = max(bits, 1.0)
     score = 0 if bits < 28 else 1 if bits < 36 else 2 if bits < 60 else 3 if bits < 80 else 4
     secs = 2.0 ** min(bits, 200) / 2 / 1e10  # offline attack, 10 billion guesses per second
-    return {"bits": round(bits, 1), "score": score, "label": ("nagyon gyenge", "gyenge", "medium", "erős", "nagyon erős")[score],
+    return {"bits": round(bits, 1), "score": score, "label": ("very weak", "weak", "medium", "strong", "very strong")[score],
             "crack": _duration(secs), "notes": notes}
 
 
 def _duration(secs: float) -> str:
-    for limit, div, unit in ((1, 0, "azonnal"), (60, 1, "másodperc"), (3600, 60, "perc"), (86400, 3600, "óra"),
-                             (86400 * 365, 86400, "nap"), (86400 * 365 * 1000, 86400 * 365, "év")):
+    for limit, div, unit in ((1, 0, "instantly"), (60, 1, "seconds"), (3600, 60, "minutes"), (86400, 3600, "hours"),
+                             (86400 * 365, 86400, "days"), (86400 * 365 * 1000, 86400 * 365, "years")):
         if secs < limit: return unit if not div else f"{secs / div:.0f} {unit}"
-    return "több mint ezer év"
+    return "more than a thousand years"
 
 
 def pwned_range(prefix: str) -> dict:
     """Have I Been Pwned range query: {suffix: count} for one 5-hex SHA-1 prefix (padding on)."""
-    if not re.fullmatch(r"[0-9A-Fa-f]{5}", prefix or ""): return {"error": "Érvénytelen előtag."}
+    if not re.fullmatch(r"[0-9A-Fa-f]{5}", prefix or ""): return {"error": "Invalid prefix."}
     body, e = _http_get(f"https://api.pwnedpasswords.com/range/{prefix.upper()}", timeout=15, limit=2000000,
                         headers={"Add-Padding": "true"})
     if e: return {"error": e}
@@ -7928,10 +7927,10 @@ _LAST_PW: dict = {}
 def action_password():
     import getpass
     header()
-    print(f"{C.BOLD}  JELSZÓ-ELLENŐRZŐ{C.RESET} {C.GRAY}— erősség + kiszivárgott-e (a jelszó nem hagyja el a gépet){C.RESET}\n")
+    print(f"{C.BOLD}  PASSWORD CHECKER{C.RESET} {C.GRAY}— strength + whether it has leaked (the password never leaves the computer){C.RESET}\n")
     try:
         if sys.stdin.isatty():
-            pw = getpass.getpass("  Jelszó (nem jelenik meg, Enter = vissza): ")
+            pw = getpass.getpass("  Password (hidden, Enter = back): ")
         else:                                   # piped: echo "..." | dork.py --password
             pw = sys.stdin.readline().rstrip("\r\n")
     except (EOFError, KeyboardInterrupt):
@@ -7940,15 +7939,15 @@ def action_password():
     r = password_check(pw)
     _LAST_PW.clear(); _LAST_PW.update(r)
     color = (C.RED, C.RED, C.YELLOW, C.GREEN, C.GREEN)[r["score"]]
-    print(f"\n  Erősség: {color}{C.BOLD}{r['label']}{C.RESET}  {C.GRAY}({r['bits']} bit, feltörés: {r['crack']}){C.RESET}")
+    print(f"\n  Strength: {color}{C.BOLD}{r['label']}{C.RESET}  {C.GRAY}({r['bits']} bits, to crack: {r['crack']}){C.RESET}")
     for n in r["notes"]: info(n)
     if r["pwned"]:
-        err(f"Ez a jelszó {r['pwned']:,} alkalommal szerepel kiszivárgott adatbázisokban. Ne használd!".replace(",", " "))
+        err(f"This password appears {r['pwned']:,} times in leaked databases. Do not use it!")
     elif r["pwned"] == 0:
-        ok("Nem szerepel ismert adatszivárgásban (Have I Been Pwned).")
+        ok("Not found in known breaches (Have I Been Pwned).")
     else:
-        warn("A szivárgás-ellenőrzés nem sikerült: " + (r["pwned_error"] or ""))
-    print(f"\n  {C.GRAY}Csak a jelszó SHA-1 hash-ének első 5 karaktere ment ki (k-anonimitás).{C.RESET}")
+        warn("The breach check failed: " + (r["pwned_error"] or ""))
+    print(f"\n  {C.GRAY}Only the first 5 characters of the password's SHA-1 hash were sent (k-anonymity).{C.RESET}")
     pause()
 
 
@@ -8003,7 +8002,7 @@ def parse_email_headers(raw: str) -> Optional[dict]:
                 d = None
             h["delay"] = d
             if d is not None and d < -300:
-                warnings.append(f"A(z) {i + 1}. ugrás időpontja korábbi, mint az előzőé ({int(d)} s): hamisított Received sor vagy rossz óra.")
+                warnings.append(f"Hop {i + 1} is timed earlier than the one before it ({int(d)} s): a forged Received line or a wrong clock.")
         else:
             h["delay"] = None
     for h in hops: h.pop("_dt", None)
@@ -8032,23 +8031,23 @@ def parse_email_headers(raw: str) -> Optional[dict]:
     dkim_d = re.search(r"\bd=([^;\s]+)", dkim_sig)
     from_name, from_addr = parseaddr(g("From"))
     fd, rp, rt = _addr_domain(g("From")), _addr_domain(g("Return-Path")), _addr_domain(g("Reply-To"))
-    if res["dmarc"] in ("fail", "permerror"): warnings.append("DMARC: FAIL – a feladó domainje nem hitelesítette a levelet.")
-    if res["spf"] in ("fail", "softfail"): warnings.append(f"SPF: {res['spf']} – a küldő szerver nem jogosult a domain nevében küldeni.")
-    if res["dkim"] in ("fail", "permerror", "neutral"): warnings.append(f"DKIM: {res['dkim']} – az aláírás nem érvényes.")
+    if res["dmarc"] in ("fail", "permerror"): warnings.append("DMARC: FAIL – the sender's domain did not authenticate the message.")
+    if res["spf"] in ("fail", "softfail"): warnings.append(f"SPF: {res['spf']} – the sending server is not allowed to send in the domain's name.")
+    if res["dkim"] in ("fail", "permerror", "neutral"): warnings.append(f"DKIM: {res['dkim']} – the signature is not valid.")
     if fd and rp and fd != rp and not rp.endswith("." + fd) and not fd.endswith("." + rp):
-        warnings.append(f"A Return-Path domainje ({rp}) eltér a feladóétól ({fd}) – hírlevélküldőknél normális, máskor gyanús.")
+        warnings.append(f"The Return-Path domain ({rp}) differs from the sender's ({fd}) – normal for newsletter services, suspicious otherwise.")
     if fd and rt and rt != fd and not rt.endswith("." + fd):
-        warnings.append(f"A válasz más domainre megy (Reply-To: {rt}, feladó: {fd}) – tipikus adathalász-jel.")
+        warnings.append(f"Replies go to another domain (Reply-To: {rt}, sender: {fd}) – a typical phishing sign.")
     m = re.search(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})+", from_name or "")
     if m and m.group(0).lower() != from_addr.lower():
-        warnings.append(f"A megjelenített név egy másik címet mutat („{m.group(0)}”), mint a valódi feladó ({from_addr}).")
+        warnings.append(f"The display name shows a different address (\"{m.group(0)}\") from the real sender ({from_addr}).")
     if dkim_d and fd and not (fd == dkim_d.group(1).lower() or fd.endswith("." + dkim_d.group(1).lower())):
-        warnings.append(f"A DKIM-aláírás más domainé (d={dkim_d.group(1)}), mint a feladó ({fd}).")
+        warnings.append(f"The DKIM signature belongs to another domain (d={dkim_d.group(1)}) than the sender ({fd}).")
     try:
         sent = parsedate_to_datetime(g("Date")) if g("Date") else None
         import datetime
         if sent and sent.tzinfo and sent > datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1):
-            warnings.append("A levél dátuma a jövőben van.")
+            warnings.append("The message is dated in the future.")
     except (TypeError, ValueError, IndexError):
         pass
     return {"from": g("From"), "from_domain": fd, "to": g("To"), "subject": g("Subject"), "date": g("Date"),
@@ -8059,29 +8058,29 @@ def parse_email_headers(raw: str) -> Optional[dict]:
 
 def action_mailheaders(raw: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  E-MAIL FEJLÉC-ELEMZŐ{C.RESET} {C.GRAY}— honnan jött valójában, hitelesített-e, adathalász-jelek{C.RESET}\n")
+    print(f"{C.BOLD}  EMAIL HEADER ANALYZER{C.RESET} {C.GRAY}— where it really came from, whether it is authenticated, phishing signs{C.RESET}\n")
     if raw is None:
-        print(f"  {C.GRAY}Illeszd be a levél fejlécét (Gmail: ⋮ → Eredeti megjelenítése), a végén egy üres sor + Ctrl+D (Windows: Ctrl+Z, Enter):{C.RESET}")
+        print(f"  {C.GRAY}Paste the message header (Gmail: ⋮ → Show original), then an empty line + Ctrl+D (Windows: Ctrl+Z, Enter):{C.RESET}")
         try:
             raw = sys.stdin.read()
         except KeyboardInterrupt:
             return
     r = parse_email_headers(raw)
-    if not r: err("Nem találtam e-mail fejlécet."); pause(); return
-    for k, v in (("Feladó", r["from"]), ("Címzett", r["to"]), ("Tárgy", r["subject"]), ("Dátum", r["date"]),
+    if not r: err("No email header found."); pause(); return
+    for k, v in (("From", r["from"]), ("To", r["to"]), ("Subject", r["subject"]), ("Date", r["date"]),
                  ("Return-Path", r["return_path"]), ("Reply-To", r["reply_to"]), ("Message-ID", r["message_id"]),
-                 ("Levelezőprogram", r["mailer"])):
+                 ("Mail client", r["mailer"])):
         if v: print(f"  {C.CYAN}{k + ':':<16}{C.RESET} {v}")
     a = r["auth"]
-    print(f"\n  {C.BOLD}Hitelesítés:{C.RESET} SPF={a['spf'] or '?'}  DKIM={a['dkim'] or '?'}  DMARC={a['dmarc'] or '?'}")
-    print(f"  {C.BOLD}Küldő IP:{C.RESET} {r['sender_ip'] or '(nem található)'}\n")
-    print(f"  {C.BOLD}Útvonal ({len(r['hops'])} ugrás, az elsőtől){C.RESET}")
+    print(f"\n  {C.BOLD}Authentication:{C.RESET} SPF={a['spf'] or '?'}  DKIM={a['dkim'] or '?'}  DMARC={a['dmarc'] or '?'}")
+    print(f"  {C.BOLD}Sender IP:{C.RESET} {r['sender_ip'] or '(not found)'}\n")
+    print(f"  {C.BOLD}Route ({len(r['hops'])} hops, from the first){C.RESET}")
     for i, h in enumerate(r["hops"], 1):
         d = f" +{int(h['delay'])} s" if h.get("delay") is not None else ""
         print(f"   {i}. {h['from'] or '?'} → {h['by'] or '?'}  {C.GRAY}{h['ip'] or ''} {h['date'] or ''}{d}{C.RESET}")
     print()
     for w in r["warnings"]: warn(w)
-    if not r["warnings"]: ok("Nem találtam adathalászatra utaló jelet a fejlécben.")
+    if not r["warnings"]: ok("No signs of phishing found in the header.")
     pause()
 
 
@@ -8172,9 +8171,9 @@ def coord_info(lat: float, lon: float) -> dict:
                       ("Apple Maps", f"https://maps.apple.com/?ll={ll}&q={ll}"),
                       ("Yandex Maps", f"https://yandex.com/maps/?pt={lon},{lat}&z=17&l=sat"),
                       ("Google Earth", f"https://earth.google.com/web/@{lat},{lon},500a,1000d,35y,0h,0t,0r"),
-                      ("Mapillary (utcakép)", f"https://www.mapillary.com/app/?lat={lat}&lng={lon}&z=17"),
-                      ("Sentinel (műhold-idősor)", f"https://apps.sentinel-hub.com/eo-browser/?zoom=15&lat={lat}&lng={lon}"),
-                      ("SunCalc (napállás, árnyék)", f"https://www.suncalc.org/#/{lat},{lon},17/null/null/null/null")]}
+                      ("Mapillary (street view)", f"https://www.mapillary.com/app/?lat={lat}&lng={lon}&z=17"),
+                      ("Sentinel (satellite time series)", f"https://apps.sentinel-hub.com/eo-browser/?zoom=15&lat={lat}&lng={lon}"),
+                      ("SunCalc (sun position, shadows)", f"https://www.suncalc.org/#/{lat},{lon},17/null/null/null/null")]}
 
 
 def geo_distance(a: Tuple[float, float], b: Tuple[float, float]) -> dict:
@@ -8185,18 +8184,18 @@ def geo_distance(a: Tuple[float, float], b: Tuple[float, float]) -> dict:
     y = math.sin(lo2 - lo1) * math.cos(la2)
     x = math.cos(la1) * math.sin(la2) - math.sin(la1) * math.cos(la2) * math.cos(lo2 - lo1)
     brg = (math.degrees(math.atan2(y, x)) + 360) % 360
-    dirs = ("É", "ÉK", "K", "DK", "D", "DNy", "Ny", "ÉNy")
+    dirs = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
     return {"km": round(km, 3), "bearing": round(brg, 1), "direction": dirs[int((brg + 22.5) // 45) % 8]}
 
 
 def action_geo(text: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  KOORDINÁTÁK{C.RESET} {C.GRAY}— formátumok, Plus Code, 10 térkép, távolság{C.RESET}\n")
+    print(f"{C.BOLD}  COORDINATES{C.RESET} {C.GRAY}— formats, Plus Code, 10 maps, distance{C.RESET}\n")
     if text is None:
-        text = prompt("Koordináta, térkép-link vagy Plus Code (kettő = távolság; 0 = vissza):")
+        text = prompt("Coordinates, map link or Plus Code (two = distance; 0 = back):")
         if text in ("0", ""): return
     pts = parse_coords(text)
-    if not pts: err("Nem találtam koordinátát."); pause(); return
+    if not pts: err("No coordinates found."); pause(); return
     for lat, lon in pts[:2]:
         c = coord_info(lat, lon)
         print(f"  {C.BOLD}{c['decimal']}{C.RESET}   {c['dms']}   Plus Code: {c['plus']}")
@@ -8204,7 +8203,7 @@ def action_geo(text: Optional[str] = None):
         print()
     if len(pts) >= 2:
         d = geo_distance(pts[0], pts[1])
-        ok(f"Távolság: {d['km']} km (légvonalban), irány: {d['bearing']}° ({d['direction']})")
+        ok(f"Distance: {d['km']} km (straight line), bearing: {d['bearing']}° ({d['direction']})")
     pause()
 
 
@@ -8299,16 +8298,16 @@ def crypto_address(s: str) -> Optional[dict]:
 
 def action_crypto(addr: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  KRIPTÓ-CÍM ELEMZŐ{C.RESET} {C.GRAY}— lánc, típus, ellenőrzőösszeg, blokklánc-böngészők{C.RESET}\n")
+    print(f"{C.BOLD}  CRYPTO ADDRESS ANALYZER{C.RESET} {C.GRAY}— chain, type, checksum, block explorers{C.RESET}\n")
     if addr is None:
-        addr = prompt("Cím (0 = vissza):")
+        addr = prompt("Address (0 = back):")
         if addr in ("0", ""): return
     r = crypto_address(addr)
-    if not r: err("Nem ismert kriptó-címformátum (BTC, ETH/EVM, LTC, DOGE, TRX, XMR)."); pause(); return
-    for k, v in (("Cím", r["address"]), ("Lánc", r["chain"]), ("Típus", r["type"]), ("Ellenőrzőösszeg", r["checksum"])):
+    if not r: err("Unknown crypto address format (BTC, ETH/EVM, LTC, DOGE, TRX, XMR)."); pause(); return
+    for k, v in (("Address", r["address"]), ("Chain", r["chain"]), ("Type", r["type"]), ("Checksum", r["checksum"])):
         print(f"  {C.CYAN}{k + ':':<17}{C.RESET} {v}")
     print()
-    if not r["valid"]: err("Az ellenőrzőösszeg hibás: erre a címre küldött pénz elveszhet.")
+    if not r["valid"]: err("The checksum is wrong: money sent to this address may be lost.")
     links = [tuple(x) for x in r["links"]]
     print_links(links); print()
     if not CLI_MODE: pick_links(links)
@@ -8345,29 +8344,29 @@ def iban_check(s: str) -> Optional[dict]:
            "checksum_ok": mod_ok, "bank": None, "account": None, "notes": []}
     if cc == "HU" and len(raw) == 28:
         acct = raw[4:]
-        out["bank"] = HU_BANKS.get(acct[:3], f"bankkód: {acct[:3]}")
+        out["bank"] = HU_BANKS.get(acct[:3], f"bank code: {acct[:3]}")
         out["account"] = f"{acct[:8]}-{acct[8:16]}" + (f"-{acct[16:]}" if acct[16:] != "00000000" else "")
         out["giro_ok"] = _hu_giro_ok(acct if acct[16:] != "00000000" else acct[:16])
-        if not out["giro_ok"]: out["notes"].append("A magyar számlaszám belső ellenőrző számjegye hibás.")
-    if expected is None: out["notes"].append("Ezt az országkódot nem ismerem (a hosszt nem tudom ellenőrizni).")
-    elif not out["length_ok"]: out["notes"].append(f"Rossz hossz: {cc} IBAN {expected} karakter, ez {len(raw)}.")
-    if not mod_ok: out["notes"].append("Az IBAN ellenőrzőösszege (mod 97) hibás: elírás vagy hamis szám.")
+        if not out["giro_ok"]: out["notes"].append("The check digit inside the Hungarian account number is wrong.")
+    if expected is None: out["notes"].append("Unknown country code (the length cannot be checked).")
+    elif not out["length_ok"]: out["notes"].append(f"Wrong length: a {cc} IBAN has {expected} characters, this one has {len(raw)}.")
+    if not mod_ok: out["notes"].append("The IBAN checksum (mod 97) is wrong: a typo or a fake number.")
     out["valid"] = mod_ok and out["length_ok"] is not False and out.get("giro_ok", True)
     return out
 
 
 def action_iban(s: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  IBAN-ELLENŐRZŐ{C.RESET} {C.GRAY}— ellenőrzőösszeg, ország, magyar bank és számlaszám{C.RESET}\n")
+    print(f"{C.BOLD}  IBAN CHECKER{C.RESET} {C.GRAY}— checksum, country, Hungarian bank and account number{C.RESET}\n")
     if s is None:
-        s = prompt("IBAN (0 = vissza):")
+        s = prompt("IBAN (0 = back):")
         if s in ("0", ""): return
     r = iban_check(s)
-    if not r: err("Nem IBAN formátum (pl. HU42 1177 3016 1111 1018 0000 0000)."); pause(); return
-    print(f"  {C.CYAN}IBAN:{C.RESET}     {r['pretty']}\n  {C.CYAN}Ország:{C.RESET}   {r['country']}")
-    if r["bank"]: print(f"  {C.CYAN}Bank:{C.RESET}     {r['bank']}\n  {C.CYAN}Számla:{C.RESET}   {r['account']}")
+    if not r: err("Not an IBAN (e.g. HU42 1177 3016 1111 1018 0000 0000)."); pause(); return
+    print(f"  {C.CYAN}IBAN:{C.RESET}     {r['pretty']}\n  {C.CYAN}Country:{C.RESET}  {r['country']}")
+    if r["bank"]: print(f"  {C.CYAN}Bank:{C.RESET}     {r['bank']}\n  {C.CYAN}Account:{C.RESET}  {r['account']}")
     print()
-    (ok if r["valid"] else err)("Érvényes IBAN." if r["valid"] else "ÉRVÉNYTELEN IBAN.")
+    (ok if r["valid"] else err)("Valid IBAN." if r["valid"] else "INVALID IBAN.")
     for n in r["notes"]: warn(n)
     pause()
 
@@ -8388,20 +8387,20 @@ def reverse_image_links(url: str) -> Optional[List[Tuple[str, str]]]:
     if not _http_url_ok(u, need_path=True): return None
     q = urllib.parse.quote(u, safe="", errors="replace")
     return [("Google Lens", f"https://lens.google.com/uploadbyurl?url={q}"),
-            ("Bing Vizuális keresés", f"https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:{q}"),
-            ("Yandex Képek (arcokra a legjobb)", f"https://yandex.com/images/search?rpt=imageview&url={q}"),
-            ("TinEye (legrégebbi előfordulás)", f"https://tineye.com/search?url={q}"),
-            ("SauceNAO (rajzok, anime)", f"https://saucenao.com/search.php?url={q}")]
+            ("Bing Visual Search", f"https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:{q}"),
+            ("Yandex Images (best for faces)", f"https://yandex.com/images/search?rpt=imageview&url={q}"),
+            ("TinEye (oldest appearance)", f"https://tineye.com/search?url={q}"),
+            ("SauceNAO (drawings, anime)", f"https://saucenao.com/search.php?url={q}")]
 
 
 def action_imgsearch(url: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  FORDÍTOTT KÉPKERESÉS{C.RESET} {C.GRAY}— egy kép URL-je 5 keresőben{C.RESET}\n")
+    print(f"{C.BOLD}  REVERSE IMAGE SEARCH{C.RESET} {C.GRAY}— one image URL in 5 search engines{C.RESET}\n")
     if url is None:
-        url = prompt("Kép URL-je (0 = vissza):")
+        url = prompt("Image URL (0 = back):")
         if url in ("0", ""): return
     links = reverse_image_links(url)
-    if not links: err("Adj meg egy http(s) kép-URL-t."); pause(); return
+    if not links: err("Enter an http(s) image URL."); pause(); return
     print_links(links); print()
     if not CLI_MODE: pick_links(links)
 
@@ -8411,17 +8410,17 @@ def parse_user_agent(ua: str) -> Optional[dict]:
     ua = " ".join((ua or "").split())[:1000]
     if not ua: return None
     low = ua.lower()
-    bots = (("googlebot", "Googlebot (Google keresőrobot)"), ("bingbot", "Bingbot (Microsoft keresőrobot)"),
+    bots = (("googlebot", "Googlebot (Google crawler)"), ("bingbot", "Bingbot (Microsoft crawler)"),
             ("yandexbot", "YandexBot"), ("duckduckbot", "DuckDuckBot"), ("baiduspider", "Baiduspider"),
-            ("facebookexternalhit", "Facebook linkelőnézet"), ("twitterbot", "X/Twitter linkelőnézet"),
+            ("facebookexternalhit", "Facebook link preview"), ("twitterbot", "X/Twitter link preview"),
             ("gptbot", "GPTBot (OpenAI)"), ("claudebot", "ClaudeBot (Anthropic)"), ("ahrefsbot", "AhrefsBot (SEO)"),
-            ("semrushbot", "SemrushBot (SEO)"), ("curl/", "curl (parancssor)"), ("wget/", "Wget (parancssor)"),
-            ("python-requests", "Python requests (szkript)"), ("python-urllib", "Python urllib (szkript)"),
-            ("go-http-client", "Go HTTP kliens (szkript)"), ("okhttp", "OkHttp (Android/Java kliens)"),
-            ("sqlmap", "sqlmap (SQL-injection támadóeszköz!)"), ("nikto", "Nikto (sebezhetőség-szkenner!)"),
-            ("nmap", "Nmap (szkenner!)"), ("masscan", "masscan (szkenner!)"), ("zgrab", "zgrab (internet-szkenner)"),
-            ("headlesschrome", "Headless Chrome (automatizált böngésző)"), ("phantomjs", "PhantomJS (automatizált)"),
-            ("selenium", "Selenium (automatizált)"), ("playwright", "Playwright (automatizált)"))
+            ("semrushbot", "SemrushBot (SEO)"), ("curl/", "curl (command line)"), ("wget/", "Wget (command line)"),
+            ("python-requests", "Python requests (script)"), ("python-urllib", "Python urllib (script)"),
+            ("go-http-client", "Go HTTP client (script)"), ("okhttp", "OkHttp (Android/Java client)"),
+            ("sqlmap", "sqlmap (SQL injection attack tool!)"), ("nikto", "Nikto (vulnerability scanner!)"),
+            ("nmap", "Nmap (scanner!)"), ("masscan", "masscan (scanner!)"), ("zgrab", "zgrab (internet scanner)"),
+            ("headlesschrome", "Headless Chrome (automated browser)"), ("phantomjs", "PhantomJS (automated)"),
+            ("selenium", "Selenium (automated)"), ("playwright", "Playwright (automated)"))
     bot = next((n for k, n in bots if k in low), None)
     browser = None
     for rx, name in ((r"Edg(?:e|A|iOS)?/(\d+)", "Microsoft Edge"), (r"OPR/(\d+)", "Opera"), (r"SamsungBrowser/(\d+)", "Samsung Internet"),
@@ -8440,28 +8439,28 @@ def parse_user_agent(ua: str) -> Optional[dict]:
         m = re.search(rx, ua)
         if m: os_ = fn(m); break
     android, mobile = "Android" in ua, "Mobile" in ua
-    device = "telefon" if (android and mobile) or any(k in ua for k in ("iPhone", "Mobile Safari", "Windows Phone")) else \
-        "tablet" if android or "iPad" in ua or "Tablet" in ua else ("asztali gép" if os_ else None)
+    device = "phone" if (android and mobile) or any(k in ua for k in ("iPhone", "Mobile Safari", "Windows Phone")) else \
+        "tablet" if android or "iPad" in ua or "Tablet" in ua else ("desktop" if os_ else None)
     model = None
     m = re.search(r"Android [\d.]+; (?:[a-z]{2}[-_][A-Za-z]{2}; )?([^;)]{2,40}?)(?: Build/[^;)]*)?\)", ua)
     if m and m.group(1).strip() not in ("K", "wv", "Mobile"): model = m.group(1).strip()
     notes = []
-    if bot: notes.append(f"Nem ember: {bot}.")
-    if "Macintosh" in ua and "Mac OS X 10_15_7" in ua: notes.append("A macOS-verzió 10.15.7-re van rögzítve (a böngészők elrejtik a valódit).")
-    if "Android 10; K)" in ua: notes.append("Csökkentett User-Agent: az Android-verzió és a típus el van rejtve.")
-    if browser and "Internet Explorer" in browser: notes.append("Internet Explorer: 2022 óta nem támogatott.")
+    if bot: notes.append(f"Not a person: {bot}.")
+    if "Macintosh" in ua and "Mac OS X 10_15_7" in ua: notes.append("The macOS version is frozen at 10.15.7 (browsers hide the real one).")
+    if "Android 10; K)" in ua: notes.append("Reduced User-Agent: the Android version and model are hidden.")
+    if browser and "Internet Explorer" in browser: notes.append("Internet Explorer: unsupported since 2022.")
     return {"ua": ua, "browser": browser, "os": os_, "device": device, "model": model, "bot": bot, "notes": notes}
 
 
 def action_useragent(ua: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  USER-AGENT ELEMZŐ{C.RESET} {C.GRAY}— böngésző, rendszer, eszköz, bot / szkenner{C.RESET}\n")
+    print(f"{C.BOLD}  USER-AGENT ANALYZER{C.RESET} {C.GRAY}— browser, system, device, bot / scanner{C.RESET}\n")
     if ua is None:
-        ua = prompt("User-Agent szöveg (0 = vissza):")
+        ua = prompt("User-Agent string (0 = back):")
         if ua in ("0", ""): return
     r = parse_user_agent(ua)
-    if not r: err("Üres."); pause(); return
-    for k, v in (("Böngésző", r["browser"]), ("Rendszer", r["os"]), ("Eszköz", r["device"]), ("Típus", r["model"]), ("Bot", r["bot"])):
+    if not r: err("Empty."); pause(); return
+    for k, v in (("Browser", r["browser"]), ("System", r["os"]), ("Device", r["device"]), ("Model", r["model"]), ("Bot", r["bot"])):
         if v: print(f"  {C.CYAN}{k + ':':<10}{C.RESET} {v}")
     print()
     for n in r["notes"]: info(n)
@@ -8512,11 +8511,11 @@ def verify_evidence(manifest_path: str, file_path: Optional[str] = None) -> dict
             m = json.load(f)
         want = m["hashes"]["sha256"].lower()
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
-        return {"error": f"Nem olvasható manifest: {e}"}
+        return {"error": f"Unreadable manifest: {e}"}
     if file_path is None:
         file_path = manifest_path[:-len(EVIDENCE_SUFFIX)] if manifest_path.endswith(EVIDENCE_SUFFIX) else \
             os.path.join(os.path.dirname(manifest_path), str(m.get("file", {}).get("name", "")))
-    if not os.path.isfile(file_path): return {"error": f"Nincs meg a fájl: {file_path}"}
+    if not os.path.isfile(file_path): return {"error": f"File not found: {file_path}"}
     h = hashlib.sha256()
     with open(file_path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""): h.update(chunk)
@@ -8529,51 +8528,51 @@ def archive_links(url: str) -> Optional[List[Tuple[str, str]]]:
     u = refang((url or "").strip())
     if not _http_url_ok(u): return None
     q = urllib.parse.quote(u, safe="", errors="replace")
-    return [("Wayback Machine – mentés MOST", f"https://web.archive.org/save/{u}"),
-            ("Wayback Machine – korábbi mentések", f"https://web.archive.org/web/*/{u}"),
-            ("archive.today – mentés", f"https://archive.ph/?url={q}"),
-            ("archive.today – korábbi mentések", f"https://archive.ph/{u}"),
-            ("Ghostarchive (videók is)", f"https://ghostarchive.org/search?term={q}"),
-            ("Google cache-helyettesítő (Bing cache)", f"https://www.bing.com/search?q=url:{q}"),
-            ("Perma.cc (jogi hivatkozásokhoz)", "https://perma.cc/")]
+    return [("Wayback Machine – save NOW", f"https://web.archive.org/save/{u}"),
+            ("Wayback Machine – earlier captures", f"https://web.archive.org/web/*/{u}"),
+            ("archive.today – save", f"https://archive.ph/?url={q}"),
+            ("archive.today – earlier captures", f"https://archive.ph/{u}"),
+            ("Ghostarchive (videos too)", f"https://ghostarchive.org/search?term={q}"),
+            ("Google cache substitute (Bing cache)", f"https://www.bing.com/search?q=url:{q}"),
+            ("Perma.cc (for legal citations)", "https://perma.cc/")]
 
 
 def action_evidence(path: Optional[str] = None, note: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  BIZONYÍTÉK-MENTÉS{C.RESET} {C.GRAY}— hash + metaadat manifest, hogy később igazolható legyen: nem változott{C.RESET}\n")
+    print(f"{C.BOLD}  EVIDENCE CAPTURE{C.RESET} {C.GRAY}— hash + metadata manifest, so you can later prove it has not changed{C.RESET}\n")
     while path is None:
-        v = prompt("Fájl (kép, videó, PDF, hang…) elérési útja (0 = vissza):").strip('"\'')
+        v = prompt("Path of the file (image, video, PDF, audio…) (0 = back):").strip('"\'')
         if v in ("0", ""): return
         if os.path.isfile(v): path = v
         else: warn("No such file.")
     if note is None and not CLI_MODE:
-        note = prompt("Rövid leírás (mi ez, hol készült; Enter = kihagy):")
+        note = prompt("Short description (what it is, where it was made; Enter = skip):")
     try:
         out, m = write_evidence(path, note or "")
     except OSError as e:
         err(str(e)); pause(); return
-    print(f"  {C.CYAN}Fájl:{C.RESET}      {m['file']['name']} ({m['file']['size']:,} bájt)".replace(",", " "))
-    print(f"  {C.CYAN}Gyűjtve:{C.RESET}   {m['collected_utc']} (UTC)")
+    print(f"  {C.CYAN}File:{C.RESET}      {m['file']['name']} ({m['file']['size']:,} bytes)")
+    print(f"  {C.CYAN}Collected:{C.RESET} {m['collected_utc']} (UTC)")
     for k, v in m["hashes"].items(): print(f"  {C.CYAN}{k.upper() + ':':<10}{C.RESET} {v}")
     if m["gps"]: print(f"  {C.CYAN}GPS:{C.RESET}       {m['gps'][0]}, {m['gps'][1]}")
-    if m["exif"]: print(f"  {C.CYAN}EXIF:{C.RESET}      {len(m['exif'])} mező mentve")
+    if m["exif"]: print(f"  {C.CYAN}EXIF:{C.RESET}      {len(m['exif'])} fields saved")
     print()
-    ok(f"Manifest mentve: {out}")
-    info(f"Ellenőrzés később: python dork.py --verify {out}")
-    info("Tipp: a SHA-256-ot küldd el magadnak e-mailben vagy tedd fel nyilvánosan – így a dátum is igazolható.")
+    ok(f"Manifest saved: {out}")
+    info(f"Check later: python dork.py --verify {out}")
+    info("Tip: email the SHA-256 to yourself or post it publicly – that also proves the date.")
     pause()
 
 
 def action_archive(url: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  WEBOLDAL ARCHIVÁLÁSA{C.RESET} {C.GRAY}— független, időbélyeges másolat, mielőtt törlik{C.RESET}\n")
+    print(f"{C.BOLD}  ARCHIVE A WEB PAGE{C.RESET} {C.GRAY}— an independent, timestamped copy before it is deleted{C.RESET}\n")
     if url is None:
-        url = prompt("Oldal URL-je (0 = vissza):")
+        url = prompt("Page URL (0 = back):")
         if url in ("0", ""): return
     links = archive_links(url)
-    if not links: err("Adj meg egy http(s) URL-t."); pause(); return
+    if not links: err("Enter an http(s) URL."); pause(); return
     print_links(links); print()
-    info("A mentés után másold ki az archív linket a nyomozási naplóba (--note).")
+    info("After saving, copy the archive link into the case notes (--note).")
     if not CLI_MODE: pick_links(links)
 
 
@@ -8587,7 +8586,7 @@ def domain_report(domain: str, allow_private: bool = False) -> dict:
     for part in ("web", "mail"):
         for f in r[part].get("findings", []) if "error" not in r[part] else []:
             if any(k["title"] == f["title"] for k in key): continue          # the website check repeats the DMARC finding
-            key.append({"level": f["level"], "title": f["title"], "source": "weboldal" if part == "web" else "e-mail"})
+            key.append({"level": f["level"], "title": f["title"], "source": "website" if part == "web" else "email"})
     w = r["whois"]
     if "error" not in w:
         for kind, msg in w.get("notes", []):
@@ -8595,11 +8594,13 @@ def domain_report(domain: str, allow_private: bool = False) -> dict:
     s = r["subs"]
     if "error" not in s and s.get("interesting"):
         names = [x["name"] for x in s["subdomains"] if x["interesting"]][:8]
-        key.append({"level": "low", "title": f"{s['interesting']} érzékeny nevű aldomain: " + ", ".join(names), "source": "aldomainek"})
+        key.append({"level": "low", "title": (f"{s['interesting']} subdomains with sensitive names: " if s["interesting"] != 1 else
+                    "1 subdomain with a sensitive name: ") + ", ".join(names), "source": "subdomains"})
     wb = r["wayback"]
     if "error" not in wb and wb.get("files"):
-        key.append({"level": "medium", "title": f"{len(wb['files'])} archivált dokumentum / mentés / konfigurációs fájl a Wayback Machine-ben",
-                    "source": "archívum"})
+        key.append({"level": "medium", "title": (f"{len(wb['files'])} archived documents / backups / config files" if len(wb["files"]) != 1 else
+                    "1 archived document / backup / config file") + " in the Wayback Machine",
+                    "source": "archive"})
     key.sort(key=lambda f: sev.get(f["level"], 3))
     return {"domain": domain, "generated_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
             "tool": f"The OSINT Vault v{VERSION}", "key_findings": key, "parts": r,
@@ -8610,75 +8611,75 @@ def report_markdown(rep: dict) -> str:
     """Readable report; every value is escaped so nothing from the target can inject Markdown/HTML."""
     esc = lambda v: re.sub(r"([\\`*_{}\[\]<>()#+!|])", r"\\\1", " ".join(str(v).split()))
     d, P = rep["domain"], rep["parts"]
-    L = [f"# Domain-riport: {esc(d)}", "", f"Készült: {rep['generated_utc']} (UTC) · {esc(rep['tool'])} · csak nyilvános, passzív források", ""]
-    L += ["## Legfontosabb megállapítások", ""]
+    L = [f"# Domain report: {esc(d)}", "", f"Generated: {rep['generated_utc']} (UTC) · {esc(rep['tool'])} · public, passive sources only", ""]
+    L += ["## Key findings", ""]
     for f in rep["key_findings"]:
         L.append(f"- **{f['level'].upper()}** ({esc(f['source'])}): {esc(f['title'])}")
-    if not rep["key_findings"]: L.append("- Nem találtam ellenőrzött hibát.")
+    if not rep["key_findings"]: L.append("- No verified issues found.")
     w = P["whois"]
-    L += ["", "## Regisztráció (RDAP)", ""]
-    if "error" in w: L.append(f"_Nem sikerült: {esc(w['error'])}_")
+    L += ["", "## Registration (RDAP)", ""]
+    if "error" in w: L.append(f"_Failed: {esc(w['error'])}_")
     else:
-        for k, v in (("Regisztrátor", w.get("registrar")), ("Tulajdonos", w.get("registrant")), ("Regisztrálva", w["events"].get("registration")),
-                     ("Kor (nap)", w.get("age_days")), ("Lejár", w["events"].get("expiration")), ("Visszaélés-bejelentés", w.get("abuse")),
-                     ("Névszerverek", ", ".join(w["nameservers"]))):
+        for k, v in (("Registrar", w.get("registrar")), ("Registrant", w.get("registrant")), ("Registered", w["events"].get("registration")),
+                     ("Age (days)", w.get("age_days")), ("Expires", w["events"].get("expiration")), ("Abuse contact", w.get("abuse")),
+                     ("Name servers", ", ".join(w["nameservers"]))):
             if v not in (None, ""): L.append(f"- {k}: {esc(v)}")
     dn = P["dns"]
     L += ["", "## DNS", ""]
-    if "error" in dn: L.append(f"_Nem sikerült: {esc(dn['error'])}_")
+    if "error" in dn: L.append(f"_Failed: {esc(dn['error'])}_")
     else:
-        L.append(f"- DNSSEC: {'igen' if dn['dnssec'] else 'nem'}")
+        L.append(f"- DNSSEC: {'yes' if dn['dnssec'] else 'no'}")
         for t, vals in dn["records"].items():
             if vals: L.append(f"- {t}: " + "; ".join(esc(v) for v in vals[:12]))
     m = P["mail"]
-    L += ["", "## E-mail-biztonság", ""]
-    if "error" in m: L.append(f"_Nem sikerült: {esc(m['error'])}_")
+    L += ["", "## Email security", ""]
+    if "error" in m: L.append(f"_Failed: {esc(m['error'])}_")
     else:
         L.append(f"- MX: {esc(', '.join(m['mx']) or '–')}")
-        L.append(f"- SPF: `{esc(m['spf'] or 'nincs')}`"); L.append(f"- DMARC: `{esc(m['dmarc'] or 'nincs')}`")
-        for f in m["findings"]: L.append(f"- **{f['level'].upper()}**: {esc(f['title'])} — javítás: {esc(f['fix'])}")
+        L.append(f"- SPF: `{esc(m['spf'] or 'none')}`"); L.append(f"- DMARC: `{esc(m['dmarc'] or 'none')}`")
+        for f in m["findings"]: L.append(f"- **{f['level'].upper()}**: {esc(f['title'])} — fix: {esc(f['fix'])}")
     wc = P["web"]
-    L += ["", "## Weboldal", ""]
-    if "error" in wc: L.append(f"_Nem sikerült: {esc(wc['error'])}_")
+    L += ["", "## Website", ""]
+    if "error" in wc: L.append(f"_Failed: {esc(wc['error'])}_")
     else:
-        L.append(f"- Final URL: {esc(wc['final_url'])} (HTTP {wc['status']}), értékelés: **{esc(wc['grade'])}** ({wc['score']}/100), sebezhetőség: **{risk_percent(wc['score'])}%** ({risk_label(risk_percent(wc['score']))})")
-        if wc.get("tech"): L.append("- Technológiák: " + ", ".join(esc(t["name"] if isinstance(t, dict) else t[0]) for t in wc["tech"]))
+        L.append(f"- Final URL: {esc(wc['final_url'])} (HTTP {wc['status']}), grade: **{esc(wc['grade'])}** ({wc['score']}/100), exposure: **{risk_percent(wc['score'])}%** ({risk_label(risk_percent(wc['score']))})")
+        if wc.get("tech"): L.append("- Technologies: " + ", ".join(esc(t["name"] if isinstance(t, dict) else t[0]) for t in wc["tech"]))
         for f in wc["findings"]:
             L.append(f"- **{f['level'].upper()}**: {esc(f['title'])}")
-            L.append(f"  - bizonyíték: `{esc(f['evidence'])[:300]}`"); L.append(f"  - javítás: {esc(f['fix'])}")
-        for p in wc["passed"]: L.append(f"- rendben: {esc(p)}")
+            L.append(f"  - evidence: `{esc(f['evidence'])[:300]}`"); L.append(f"  - fix: {esc(f['fix'])}")
+        for p in wc["passed"]: L.append(f"- passed: {esc(p)}")
     s = P["subs"]
-    L += ["", "## Aldomainek (tanúsítvány-naplók)", ""]
-    if "error" in s: L.append(f"_Nem sikerült: {esc(s['error'])}_")
+    L += ["", "## Subdomains (certificate logs)", ""]
+    if "error" in s: L.append(f"_Failed: {esc(s['error'])}_")
     else:
-        L.append(f"- Összesen {s['total']}, érvényes tanúsítvánnyal {s['active']}, érdekes {s['interesting']}")
+        L.append(f"- Total {s['total']}, with a valid certificate {s['active']}, interesting {s['interesting']}")
         for x in s["subdomains"][:60]:
-            L.append(f"- {'★ ' if x['interesting'] else ''}{esc(x['name'])}{'' if x['active'] else ' (lejárt)'}")
-        if s["total"] > 60: L.append(f"- … és még {s['total'] - 60}")
+            L.append(f"- {'★ ' if x['interesting'] else ''}{esc(x['name'])}{'' if x['active'] else ' (expired)'}")
+        if s["total"] > 60: L.append(f"- … and {s['total'] - 60} more")
     a = P["wayback"]
-    L += ["", "## Archívum (Wayback Machine)", ""]
-    if "error" in a: L.append(f"_Nem sikerült: {esc(a['error'])}_")
+    L += ["", "## Archive (Wayback Machine)", ""]
+    if "error" in a: L.append(f"_Failed: {esc(a['error'])}_")
     else:
-        if a.get("first"): L.append(f"- Első mentés: {a['first']['date']} – <{a['first']['url']}>")
-        if a.get("last"): L.append(f"- Utolsó mentés: {a['last']['date']} – <{a['last']['url']}>")
+        if a.get("first"): L.append(f"- First capture: {a['first']['date']} – <{a['first']['url']}>")
+        if a.get("last"): L.append(f"- Last capture: {a['last']['date']} – <{a['last']['url']}>")
         for f in a["files"][:40]: L.append(f"- {esc(f['date'])}: {esc(f['name'])} – <{f['url']}>")
-    L += ["", "---", "_A riport kizárólag nyilvános forrásokból készült. Aktív vizsgálat csak saját vagy engedéllyel vizsgált rendszeren!_", ""]
+    L += ["", "---", "_This report was made from public sources only. Run active checks only on your own systems or with permission!_", ""]
     return "\n".join(L)
 
 
 def action_report(domain: Optional[str] = None, out: Optional[str] = None):
     import datetime
     header()
-    print(f"{C.BOLD}  TELJES DOMAIN-RIPORT{C.RESET} {C.GRAY}— WHOIS, DNS, e-mail, weboldal, aldomainek, archívum egyszerre{C.RESET}\n")
+    print(f"{C.BOLD}  FULL DOMAIN REPORT{C.RESET} {C.GRAY}— WHOIS, DNS, email, website, subdomains, archive at once{C.RESET}\n")
     if domain is None:
-        v = prompt("Domain (0 = vissza):")
+        v = prompt("Domain (0 = back):")
         if v in ("0", ""): return
         domain = normalize_domain(v)
-        if not domain: err("Érvénytelen domain."); pause(); return
-    info("Lekérdezés… (fél perc is lehet)")
+        if not domain: err("Invalid domain."); pause(); return
+    info("Looking up… (can take half a minute)")
     rep = domain_report(domain)
     md = report_markdown(rep)
-    out = out or f"riport-{domain}-{datetime.date.today().isoformat()}.md"
+    out = out or f"report-{domain}-{datetime.date.today().isoformat()}.md"
     try:
         with open(out, "w", encoding="utf-8") as f: f.write(md)
     except OSError as e:
@@ -8687,8 +8688,8 @@ def action_report(domain: Optional[str] = None, out: Optional[str] = None):
     for f in rep["key_findings"][:15]:
         (err if f["level"] == "high" else warn if f["level"] == "medium" else info)(f"[{f['source']}] {f['title']}")
     if not rep["key_findings"]: ok("No verified issues found.")
-    for k, e in rep["errors"].items(): warn(f"{k}: nem sikerült ({e})")
-    print(); ok(f"Riport mentve: {out}")
+    for k, e in rep["errors"].items(): warn(f"{k}: failed ({e})")
+    print(); ok(f"Report saved: {out}")
     pause()
 
 
@@ -8738,28 +8739,28 @@ def decode_id(text: str) -> Optional[dict]:
 
 def action_idtime(text: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  ID → LÉTREHOZÁS IDEJE{C.RESET} {C.GRAY}— Discord, X/Twitter, Instagram, TikTok, Mastodon azonosítókból{C.RESET}\n")
+    print(f"{C.BOLD}  ID → CREATION TIME{C.RESET} {C.GRAY}— from Discord, X/Twitter, Instagram, TikTok, Mastodon IDs{C.RESET}\n")
     if text is None:
-        text = prompt("Azonosító vagy link (0 = vissza):")
+        text = prompt("ID or link (0 = back):")
         if text in ("0", ""): return
     r = decode_id(text)
-    if not r: err("Nem találtam idő-alapú azonosítót."); pause(); return
-    print(f"  {C.CYAN}Azonosító:{C.RESET} {r['id']}" + (f"   {C.GRAY}(link alapján: {r['hint']}){C.RESET}" if r["hint"] else ""))
+    if not r: err("No time-based ID found."); pause(); return
+    print(f"  {C.CYAN}ID:{C.RESET} {r['id']}" + (f"   {C.GRAY}(from the link: {r['hint']}){C.RESET}" if r["hint"] else ""))
     for x in r["rows"]:
         print(f"  {C.GREEN if x['match'] else C.GRAY}{x['platform']:<48}{C.RESET} {x['utc']}")
-    if not r["rows"]: warn("Egyik platform időformátumába sem illik (lehet sorszám-alapú azonosító).")
-    elif not r["hint"]: info("A szám önmagában nem mondja meg a platformot: azt a sort nézd, ahonnan az azonosító származik.")
+    if not r["rows"]: warn("It fits no platform's time format (it may be a sequential ID).")
+    elif not r["hint"]: info("The number alone does not tell the platform: read the row for the site the ID came from.")
     pause()
 
 
 # ── hidden text: invisible characters, look-alike letters, punycode ──
-_INVISIBLE = {0x00AD: "lágy kötőjel", 0x034F: "kombináló elválasztó", 0x061C: "arab irányjel", 0x115F: "hangul kitöltő", 0x1160: "hangul kitöltő",
-              0x17B4: "khmer magánhangzó", 0x17B5: "khmer magánhangzó", 0x180E: "mongol magánhangzó-elválasztó", 0x200B: "nulla szélességű szóköz",
-              0x200C: "nulla szélességű nem-összekötő", 0x200D: "nulla szélességű összekötő", 0x200E: "balról-jobbra jel", 0x200F: "jobbról-balra jel",
-              0x202A: "irány-beágyazás", 0x202B: "irány-beágyazás", 0x202C: "irány vége", 0x202D: "irány-felülírás", 0x202E: "JOBBRÓL-BALRA FELÜLÍRÁS",
-              0x2060: "szóösszekötő", 0x2061: "láthatatlan függvény", 0x2062: "láthatatlan szorzás", 0x2063: "láthatatlan elválasztó",
-              0x2064: "láthatatlan összeadás", 0x2066: "irány-elkülönítés", 0x2067: "irány-elkülönítés", 0x2068: "irány-elkülönítés",
-              0x2069: "elkülönítés vége", 0x3164: "hangul kitöltő", 0xFEFF: "BOM / nulla szélességű", 0xFFA0: "hangul kitöltő"}
+_INVISIBLE = {0x00AD: "soft hyphen", 0x034F: "combining grapheme joiner", 0x061C: "Arabic letter mark", 0x115F: "Hangul filler", 0x1160: "Hangul filler",
+              0x17B4: "Khmer vowel", 0x17B5: "Khmer vowel", 0x180E: "Mongolian vowel separator", 0x200B: "zero-width space",
+              0x200C: "zero-width non-joiner", 0x200D: "zero-width joiner", 0x200E: "left-to-right mark", 0x200F: "right-to-left mark",
+              0x202A: "direction embedding", 0x202B: "direction embedding", 0x202C: "end of direction", 0x202D: "direction override", 0x202E: "RIGHT-TO-LEFT OVERRIDE",
+              0x2060: "word joiner", 0x2061: "invisible function", 0x2062: "invisible times", 0x2063: "invisible separator",
+              0x2064: "invisible plus", 0x2066: "direction isolate", 0x2067: "direction isolate", 0x2068: "direction isolate",
+              0x2069: "end of isolate", 0x3164: "Hangul filler", 0xFEFF: "BOM / zero-width", 0xFFA0: "Hangul filler"}
 _CONFUSABLE = dict(zip("аеорсухіјѕԁԛԝАВЕКМНОРСТХІЈЅοΑΒΕΖΗΙΚΜΝΟΡΤΥΧνɑ０１２３４５６７８９",
                        "aeopcyxijsdqwABEKMHOPCTXIJSoABEZHIKMNOPTYXvα0123456789".replace("α", "a")))
 
@@ -8770,7 +8771,7 @@ def _script(ch: str) -> Optional[str]:
     n = unicodedata.name(ch, "")
     for s in ("LATIN", "CYRILLIC", "GREEK", "ARMENIAN", "HEBREW", "ARABIC", "CJK", "HIRAGANA", "KATAKANA", "HANGUL", "THAI", "DEVANAGARI"):
         if n.startswith(s) or f" {s} " in f" {n} ": return s
-    return "egyéb"
+    return "other"
 
 
 def inspect_text(text: str) -> dict:
@@ -8783,7 +8784,7 @@ def inspect_text(text: str) -> dict:
         if 0xE0000 <= o <= 0xE007F:
             tags.append(chr(o - 0xE0000) if 0xE0020 <= o <= 0xE007E else "")
         elif o in _INVISIBLE or (unicodedata.category(ch) in ("Cf", "Co") and ch not in "\n\t\r"):
-            invisible.append({"pos": i, "code": f"U+{o:04X}", "name": _INVISIBLE.get(o) or unicodedata.name(ch, "formázó karakter").lower()})
+            invisible.append({"pos": i, "code": f"U+{o:04X}", "name": _INVISIBLE.get(o) or unicodedata.name(ch, "format character").lower()})
     mixed = []
     for m in re.finditer(r"\w{2,60}", t):
         w = m.group(0)
@@ -8805,27 +8806,27 @@ def inspect_text(text: str) -> dict:
                                        (unicodedata.category(c) in ("Cf", "Co") and c not in "\n\t\r")))
     warnings = []
     if any(x["code"] in ("U+202E", "U+202D") for x in invisible):
-        warnings.append("Irány-felülírás (RLO): a szöveg / fájlnév másképp jelenik meg, mint ami valójában (pl. „kep[RLO]gpj.exe” kep-exe.jpg-nek látszik).")
-    if tags: warnings.append("Rejtett „tag” karakterekkel elrejtett szöveg (ASCII-csempészés, pl. AI-promptok elrejtésére): " + "".join(tags)[:500])
-    if mixed: warnings.append(f"{len(mixed)} szóban keveredik több ábécé (pl. cirill „а” a latin „a” helyett) – tipikus adathalász trükk.")
-    if invisible and not tags: warnings.append(f"{len(invisible)} láthatatlan karakter (vízjel, nyomkövetés vagy szűrők kijátszása lehet).")
+        warnings.append("Direction override (RLO): the text / file name shows differently from what it really is (e.g. \"photo[RLO]gpj.exe\" looks like photoexe.jpg).")
+    if tags: warnings.append("Text hidden with invisible \"tag\" characters (ASCII smuggling, e.g. to hide AI prompts): " + "".join(tags)[:500])
+    if mixed: warnings.append(f"{len(mixed)} word(s) mix several scripts (e.g. Cyrillic \"а\" instead of Latin \"a\") – a typical phishing trick.")
+    if invisible and not tags: warnings.append(f"{len(invisible)} invisible character(s) (may be a watermark, tracking, or a way past filters).")
     return {"length": len(t), "invisible": invisible[:200], "invisible_total": len(invisible), "hidden_tag_text": "".join(tags),
             "mixed": mixed, "punycode": puny, "clean": clean if clean != t else None, "warnings": warnings}
 
 
 def action_textinspect(text: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  REJTETT SZÖVEG-VIZSGÁLÓ{C.RESET} {C.GRAY}— láthatatlan karakterek, hasonmás betűk, punycode{C.RESET}\n")
+    print(f"{C.BOLD}  HIDDEN TEXT INSPECTOR{C.RESET} {C.GRAY}— invisible characters, look-alike letters, punycode{C.RESET}\n")
     if text is None:
-        text = prompt("Szöveg, név vagy domain (0 = vissza):")
+        text = prompt("Text, name or domain (0 = back):")
         if text in ("0", ""): return
     r = inspect_text(text)
     for w in r["warnings"]: warn(w)
     for x in r["invisible"][:30]: print(f"  {C.GRAY}{x['pos']:>5}.{C.RESET} {x['code']}  {x['name']}")
-    for x in r["mixed"][:20]: print(f"  {C.YELLOW}{x['word']}{C.RESET} → {', '.join(x['scripts'])}  {C.GRAY}(úgy néz ki, mint: {x['looks_like']}){C.RESET}")
+    for x in r["mixed"][:20]: print(f"  {C.YELLOW}{x['word']}{C.RESET} → {', '.join(x['scripts'])}  {C.GRAY}(looks like: {x['looks_like']}){C.RESET}")
     for x in r["punycode"]: print(f"  {C.CYAN}{x['unicode']}{C.RESET} = {x['ascii']}")
-    if r["clean"] is not None: print(f"\n  {C.BOLD}Megtisztítva:{C.RESET} {r['clean']}")
-    if not (r["warnings"] or r["punycode"]): ok("Nincs benne rejtett vagy megtévesztő karakter.")
+    if r["clean"] is not None: print(f"\n  {C.BOLD}Cleaned:{C.RESET} {r['clean']}")
+    if not (r["warnings"] or r["punycode"]): ok("No hidden or deceptive characters.")
     pause()
 
 
@@ -8857,7 +8858,7 @@ def favicon_lookup(raw: str, allow_private: bool = False, timeout: float = 10.0)
     """URL of a page or of an icon -> MurmurHash3 + where else the same icon is served."""
     url = raw.strip()
     if not re.match(r"(?i)https?://", url): url = "https://" + url
-    if not _http_url_ok(url): return {"error": "Érvénytelen URL."}
+    if not _http_url_ok(url): return {"error": "Invalid URL."}
     st, h, body, e = _wc_fetch(url, allow_private, timeout, verify=False, limit=2000000)
     if e: return {"error": f"Can't be reached: {e}"}
     ct = (h.get("Content-Type") or "").lower() if h else ""
@@ -8865,9 +8866,9 @@ def favicon_lookup(raw: str, allow_private: bool = False, timeout: float = 10.0)
     if st == 200 and ("html" in ct or b"<html" in body[:2000].lower()):
         icon = site_intel(body.decode("utf-8", "replace"), url).get("icon") or urllib.parse.urljoin(url, "/favicon.ico")
         st, h, body, e = _wc_fetch(icon, allow_private, timeout, verify=False, limit=1000000)
-        if e: return {"error": f"A favicon nem érhető el: {e}"}
+        if e: return {"error": f"The favicon cannot be reached: {e}"}
     if st != 200 or not body or b"<html" in body[:500].lower():
-        return {"error": f"Nincs favicon ezen a címen (HTTP {st})."}
+        return {"error": f"There is no favicon at this address (HTTP {st})."}
     return dict(favicon_hash(body), url=icon)
 
 
@@ -8891,10 +8892,10 @@ def email_check(addr: str) -> dict:
     import hashlib
     a = (addr or "").strip().strip("<>").strip()
     m = re.fullmatch(r"([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64})@([A-Za-z0-9.-]{1,253})", a)
-    if not m: return {"error": f"Érvénytelen e-mail-cím: {(addr or '')[:60]}"}
+    if not m: return {"error": f"Invalid email address: {(addr or '')[:60]}"}
     local, domain = m.group(1), normalize_domain(m.group(2))
     if not domain or ".." in local or local.startswith(".") or local.endswith("."):
-        return {"error": f"Érvénytelen e-mail-cím: {(addr or '')[:60]}"}
+        return {"error": f"Invalid email address: {(addr or '')[:60]}"}
     a = f"{local}@{domain}"
     warnings, facts = [], []
     mx = dns_query(domain, "MX")
@@ -8906,22 +8907,22 @@ def email_check(addr: str) -> dict:
             host = parts[-1].rstrip(".") if parts else ""
             if host in ("", "."): null_mx = True
             else: mx_hosts.append(host.lower())
-        if mx.get("nx"): warnings.append("A domain nem létezik (NXDOMAIN): erre a címre nem lehet levelet küldeni.")
-        elif null_mx: warnings.append("„Null MX”: a domain kifejezetten nem fogad levelet.")
+        if mx.get("nx"): warnings.append("The domain does not exist (NXDOMAIN): mail cannot be sent to this address.")
+        elif null_mx: warnings.append("\"Null MX\": the domain explicitly accepts no mail.")
         elif not mx_hosts:
             arec = dns_query(domain, "A")
-            if "error" not in arec and arec["answers"]: facts.append("Nincs MX-rekord, de van A-rekord: a levél oda menne (régi tartalék szabály).")
-            else: warnings.append("Nincs MX- és A-rekord: a cím nem fogad levelet.")
+            if "error" not in arec and arec["answers"]: facts.append("No MX record, but there is an A record: mail would go there (old fallback rule).")
+            else: warnings.append("No MX or A record: the address does not accept mail.")
     base = local.split("+")[0].lower()
     disposable = domain in DISPOSABLE_DOMAINS or any(domain.endswith("." + d) for d in DISPOSABLE_DOMAINS)
-    if disposable: warnings.append("Eldobható / álcázó e-mail-szolgáltatás: gyakori csalásnál és álfiókoknál.")
+    if disposable: warnings.append("Disposable / masking email service: common in fraud and fake accounts.")
     role = base.replace(".", "") in {r.replace("-", "") for r in ROLE_ACCOUNTS} or base in ROLE_ACCOUNTS
-    if role: facts.append("Szerepkör-cím (pl. info@, admin@): valószínűleg nem egy konkrét emberé.")
+    if role: facts.append("Role address (e.g. info@, admin@): probably not one specific person's.")
     free = domain in FREE_MAIL
-    facts.append("Ingyenes levelezőszolgáltató." if free else "Saját / céges domain: érdemes a domaint is megvizsgálni.")
-    if "+" in local: facts.append(f"Alias („+” cím): a valódi postafiók {base}@{domain}.")
+    facts.append("Free email provider." if free else "Own / company domain: worth checking the domain too.")
+    if "+" in local: facts.append(f"Alias (\"+\" address): the real mailbox is {base}@{domain}.")
     if domain in ("gmail.com", "googlemail.com") and "." in base:
-        facts.append(f"A Gmail figyelmen kívül hagyja a pontokat: ugyanaz a postafiók, mint {base.replace('.', '')}@gmail.com.")
+        facts.append(f"Gmail ignores dots: the same mailbox as {base.replace('.', '')}@gmail.com.")
     provider = None
     for key, name in (("google.com", "Google Workspace / Gmail"), ("googlemail.com", "Google"), ("outlook.com", "Microsoft 365"),
                       ("protection.outlook.com", "Microsoft 365"), ("pphosted.com", "Proofpoint"), ("mimecast", "Mimecast"),
@@ -8931,16 +8932,16 @@ def email_check(addr: str) -> dict:
     md5 = hashlib.md5(a.lower().encode()).hexdigest()
     sha256 = hashlib.sha256(a.lower().encode()).hexdigest()
     q = urllib.parse.quote(a)
-    links = [("Gravatar-profil (ha van)", f"https://gravatar.com/{md5}"),
-             ("Gravatar-kép", f"https://www.gravatar.com/avatar/{md5}?d=404&s=200"),
+    links = [("Gravatar profile (if any)", f"https://gravatar.com/{md5}"),
+             ("Gravatar image", f"https://www.gravatar.com/avatar/{md5}?d=404&s=200"),
              ("Have I Been Pwned", f"https://haveibeenpwned.com/account/{q}"),
-             ("Epieos (Google-fiók, regisztrációk)", f"https://epieos.com/?q={q}"),
-             ("Google: pontos egyezés", f"https://www.google.com/search?q=%22{q}%22"),
-             ("Bing: pontos egyezés", f"https://www.bing.com/search?q=%22{q}%22"),
+             ("Epieos (Google account, sign-ups)", f"https://epieos.com/?q={q}"),
+             ("Google: exact match", f"https://www.google.com/search?q=%22{q}%22"),
+             ("Bing: exact match", f"https://www.bing.com/search?q=%22{q}%22"),
              ("GitHub commitok", f"https://github.com/search?q={q}&type=commits"),
-             ("PGP-kulcs (keys.openpgp.org)", f"https://keys.openpgp.org/search?q={q}"),
+             ("PGP key (keys.openpgp.org)", f"https://keys.openpgp.org/search?q={q}"),
              ("Intelligence X", f"https://intelx.io/?s={q}"),
-             ("Pastebin-keresés (Google)", f"https://www.google.com/search?q=site%3Apastebin.com+%22{q}%22")]
+             ("Pastebin search (Google)", f"https://www.google.com/search?q=site%3Apastebin.com+%22{q}%22")]
     return {"address": a, "local": local, "domain": domain, "mx": mx_hosts, "null_mx": null_mx, "dns_error": dns_err,
             "deliverable": None if dns_err else bool(mx_hosts) or not warnings, "disposable": disposable, "role": role,
             "free": free, "provider": provider, "md5": md5, "sha256": sha256, "warnings": warnings, "facts": facts, "links": links}
@@ -9127,7 +9128,7 @@ def _decoders(t: str) -> List[Tuple[str, str]]:
             return None
         return d if d and sum(c.isprintable() or c in "\n\r\t" for c in d) / len(d) > 0.9 else None
     if re.fullmatch(r"[01]{8,}", compact) and len(compact) % 8 == 0:
-        d = txt(int(compact, 2).to_bytes(len(compact) // 8, "big")); d and out.append(("Bináris", d))
+        d = txt(int(compact, 2).to_bytes(len(compact) // 8, "big")); d and out.append(("Binary", d))
     if re.fullmatch(r"(?:0x)?[0-9a-fA-F]+", compact) and len(compact) % 2 == 0 and len(compact) >= 4:
         d = txt(bytes.fromhex(compact[2:] if compact[:2].lower() == "0x" else compact)); d and out.append(("Hex", d))
     if re.fullmatch(r"[A-Za-z0-9+/_-]+={0,2}", compact) and len(compact) >= 8:
@@ -9149,18 +9150,18 @@ def _decoders(t: str) -> List[Tuple[str, str]]:
     nums = re.findall(r"\d+", s)
     if nums and re.fullmatch(r"[\d\s,;.-]+", s) and len(nums) >= 3:
         v = [int(x) for x in nums]
-        if all(32 <= x < 127 or x in (9, 10, 13) for x in v): out.append(("Decimális ASCII", "".join(map(chr, v))))
+        if all(32 <= x < 127 or x in (9, 10, 13) for x in v): out.append(("Decimal ASCII", "".join(map(chr, v))))
         if all(1 <= x <= 26 for x in v): out.append(("A1Z26 (A=1 … Z=26)", "".join(chr(64 + x) for x in v)))
         if all(re.fullmatch(r"[0-7]{2,3}", x) for x in nums) and all(32 <= int(x, 8) < 127 for x in nums):
-            out.append(("Oktális", "".join(chr(int(x, 8)) for x in nums)))
+            out.append(("Octal", "".join(chr(int(x, 8)) for x in nums)))
     if re.fullmatch(r"[.\-·•_ /|\n]+", s) and re.search(r"[.·•]", s) and re.search(r"[-_]", s):
         words = re.split(r"\s*[/|]\s*|\s{2,}|\n", s.replace("·", ".").replace("•", ".").replace("_", "-"))
         dec = " ".join("".join(MORSE.get(c, "?") for c in w.split()) for w in words if w.strip())
         if dec.count("?") <= len(dec) // 4: out.append(("Morse", dec))
-    if "%" in s and re.search(r"%[0-9A-Fa-f]{2}", s): out.append(("URL-kódolás", urllib.parse.unquote(s)))
+    if "%" in s and re.search(r"%[0-9A-Fa-f]{2}", s): out.append(("URL encoding", urllib.parse.unquote(s)))
     if s and all(33 <= ord(c) <= 126 or c == " " for c in s):
         out.append(("ROT47", "".join(chr(33 + (ord(c) - 33 + 47) % 94) if c != " " else c for c in s)))
-    out.append(("Visszafelé", s[::-1]))
+    out.append(("Reversed", s[::-1]))
     return out
 
 
@@ -9211,7 +9212,7 @@ def latin_to_runes(t: str) -> str:
 def runes_info(t: str, key: str = "") -> dict:
     """Runes -> latin, prime sums; Caesar shifts, Atbash, a Vigenère key and the φ(prime) stream over the 29 runes."""
     idx = [(_RUNE_IDX[c], c) for c in t if c in _RUNE_IDX]
-    if not idx: return {"error": "Nincs benne rúna (ᚠᚢᚦᚩᚱ…). Latin szöveget a „Rúnákra” gombbal lehet átírni."}
+    if not idx: return {"error": "There are no runes in it (ᚠᚢᚦᚩᚱ…). Latin text can be converted with the \"To runes\" button."}
 
     def render(fn):
         out, k = [], 0
@@ -9226,18 +9227,18 @@ def runes_info(t: str, key: str = "") -> dict:
     wsum = [(w, sum(GEMATRIA[_RUNE_IDX[c]][2] for c in w)) for w in words][:200]
     total = sum(GEMATRIA[i][2] for i, _ in idx)
     direct = render(lambda i, k: i)
-    cands = [("Közvetlen átírás", "", direct)]
-    cands.append(("Atbash (rúna-sor megfordítva)", "", render(lambda i, k: 28 - i)))
+    cands = [("Direct transliteration", "", direct)]
+    cands.append(("Atbash (rune order reversed)", "", render(lambda i, k: 28 - i)))
     for s in range(1, 29):
-        cands.append((f"Eltolás −{s}", str(s), render(lambda i, k, s=s: i - s)))
-        cands.append((f"Atbash + eltolás {s}", str(s), render(lambda i, k, s=s: 28 - i + s)))
+        cands.append((f"Shift −{s}", str(s), render(lambda i, k, s=s: i - s)))
+        cands.append((f"Atbash + shift {s}", str(s), render(lambda i, k, s=s: 28 - i + s)))
     phi = [p - 1 for p in _primes(len(idx) + 1)]
-    cands.append(("φ(prím) folyam (−(p−1))", "", render(lambda i, k: i - phi[k])))
-    cands.append(("φ(prím) folyam (+(p−1))", "", render(lambda i, k: i + phi[k])))
+    cands.append(("φ(prime) stream (−(p−1))", "", render(lambda i, k: i - phi[k])))
+    cands.append(("φ(prime) stream (+(p−1))", "", render(lambda i, k: i + phi[k])))
     kr = [_RUNE_IDX[c] for c in latin_to_runes(key) if c in _RUNE_IDX] if key else []
     if kr:
-        cands.append((f"Vigenère kulccsal: {key}", key, render(lambda i, k: i - kr[k % len(kr)])))
-        cands.append((f"Vigenère + Atbash kulccsal: {key}", key, render(lambda i, k: 28 - i - kr[k % len(kr)])))
+        cands.append((f"Vigenère with key: {key}", key, render(lambda i, k: i - kr[k % len(kr)])))
+        cands.append((f"Vigenère + Atbash with key: {key}", key, render(lambda i, k: 28 - i - kr[k % len(kr)])))
     scored = sorted(({"method": m, "key": k, "text": x, "score": text_score(x)} for m, k, x in cands), key=lambda c: -c["score"])
     return {"runes": len(idx), "words": len(words), "sum": total, "sum_prime": _is_prime(total), "direct": direct,
             "word_sums": [{"word": w, "sum": s, "prime": _is_prime(s)} for w, s in wsum],
@@ -9254,13 +9255,13 @@ def _crc24(data: bytes) -> int:
     return crc & 0xFFFFFF
 
 
-PGP_PUBKEY = {1: "RSA", 2: "RSA (csak titkosítás)", 3: "RSA (csak aláírás)", 16: "ElGamal", 17: "DSA", 18: "ECDH", 19: "ECDSA",
+PGP_PUBKEY = {1: "RSA", 2: "RSA (encrypt only)", 3: "RSA (sign only)", 16: "ElGamal", 17: "DSA", 18: "ECDH", 19: "ECDSA",
               22: "EdDSA (Ed25519)", 25: "X25519", 27: "Ed25519"}
 PGP_HASH = {1: "MD5", 2: "SHA-1", 3: "RIPEMD-160", 8: "SHA-256", 9: "SHA-384", 10: "SHA-512", 11: "SHA-224", 12: "SHA3-256", 14: "SHA3-512"}
-PGP_TAGS = {1: "Titkosított munkamenet-kulcs (nyilvános kulccsal)", 2: "Aláírás", 3: "Titkosított munkamenet-kulcs (jelszóval)",
-            4: "Egymenetes aláírás", 5: "Titkos kulcs", 6: "Nyilvános kulcs", 7: "Titkos alkulcs", 8: "Tömörített adat",
-            9: "Titkosított adat", 11: "Szöveges adat", 13: "Felhasználó-azonosító", 14: "Nyilvános alkulcs", 17: "Felhasználói kép",
-            18: "Titkosított + integritásvédett adat", 20: "AEAD-titkosított adat"}
+PGP_TAGS = {1: "Encrypted session key (public key)", 2: "Signature", 3: "Encrypted session key (passphrase)",
+            4: "One-pass signature", 5: "Secret key", 6: "Public key", 7: "Secret subkey", 8: "Compressed data",
+            9: "Encrypted data", 11: "Literal data", 13: "User ID", 14: "Public subkey", 17: "User attribute (image)",
+            18: "Encrypted + integrity-protected data", 20: "AEAD-encrypted data"}
 
 
 def _pgp_packets(data: bytes, depth: int = 0) -> List[dict]:
@@ -9268,7 +9269,7 @@ def _pgp_packets(data: bytes, depth: int = 0) -> List[dict]:
     out, i = [], 0
     while i < len(data) and len(out) < 50:
         b = data[i]
-        if not b & 0x80: out.append({"error": f"Hibás csomagfejléc a(z) {i}. bájtnál"}); break
+        if not b & 0x80: out.append({"error": f"Invalid packet header at byte {i}"}); break
         if b & 0x40:
             tag, i = b & 0x3F, i + 1
             if i >= len(data): break
@@ -9283,7 +9284,7 @@ def _pgp_packets(data: bytes, depth: int = 0) -> List[dict]:
             if n is None: ln = len(data) - i
             else: ln, i = int.from_bytes(data[i:i + n], "big"), i + n
         body = data[i:i + ln]; i += ln
-        p = {"tag": tag, "name": PGP_TAGS.get(tag, f"Ismeretlen ({tag})"), "length": len(body)}
+        p = {"tag": tag, "name": PGP_TAGS.get(tag, f"Unknown ({tag})"), "length": len(body)}
         try:
             if tag == 2 and body and body[0] in (4, 5):
                 p.update(version=body[0], sig_type=body[1], algo=PGP_PUBKEY.get(body[2], body[2]), hash=PGP_HASH.get(body[3], body[3]))
@@ -9315,7 +9316,7 @@ def _pgp_packets(data: bytes, depth: int = 0) -> List[dict]:
             elif tag == 8 and body and depth < 3:
                 algo = body[0]
                 raw = zlib.decompress(body[1:], -15) if algo == 1 else zlib.decompress(body[1:]) if algo == 2 else None
-                p["compression"] = {0: "nincs", 1: "ZIP", 2: "ZLIB", 3: "BZip2"}.get(algo, algo)
+                p["compression"] = {0: "none", 1: "ZIP", 2: "ZLIB", 3: "BZip2"}.get(algo, algo)
                 if algo == 3:
                     import bz2; raw = bz2.decompress(body[1:])
                 if raw is not None: p["inner"] = _pgp_packets(raw[:5000000], depth + 1)
@@ -9347,7 +9348,7 @@ def pgp_parse(text: str) -> dict:
         try:
             data = base64.b64decode("".join(body))
         except (binascii.Error, ValueError):
-            blocks.append({"type": kind, "headers": headers, "error": "A base64-tartalom hibás."}); continue
+            blocks.append({"type": kind, "headers": headers, "error": "The base64 content is invalid."}); continue
         crc_ok = None
         if crc:
             try:
@@ -9355,12 +9356,12 @@ def pgp_parse(text: str) -> dict:
             except (binascii.Error, ValueError):
                 crc_ok = False
         blocks.append({"type": kind, "headers": headers, "bytes": len(data), "crc_ok": crc_ok, "packets": _pgp_packets(data)})
-    if not blocks: return {"error": "Nem találtam PGP-blokkot (-----BEGIN PGP …-----)."}
+    if not blocks: return {"error": "No PGP block found (-----BEGIN PGP …-----)."}
     ids = sorted({p.get(k) for b in blocks for p in _flat_packets(b.get("packets", [])) for k in ("issuer_key_id", "key_id", "recipient_key_id") if p.get(k)})
-    links = [(f"Kulcs keresése: {k}", f"https://keys.openpgp.org/search?q={k}") for k in ids[:6]]
-    links += [(f"Ubuntu kulcsszerver: {k}", f"https://keyserver.ubuntu.com/pks/lookup?search=0x{k}&op=index") for k in ids[:6]]
+    links = [(f"Look up key: {k}", f"https://keys.openpgp.org/search?q={k}") for k in ids[:6]]
+    links += [(f"Ubuntu key server: {k}", f"https://keyserver.ubuntu.com/pks/lookup?search=0x{k}&op=index") for k in ids[:6]]
     return {"blocks": blocks, "key_ids": ids, "links": links,
-            "note": "A kulcsazonosító alapján ellenőrizhető, ki írta alá. A Cicada 3301 minden üzenetét a 7A35090F azonosítójú kulccsal írta alá."}
+            "note": "The key ID tells you who signed it. Cicada 3301 signed all its messages with key 7A35090F."}
 
 
 def _flat_packets(ps):
@@ -9384,30 +9385,30 @@ def cipher_lab(text: str, key: str = "") -> dict:
              "frequency": [{"char": c, "count": n, "pct": round(100 * n / len(s), 1)} for c, n in freq[:26]]}
     hint = None
     if len(s) >= 40:
-        if ioc > 0.058: hint = "Az egyezési index magas (≈ természetes nyelv): egyszerű betűcsere (Caesar, Atbash, kódolás) a valószínű."
-        elif ioc < 0.045: hint = "Az egyezési index alacsony: többábécés titkosítás (Vigenère), vagy nem betűkkel kódolt adat."
+        if ioc > 0.058: hint = "The index of coincidence is high (≈ natural language): a simple substitution (Caesar, Atbash, an encoding) is likely."
+        elif ioc < 0.045: hint = "The index of coincidence is low: a polyalphabetic cipher (Vigenère), or data not encoded as letters."
     cands = []
     add = lambda m, k, x: x and x.strip() and x != t and cands.append({"method": m, "key": k, "text": x[:5000], "score": text_score(x)})
     for m, x in _decoders(t):
         add(m, "", x)
-        if cands and cands[-1]["method"] == m and m not in ("ROT47", "Visszafelé"):   # an exact decoding is strong evidence
+        if cands and cands[-1]["method"] == m and m not in ("ROT47", "Reversed"):   # an exact decoding is strong evidence
             cands[-1]["score"] = min(100.0, cands[-1]["score"] + 25)
     if s:
         for k in range(1, 26): add(f"Caesar / ROT{k}" if k != 13 else "ROT13", str(26 - k), _shift(t, k))
         add("Atbash", "", _atbash(t))
         for k, x in vigenere_crack(t):
-            add("Vigenère (kulcs kitalálva)", k.upper(), x)
-            if cands and cands[-1]["method"].startswith("Vigenère (kulcs"):     # a free key fits noise too: demand more
+            add("Vigenère (key guessed)", k.upper(), x)
+            if cands and cands[-1]["method"].startswith("Vigenère (key guessed"):     # a free key fits noise too: demand more
                 cands[-1]["score"] = round(cands[-1]["score"] * max(0.0, 1 - 3 * len(k) / len(s)), 1)
-        if key: add("Vigenère (megadott kulcs)", key, vigenere(t, key))
+        if key: add("Vigenère (given key)", key, vigenere(t, key))
     compact = re.sub(r"\s+", "", t)
     if re.fullmatch(r"[0-9a-fA-F]+", compact) and len(compact) % 2 == 0 and len(compact) >= 8:
         raw = bytes.fromhex(compact)
         for k in range(1, 256):
             x = bytes(b ^ k for b in raw)
-            if all(32 <= c < 127 or c in (9, 10, 13) for c in x): add("XOR egy bájttal", f"0x{k:02x}", x.decode())
+            if all(32 <= c < 127 or c in (9, 10, 13) for c in x): add("Single-byte XOR", f"0x{k:02x}", x.decode())
         if key:
-            kb = key.encode(); add("XOR megadott kulccsal", key, bytes(b ^ kb[i % len(kb)] for i, b in enumerate(raw)).decode("latin-1"))
+            kb = key.encode(); add("XOR with the given key", key, bytes(b ^ kb[i % len(kb)] for i, b in enumerate(raw)).decode("latin-1"))
     cands.sort(key=lambda c: -c["score"])
     seen_t = set()
     cands = [c for c in cands if not (c["text"].lower() in seen_t or seen_t.add(c["text"].lower()))]   # same result, two methods
@@ -9421,11 +9422,11 @@ def cipher_lab(text: str, key: str = "") -> dict:
 
 
 # ── Steganography: data hidden after the end of an image, in metadata, inside other files, in the lowest bits ──
-_EMBEDDED = ((b"PK\x03\x04", "ZIP-archívum"), (b"Rar!\x1a\x07", "RAR-archívum"), (b"7z\xbc\xaf\x27\x1c", "7-Zip archívum"),
-             (b"%PDF-", "PDF"), (b"\x89PNG\r\n\x1a\n", "PNG-kép"), (b"\xff\xd8\xff", "JPEG-kép"), (b"GIF8", "GIF-kép"),
+_EMBEDDED = ((b"PK\x03\x04", "ZIP archive"), (b"Rar!\x1a\x07", "RAR archive"), (b"7z\xbc\xaf\x27\x1c", "7-Zip archive"),
+             (b"%PDF-", "PDF"), (b"\x89PNG\r\n\x1a\n", "PNG image"), (b"\xff\xd8\xff", "JPEG image"), (b"GIF8", "GIF image"),
              (b"\x7fELF", "ELF program (Linux)"), (b"MZ\x90\x00", "Windows program"), (b"\x1f\x8b\x08", "gzip"),
-             (b"BZh9", "bzip2"), (b"OggS", "Ogg hang"), (b"ID3", "MP3"), (b"RIFF", "RIFF (WAV/AVI/WebP)"),
-             (b"-----BEGIN PGP", "PGP-blokk"), (b"\x99\x01", "PGP nyilvános kulcs"))
+             (b"BZh9", "bzip2"), (b"OggS", "Ogg audio"), (b"ID3", "MP3"), (b"RIFF", "RIFF (WAV/AVI/WebP)"),
+             (b"-----BEGIN PGP", "PGP block"), (b"\x99\x01", "PGP public key"))
 
 
 def _png_lsb(data: bytes) -> Optional[str]:
@@ -9468,22 +9469,22 @@ def _png_lsb(data: bytes) -> Optional[str]:
 
 def stego_scan(data: bytes, name: str = "") -> dict:
     import struct, math
-    kind = next((n for sig, n in _EMBEDDED if data.startswith(sig)), "ismeretlen")
+    kind = next((n for sig, n in _EMBEDDED if data.startswith(sig)), "unknown")
     findings, texts = [], []
     end = None
     if data[:3] == b"\xff\xd8\xff":
-        kind, end = "JPEG-kép", data.rfind(b"\xff\xd9")
+        kind, end = "JPEG image", data.rfind(b"\xff\xd9")
         j = 2
         while j + 4 <= len(data) and data[j] == 0xFF:
             mk, ln = data[j + 1], struct.unpack(">H", data[j + 2:j + 4])[0]
-            if mk == 0xFE: texts.append(("JPEG-megjegyzés (COM)", data[j + 4:j + 2 + ln].decode("utf-8", "replace")))
+            if mk == 0xFE: texts.append(("JPEG comment (COM)", data[j + 4:j + 2 + ln].decode("utf-8", "replace")))
             if mk == 0xDA: break
             j += 2 + ln
         end = data.find(b"\xff\xd9", j) if j < len(data) else end
         if end != -1: end += 2
-        findings.append("JPEG: a Cicada 3301 az OutGuess programmal rejtett üzenetet a képekbe. Próbáld: outguess -r kep.jpg ki.txt")
+        findings.append("JPEG: Cicada 3301 hid messages in images with OutGuess. Try: outguess -r image.jpg out.txt")
     elif data[:8] == b"\x89PNG\r\n\x1a\n":
-        kind, i, chunks = "PNG-kép", 8, []
+        kind, i, chunks = "PNG image", 8, []
         while i + 8 <= len(data):
             ln = struct.unpack(">I", data[i:i + 4])[0]; typ = data[i + 4:i + 8].decode("latin-1"); body = data[i + 8:i + 8 + ln]
             chunks.append(typ)
@@ -9492,37 +9493,37 @@ def stego_scan(data: bytes, name: str = "") -> dict:
                 if typ == "zTXt":
                     import zlib
                     try: v = zlib.decompress(v[1:])
-                    except zlib.error: v = "(nem kicsomagolható)".encode()
+                    except zlib.error: v = "(cannot be unpacked)".encode()
                 elif typ == "iTXt": v = v[2:].split(b"\x00", 2)[-1]
                 texts.append((f"PNG {typ}: {k.decode('latin-1')}", v.decode("utf-8", "replace")[:3000]))
             i += 12 + ln
             if typ == "IEND": end = i; break
         odd = sorted({c for c in chunks if c not in ("IHDR", "PLTE", "IDAT", "IEND", "tEXt", "iTXt", "zTXt", "pHYs", "gAMA", "cHRM",
                                                      "sRGB", "iCCP", "bKGD", "tIME", "tRNS", "sBIT", "eXIf")})
-        if odd: findings.append("Szokatlan PNG-blokkok: " + ", ".join(odd))
+        if odd: findings.append("Unusual PNG chunks: " + ", ".join(odd))
         lsb = _png_lsb(data)
-        if lsb: texts.append(("Rejtett szöveg a legalsó biteken (LSB, RGB)", lsb))
+        if lsb: texts.append(("Hidden text in the lowest bits (LSB, RGB)", lsb))
     elif data[:4] == b"GIF8":
-        kind, end = "GIF-kép", data.rfind(b"\x3b") + 1
+        kind, end = "GIF image", data.rfind(b"\x3b") + 1
     elif data[:5] == b"%PDF-":
         kind = "PDF"; e = data.rfind(b"%%EOF"); end = e + 5 if e != -1 else None
     trailing = b""
     if end and 0 < end < len(data):
         trailing = data[end:]
         if trailing.strip(b"\x00\r\n \t"):
-            findings.append(f"{len(trailing)} bájt adat van a fájl vége UTÁN (a {end}. bájttól): ide gyakran rejtenek üzenetet vagy archívumot.")
+            findings.append(f"{len(trailing)} bytes of data AFTER the end of the file (from byte {end}): messages or archives are often hidden here.")
     embedded = []
     for sig, n in _EMBEDDED:
         start = 1
         while len(embedded) < 20:
             k = data.find(sig, start)
             if k == -1: break
-            if not (n == "JPEG-kép" and kind == "JPEG-kép" and k < 64):
+            if not (n == "JPEG image" and kind == "JPEG image" and k < 64):
                 embedded.append({"offset": k, "type": n})
             start = k + 1
     embedded.sort(key=lambda e: e["offset"])
-    if any(e["type"] in ("ZIP-archívum", "RAR-archívum", "7-Zip archívum") for e in embedded):
-        findings.append("Archívum van beágyazva: nevezd át .zip-re (vagy: unzip / 7z x), és nézd meg, mi van benne.")
+    if any(e["type"] in ("ZIP archive", "RAR archive", "7-Zip archive") for e in embedded):
+        findings.append("An archive is embedded: rename the file to .zip (or use unzip / 7z x) and look inside.")
     strings = [m.group(0).decode() for m in re.finditer(rb"[\x20-\x7e]{8,}", data[:5000000])]
     interesting = [x for x in strings if re.search(r"(?i)https?://|\.onion|@|pgp|key|secret|password|flag\{|cicada|3301|liber|[A-Za-z0-9+/]{24,}={0,2}$", x)]
     freq = [0] * 256
@@ -9531,51 +9532,51 @@ def stego_scan(data: bytes, name: str = "") -> dict:
     ent = -sum(c / n * math.log2(c / n) for c in freq if c)
     if trailing.strip(b"\x00\r\n \t"):
         tt = trailing[:4000]
-        if sum(32 <= c < 127 or c in (9, 10, 13) for c in tt) / len(tt) > 0.9: texts.append(("A fájl vége után", tt.decode("latin-1")))
+        if sum(32 <= c < 127 or c in (9, 10, 13) for c in tt) / len(tt) > 0.9: texts.append(("After the end of the file", tt.decode("latin-1")))
     return {"name": name, "size": len(data), "type": kind, "entropy": round(ent, 2), "end_offset": end,
             "trailing_bytes": len(trailing), "embedded": embedded, "texts": texts, "findings": findings,
             "interesting_strings": interesting[:40], "strings": strings[:60],
-            "tools": ["zsteg (PNG/BMP bitsíkok)", "steghide extract -sf kép.jpg", "outguess -r kép.jpg ki.txt",
-                      "binwalk -e fájl", "exiftool fájl", "stegsolve (bitsíkok kézi átnézése)"]}
+            "tools": ["zsteg (PNG/BMP bit planes)", "steghide extract -sf image.jpg", "outguess -r image.jpg out.txt",
+                      "binwalk -e file", "exiftool file", "stegsolve (look through bit planes by hand)"]}
 
 
 def _ask(text, label):
     if text is None:
-        text = prompt(label + " (0 = vissza):")
+        text = prompt(label + " (0 = back):")
         if text in ("0", ""): return None
     return text
 
 
 def action_takeover(domain: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  ALDOMAIN-ÁTVÉTEL{C.RESET} {C.GRAY}— gazdátlan CNAME-ek az összes aktív aldomainen{C.RESET}\n")
+    print(f"{C.BOLD}  SUBDOMAIN TAKEOVER{C.RESET} {C.GRAY}— dangling CNAMEs on every active subdomain{C.RESET}\n")
     domain = domain or ask_domain()
     if not domain: return None
-    info("Aldomainek a tanúsítvány-naplókból, majd mindegyik CNAME-je… (fél perc is lehet)")
+    info("Subdomains from the certificate logs, then the CNAME of each… (can take half a minute)")
     r = takeover_scan(domain)
     if "error" in r: err(r["error"]); pause(); return r
-    ok(f"{r['checked']} név ellenőrizve ({r['total_subdomains']} aldomain ismert).")
+    ok(f"{r['checked']} names checked ({r['total_subdomains']} subdomains known).")
     for v in r["vulnerable"]:
         err(f"{v['host']} → {v['service']}: {v['evidence']}")
-    if not r["vulnerable"]: ok("Nem találtam átvehető aldomaint.")
-    if r["errors"]: warn(f"{r['errors']} név ellenőrzése nem sikerült.")
+    if not r["vulnerable"]: ok("No subdomains that can be taken over were found.")
+    if r["errors"]: warn(f"{r['errors']} names could not be checked.")
     pause(); return r
 
 
 def action_tls(host: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  TLS-TANÚSÍTVÁNY{C.RESET} {C.GRAY}— kiadó, lejárat, titkosítás, ugyanazon a tanúsítványon lévő más domainek{C.RESET}\n")
+    print(f"{C.BOLD}  TLS CERTIFICATE{C.RESET} {C.GRAY}— issuer, expiry, cipher, other domains on the same certificate{C.RESET}\n")
     host = host or ask_domain()
     if not host: return None
     r = tls_info(host, allow_private=os.environ.get("OSINT_VAULT_WEBCHECK_PRIVATE") == "1")
     if "error" in r: err(r["error"]); pause(); return r
-    (ok if r["verified"] else err)("Érvényes, megbízható tanúsítvány" if r["verified"] else f"NEM megbízható: {r['verify_error']}")
-    for k, v in (("Név", r["subject"]), ("Kiadó", r["issuer"]), ("Lejárat", r["not_after"]), ("Hátralévő napok", r["days_left"]),
-                 ("Protokoll", r["version"]), ("Titkosítás", f"{r['cipher']} ({r['bits']} bit)"), ("SHA-256", r["sha256"])):
+    (ok if r["verified"] else err)("Valid, trusted certificate" if r["verified"] else f"NOT trusted: {r['verify_error']}")
+    for k, v in (("Subject", r["subject"]), ("Issuer", r["issuer"]), ("Expires", r["not_after"]), ("Days left", r["days_left"]),
+                 ("Protocol", r["version"]), ("Cipher", f"{r['cipher']} ({r['bits']} bit)"), ("SHA-256", r["sha256"])):
         if v is not None: print(f"  {C.CYAN}{k + ':':<17}{C.RESET} {v}")
-    if r["days_left"] is not None and r["days_left"] < 14: warn(f"{r['days_left']} nap múlva lejár!")
+    if r["days_left"] is not None and r["days_left"] < 14: warn(f"Expires in {r['days_left']} days!")
     if r.get("other_domains"):
-        print(f"\n  {C.BOLD}Más domainek ugyanezen a tanúsítványon ({len(r['other_domains'])}){C.RESET} {C.GRAY}— ugyanaz az üzemeltető{C.RESET}")
+        print(f"\n  {C.BOLD}Other domains on the same certificate ({len(r['other_domains'])}){C.RESET} {C.GRAY}— same operator{C.RESET}")
         for d in r["other_domains"][:50]: print("   • " + d)
     if r.get("links"): print(); print_links(r["links"])
     pause(); return r
@@ -9583,12 +9584,12 @@ def action_tls(host: Optional[str] = None):
 
 def action_favicon(url: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  FAVICON-LENYOMAT{C.RESET} {C.GRAY}— ugyanaz az ikon más szervereken (rejtett valódi IP, rokon oldalak){C.RESET}\n")
-    url = _ask(url, "Oldal vagy ikon URL")
+    print(f"{C.BOLD}  FAVICON FINGERPRINT{C.RESET} {C.GRAY}— the same icon on other servers (hidden real IP, related sites){C.RESET}\n")
+    url = _ask(url, "Page or icon URL")
     if not url: return None
     r = favicon_lookup(url, allow_private=os.environ.get("OSINT_VAULT_WEBCHECK_PRIVATE") == "1")
     if "error" in r: err(r["error"]); pause(); return r
-    ok(f"Ikon: {r['url']} ({r['size']} bájt)")
+    ok(f"Icon: {r['url']} ({r['size']} bytes)")
     print(f"  {C.CYAN}mmh3 (Shodan):{C.RESET} {r['mmh3']}\n  {C.CYAN}MD5:{C.RESET}           {r['md5']}\n")
     print_links(r["links"])
     pause(); return r
@@ -9596,13 +9597,13 @@ def action_favicon(url: Optional[str] = None):
 
 def action_emailcheck(addr: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  E-MAIL-CÍM VIZSGÁLAT{C.RESET} {C.GRAY}— létezik-e a domain, fogad-e levelet, eldobható-e, hol keress tovább{C.RESET}\n")
-    addr = _ask(addr, "E-mail-cím")
+    print(f"{C.BOLD}  EMAIL ADDRESS CHECK{C.RESET} {C.GRAY}— does the domain exist, does it take mail, is it disposable, where to look next{C.RESET}\n")
+    addr = _ask(addr, "Email address")
     if not addr: return None
     r = email_check(addr)
     if "error" in r: err(r["error"]); pause(); return r
-    print(f"  {C.CYAN}Cím:{C.RESET}        {r['address']}")
-    print(f"  {C.CYAN}Levelezés:{C.RESET}  {', '.join(r['mx']) or '–'}" + (f"  ({r['provider']})" if r["provider"] else ""))
+    print(f"  {C.CYAN}Address:{C.RESET}    {r['address']}")
+    print(f"  {C.CYAN}Mail:{C.RESET}       {', '.join(r['mx']) or '–'}" + (f"  ({r['provider']})" if r["provider"] else ""))
     for w in r["warnings"]: warn(w)
     for f in r["facts"]: info(f)
     if r["dns_error"]: warn("DNS: " + r["dns_error"])
@@ -9613,17 +9614,17 @@ def action_emailcheck(addr: Optional[str] = None):
 
 def action_puzzle(text: Optional[str] = None, key: str = ""):
     header()
-    print(f"{C.BOLD}  REJTVÉNY-LABOR{C.RESET} {C.GRAY}— Cicada 3301 stílus: kódolások, Caesar, Atbash, Vigenère, XOR, rúnák, PGP{C.RESET}\n")
-    text = _ask(text, "Titkosított szöveg")
+    print(f"{C.BOLD}  PUZZLE LAB{C.RESET} {C.GRAY}— Cicada 3301 style: encodings, Caesar, Atbash, Vigenère, XOR, runes, PGP{C.RESET}\n")
+    text = _ask(text, "Encrypted text")
     if not text: return None
     r = cipher_lab(text, key)
     st = r["stats"]
-    print(f"  {C.CYAN}Hossz:{C.RESET} {st['length']}  {C.CYAN}betű:{C.RESET} {st['letters']}  {C.CYAN}egyezési index:{C.RESET} {st['ioc']}"
-          f"  {C.CYAN}entrópia:{C.RESET} {st['entropy']} bit")
-    if st["frequency"]: print(f"  {C.CYAN}Gyakoriság:{C.RESET} " + " ".join(f"{f['char']}:{f['pct']}%" for f in st["frequency"][:12]))
+    print(f"  {C.CYAN}Length:{C.RESET} {st['length']}  {C.CYAN}letters:{C.RESET} {st['letters']}  {C.CYAN}index of coincidence:{C.RESET} {st['ioc']}"
+          f"  {C.CYAN}entropy:{C.RESET} {st['entropy']} bits")
+    if st["frequency"]: print(f"  {C.CYAN}Frequency:{C.RESET} " + " ".join(f"{f['char']}:{f['pct']}%" for f in st["frequency"][:12]))
     if r["hint"]: info(r["hint"])
     print()
-    if r["best"]: ok(f"Legvalószínűbb: {r['best']['method']}" + (f" (kulcs: {r['best']['key']})" if r["best"]["key"] else "")); print("   " + r["best"]["text"][:2000]); print()
+    if r["best"]: ok(f"Most likely: {r['best']['method']}" + (f" (key: {r['best']['key']})" if r["best"]["key"] else "")); print("   " + r["best"]["text"][:2000]); print()
     for c in r["candidates"][:8]:
         print(f"  {C.YELLOW}{c['score']:>5}{C.RESET} {c['method']}" + (f" [{c['key']}]" if c["key"] else "") + f": {C.GRAY}{c['text'][:90]}{C.RESET}")
     if r["runes"] and "error" not in r["runes"]: print(); _print_runes(r["runes"])
@@ -9632,36 +9633,36 @@ def action_puzzle(text: Optional[str] = None, key: str = ""):
 
 
 def _print_runes(r):
-    ok(f"{r['runes']} rúna, {r['words']} szó · prímösszeg: {r['sum']}" + (" (PRÍM!)" if r["sum_prime"] else ""))
-    print(f"  {C.CYAN}Átírás:{C.RESET} {r['direct'][:1000]}")
+    ok(f"{r['runes']} runes, {r['words']} words · prime sum: {r['sum']}" + (" (PRIME!)" if r["sum_prime"] else ""))
+    print(f"  {C.CYAN}Transliteration:{C.RESET} {r['direct'][:1000]}")
     pr = [w for w in r["word_sums"] if w["prime"]]
-    if pr: info("Prím összegű szavak: " + ", ".join(f"{w['word']}={w['sum']}" for w in pr[:20]))
+    if pr: info("Words with a prime sum: " + ", ".join(f"{w['word']}={w['sum']}" for w in pr[:20]))
     for c in r["candidates"][:6]:
         print(f"  {C.YELLOW}{c['score']:>5}{C.RESET} {c['method']}: {C.GRAY}{c['text'][:90]}{C.RESET}")
 
 
 def _print_pgp(r):
     for b in r["blocks"]:
-        ok(f"PGP {b['type']}" + (f" · {b['bytes']} bájt" if "bytes" in b else "") +
-           ("" if b.get("crc_ok") is None else " · CRC24 " + ("rendben" if b["crc_ok"] else "HIBÁS (módosították?)")))
+        ok(f"PGP {b['type']}" + (f" · {b['bytes']} bytes" if "bytes" in b else "") +
+           ("" if b.get("crc_ok") is None else " · CRC24 " + ("OK" if b["crc_ok"] else "WRONG (was it changed?)")))
         for h in b.get("headers", []): print(f"   {C.GRAY}{h}{C.RESET}")
-        if "signed_text" in b: print(f"   {C.CYAN}Aláírt szöveg:{C.RESET} {b['signed_text'][:500]}")
+        if "signed_text" in b: print(f"   {C.CYAN}Signed text:{C.RESET} {b['signed_text'][:500]}")
         for p in _flat_packets(b.get("packets", [])):
             extra = " ".join(f"{k}={p[k]}" for k in ("algo", "hash", "created", "issuer_key_id", "key_id", "fingerprint", "user_id",
                                                        "recipient_key_id", "bits", "compression", "filename") if p.get(k) not in (None, ""))
             print(f"   • {p.get('name', p.get('error'))} {C.GRAY}{extra}{C.RESET}")
             if p.get("text"): print("     " + p["text"][:500])
-    if r["key_ids"]: info("Kulcsazonosítók: " + ", ".join(r["key_ids"]))
+    if r["key_ids"]: info("Key IDs: " + ", ".join(r["key_ids"]))
     info(r["note"])
 
 
 def action_runes(text: Optional[str] = None, key: str = ""):
     header()
-    print(f"{C.BOLD}  RÚNÁK (GEMATRIA PRIMUS){C.RESET} {C.GRAY}— a Liber Primus ábécéje: rúna ↔ latin, prímszámok, eltolások{C.RESET}\n")
-    text = _ask(text, "Rúnák vagy latin szöveg")
+    print(f"{C.BOLD}  RUNES (GEMATRIA PRIMUS){C.RESET} {C.GRAY}— the Liber Primus alphabet: rune ↔ Latin, primes, shifts{C.RESET}\n")
+    text = _ask(text, "Runes or Latin text")
     if not text: return None
     if not any(c in _RUNE_IDX for c in text):
-        rr = latin_to_runes(text); ok("Rúnákkal: " + rr); text = rr
+        rr = latin_to_runes(text); ok("In runes: " + rr); text = rr
     r = runes_info(text, key)
     if "error" in r: err(r["error"])
     else: _print_runes(r)
@@ -9670,9 +9671,9 @@ def action_runes(text: Optional[str] = None, key: str = ""):
 
 def action_pgp(text: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  PGP-ELEMZŐ{C.RESET} {C.GRAY}— ki írta alá, mikor, milyen kulccsal; aláírt szöveg, kulcs ujjlenyomata{C.RESET}\n")
+    print(f"{C.BOLD}  PGP ANALYZER{C.RESET} {C.GRAY}— who signed it, when, with which key; signed text, key fingerprint{C.RESET}\n")
     if text is None:
-        path = prompt("PGP-blokkot tartalmazó fájl (0 = vissza):")
+        path = prompt("File with a PGP block (0 = back):")
         if path in ("0", ""): return None
         try:
             with open(os.path.expanduser(path), encoding="utf-8", errors="replace") as f: text = f.read(5000000)
@@ -9686,50 +9687,50 @@ def action_pgp(text: Optional[str] = None):
 
 def action_stego(path: Optional[str] = None):
     header()
-    print(f"{C.BOLD}  SZTEGANOGRÁFIA{C.RESET} {C.GRAY}— rejtett adat képben / fájlban: a vége után, metaadatban, beágyazva, alsó biteken{C.RESET}\n")
-    path = _ask(path, "Fájl")
+    print(f"{C.BOLD}  STEGANOGRAPHY{C.RESET} {C.GRAY}— hidden data in an image / file: after the end, in metadata, embedded, in the low bits{C.RESET}\n")
+    path = _ask(path, "File")
     if not path: return None
     try:
         with open(os.path.expanduser(path), "rb") as f: data = f.read(50000000)
     except OSError as e:
         err(str(e)); pause(); return None
     r = stego_scan(data, os.path.basename(path))
-    print(f"  {C.CYAN}Típus:{C.RESET} {r['type']}  {C.CYAN}méret:{C.RESET} {r['size']}  {C.CYAN}entrópia:{C.RESET} {r['entropy']} bit/bájt")
+    print(f"  {C.CYAN}Type:{C.RESET} {r['type']}  {C.CYAN}size:{C.RESET} {r['size']}  {C.CYAN}entropy:{C.RESET} {r['entropy']} bits/byte")
     for f in r["findings"]: warn(f)
-    for e in r["embedded"]: warn(f"Beágyazott {e['type']} a(z) {e['offset']}. bájtnál")
+    for e in r["embedded"]: warn(f"Embedded {e['type']} at byte {e['offset']}")
     for name, t in r["texts"]:
         ok(name + ":"); print("   " + t[:800].replace("\n", "\n   "))
     if r["interesting_strings"]:
-        print(f"\n  {C.BOLD}Érdekes szövegrészek{C.RESET}")
+        print(f"\n  {C.BOLD}Interesting text{C.RESET}")
         for x in r["interesting_strings"][:20]: print("   • " + x[:150])
-    if not (r["findings"] or r["embedded"] or r["texts"]): ok("Nem találtam egyszerűen kinyerhető rejtett adatot.")
-    print(f"\n  {C.GRAY}Mélyebb vizsgálathoz: " + " · ".join(r["tools"]) + C.RESET)
+    if not (r["findings"] or r["embedded"] or r["texts"]): ok("No easily extractable hidden data found.")
+    print(f"\n  {C.GRAY}For a deeper look: " + " · ".join(r["tools"]) + C.RESET)
     pause(); return r
 
 
 # ── system health ("doctor"): every outside source and the core functions, with automatic repair ──
 def _health_sources():
     return (
-    ("Google DNS (DNS, e-mail-biztonság)", "https://dns.google/resolve?name=example.com&type=A", None),
-    ("Cloudflare DNS (tartalék)", "https://cloudflare-dns.com/dns-query?name=example.com&type=A", {"Accept": "application/dns-json"}),
-    ("crt.sh (aldomainek)", "https://crt.sh/?q=example.com&output=json", None),
-    ("Cert Spotter (aldomainek, tartalék)", "https://api.certspotter.com/v1/issuances?domain=example.com", None),
-    ("Wayback Machine (archívum)", "https://archive.org/wayback/available?url=example.com", None),
+    ("Google DNS (DNS, email security)", "https://dns.google/resolve?name=example.com&type=A", None),
+    ("Cloudflare DNS (fallback)", "https://cloudflare-dns.com/dns-query?name=example.com&type=A", {"Accept": "application/dns-json"}),
+    ("crt.sh (subdomains)", "https://crt.sh/?q=example.com&output=json", None),
+    ("Cert Spotter (subdomains, fallback)", "https://api.certspotter.com/v1/issuances?domain=example.com", None),
+    ("Wayback Machine (archive)", "https://archive.org/wayback/available?url=example.com", None),
     ("RDAP (WHOIS)", "https://rdap.org/domain/example.com", None),
-    ("Have I Been Pwned (jelszavak)", "https://api.pwnedpasswords.com/range/00000", {"Add-Padding": "true"}),
-    ("GitHub (frissítések)", UPDATE_URL, None),
+    ("Have I Been Pwned (passwords)", "https://api.pwnedpasswords.com/range/00000", {"Add-Padding": "true"}),
+    ("GitHub (updates)", UPDATE_URL, None),
     )
 
 
 def _selftests() -> List[Tuple[str, bool]]:
     checks = (("IBAN", lambda: iban_check("DE89 3704 0044 0532 0130 00")["valid"]),
-              ("Kriptó-cím", lambda: crypto_address("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa")["valid"]),
+              ("Crypto address", lambda: crypto_address("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa")["valid"]),
               ("Favicon-hash", lambda: mmh3_32(b"hello") == 613153351),
-              ("Időbélyeg", lambda: parse_time("1700000000")["utc"].year == 2023),
-              ("Dork-ellenőrző", lambda: lint_dork("cache:x")[0][0] == "error"),
-              ("Titokkereső", lambda: bool(find_secrets("AKIAQWERTYUIOPASDFGH"))),
+              ("Timestamp", lambda: parse_time("1700000000")["utc"].year == 2023),
+              ("Dork linter", lambda: lint_dork("cache:x")[0][0] == "error"),
+              ("Secret finder", lambda: bool(find_secrets("AKIAQWERTYUIOPASDFGH"))),
               ("Web interface", lambda: web_route("/")[0] == 200 and web_route("/api/version")[0] == 200),
-              ("Koordináták", lambda: plus_code(47.4979, 19.0402) == "8FVXF2XR+53"))
+              ("Coordinates", lambda: plus_code(47.4979, 19.0402) == "8FVXF2XR+53"))
     out = []
     for name, fn in checks:
         try:
@@ -9744,7 +9745,7 @@ def system_health(network: bool = True, fix: bool = False) -> dict:
     fixed = []
     if fix:
         reset_sources(); _EXT_CACHE.clear()
-        fixed.append("Hibás forrásokat újrapróbálásra jelöltem, a gyorsítótárat ürítettem.")
+        fixed.append("Failing sources were marked for retry and the cache was cleared.")
     sources = []
     if network:
         def ping(item):
@@ -9768,15 +9769,15 @@ def system_health(network: bool = True, fix: bool = False) -> dict:
     dns_ok = [x["ok"] for x in sources[:2]]
     advice = []
     if sources and not any(x["ok"] for x in sources):
-        advice.append("Egyik külső forrás sem érhető el: nincs internet, vagy tűzfal / proxy blokkolja a kimenő HTTPS-t.")
+        advice.append("No outside source can be reached: there is no internet, or a firewall / proxy blocks outgoing HTTPS.")
     elif sources and sum(not x["ok"] for x in sources) >= 3:
         bad_hosts = ", ".join(x["host"] for x in sources if not x["ok"])
-        advice.append(f"Van internet, de több forrás nem érhető el ({bad_hosts}): valószínűleg tűzfal vagy proxy szűri ezeket "
-                      "a címeket. Engedélyezd őket, vagy próbáld később – addig a program a tartalék forrásokat és a "
-                      "legutóbbi jó választ használja.")
+        advice.append(f"There is internet, but several sources cannot be reached ({bad_hosts}): a firewall or proxy probably filters these "
+                      "addresses. Allow them, or try later – until then the program uses the fallback sources and the "
+                      "last good answer.")
     elif dns_ok and not dns_ok[0] and dns_ok[1]:
-        advice.append("A Google DNS nem érhető el, de a tartalék (Cloudflare) igen: a DNS-funkciók működnek.")
-    if not notes_ok: advice.append(f"A napló mappája nem írható: {notes_path()} (állítsd be: OSINT_VAULT_NOTES).")
+        advice.append("Google DNS cannot be reached, but the fallback (Cloudflare) can: the DNS tools work.")
+    if not notes_ok: advice.append(f"The notes folder is not writable: {notes_path()} (set OSINT_VAULT_NOTES).")
     return {"version": VERSION, "python": sys.version.split()[0], "platform": platform.system(), "sources": sources,
             "selftests": [{"name": n, "ok": o} for n, o in tests], "notes_writable": notes_ok, "fixed": fixed, "advice": advice,
             "ok": all(o for _, o in tests) and (not sources or sum(x["ok"] for x in sources) >= len(sources) - 2)}
@@ -9784,18 +9785,18 @@ def system_health(network: bool = True, fix: bool = False) -> dict:
 
 def action_doctor(fix: bool = True):
     header()
-    print(f"{C.BOLD}  RENDSZERÁLLAPOT / ORVOS{C.RESET} {C.GRAY}— külső források, belső önteszt, automatikus javítás{C.RESET}\n")
+    print(f"{C.BOLD}  SYSTEM STATUS / DOCTOR{C.RESET} {C.GRAY}— outside sources, self-tests, automatic repair{C.RESET}\n")
     r = system_health(network=True, fix=fix)
-    for f in r["fixed"]: ok("Javítva: " + f)
-    print(f"\n  {C.BOLD}Külső források{C.RESET}")
+    for f in r["fixed"]: ok("Fixed: " + f)
+    print(f"\n  {C.BOLD}Outside sources{C.RESET}")
     for x in r["sources"]:
         (ok if x["ok"] else err)(f"{x['name']:<38} {x['ms']:>5} ms" + ("" if x["ok"] else f"  – {x['error']}"))
-    print(f"\n  {C.BOLD}Belső önteszt{C.RESET}")
+    print(f"\n  {C.BOLD}Self-tests{C.RESET}")
     for t in r["selftests"]: (ok if t["ok"] else err)(t["name"])
-    (ok if r["notes_writable"] else warn)("Napló írható" if r["notes_writable"] else "A napló mappája nem írható")
+    (ok if r["notes_writable"] else warn)("Notes folder is writable" if r["notes_writable"] else "The notes folder is not writable")
     print()
     for a in r["advice"]: info(a)
-    (ok if r["ok"] else warn)("Minden rendben." if r["ok"] else "Van, ami nem működik (fent látod, mi).")
+    (ok if r["ok"] else warn)("All good." if r["ok"] else "Something is not working (see above).")
     pause()
     return r
 
@@ -9817,9 +9818,9 @@ def check_update() -> dict:
         src = body.decode("utf-8")
         compile(src, "dork.py", "exec")
     except (UnicodeDecodeError, SyntaxError, ValueError):
-        return {"error": "A letöltött fájl hibás, nem telepítem."}
+        return {"error": "The downloaded file is invalid; not installing it."}
     m = re.search(r'^VERSION = "([0-9][0-9.]{0,19})"\r?$', src, re.M)
-    if not m or "def main(" not in src: return {"error": "A letöltött fájl nem az OSINT Vault, nem telepítem."}
+    if not m or "def main(" not in src: return {"error": "The downloaded file is not OSINT Vault; not installing it."}
     try:
         with open(os.path.abspath(__file__), "rb") as f:
             same = f.read().replace(b"\r\n", b"\n") == body.replace(b"\r\n", b"\n")   # git on Windows: CRLF
@@ -9832,8 +9833,8 @@ def check_update() -> dict:
 def self_update(path: Optional[str] = None) -> Tuple[bool, str]:
     r = check_update()
     if "error" in r: return False, r["error"]
-    if r["status"] == "same": return True, f"Naprakész (v{VERSION})."
-    if r["status"] == "older": return False, f"A GitHubon lévő v{r['remote']} régebbi, mint a tiéd (v{VERSION}): nem írom felül."
+    if r["status"] == "same": return True, f"Up to date (v{VERSION})."
+    if r["status"] == "older": return False, f"v{r['remote']} on GitHub is older than yours (v{VERSION}): not overwriting."
     path = path or os.path.abspath(__file__)
     try:
         shutil.copy2(path, path + ".bak")
@@ -9841,20 +9842,20 @@ def self_update(path: Optional[str] = None) -> Tuple[bool, str]:
         with open(tmp, "wb") as f: f.write(r["code"])
         os.replace(tmp, path)
     except OSError as e:
-        return False, f"Nem tudom felülírni ({e.strerror or e}). Dockerben a szerver magától frissül."
-    return True, f"Frissítve: v{VERSION} → v{r['remote']}. Indítsd újra a programot. (Előző verzió: {os.path.basename(path)}.bak)"
+        return False, f"Cannot overwrite it ({e.strerror or e}). In Docker the server updates itself."
+    return True, f"Updated: v{VERSION} → v{r['remote']}. Restart the program. (Previous version: {os.path.basename(path)}.bak)"
 
 
 def action_update():
     header()
-    print(f"{C.BOLD}  FRISSÍTÉS{C.RESET} {C.GRAY}— a legújabb, minden tesztet teljesítő verzió a GitHubról{C.RESET}\n")
+    print(f"{C.BOLD}  UPDATE{C.RESET} {C.GRAY}— the latest version from GitHub that passes every test{C.RESET}\n")
     print(f"  {C.GRAY}Checking…{C.RESET}")
     r = check_update()
     if "error" in r: err(r["error"]); pause(); return
-    if r["status"] == "same": ok(f"Naprakész (v{VERSION})."); pause(); return
-    if r["status"] == "older": info(f"A GitHubon v{r['remote']} van, a tiéd v{VERSION}: nincs mit frissíteni."); pause(); return
-    info(f"Új verzió érhető el: v{VERSION} → v{r['remote']}")
-    if CLI_MODE or prompt("Telepítsem? (i/n):").lower().startswith("i"):
+    if r["status"] == "same": ok(f"Up to date (v{VERSION})."); pause(); return
+    if r["status"] == "older": info(f"GitHub has v{r['remote']}, yours is v{VERSION}: nothing to update."); pause(); return
+    info(f"A new version is available: v{VERSION} → v{r['remote']}")
+    if CLI_MODE or prompt("Install it? (y/n):").lower().startswith("y"):
         done, msg = self_update()
         (ok if done else err)(msg)
     pause()
@@ -9909,7 +9910,7 @@ uiApply(uiLoad());
   --mono:ui-monospace,"SF Mono","JetBrains Mono",Consolas,"Liberation Mono",monospace;
   color-scheme:dark;
 }
-/* ── themes (Beállítások → Megjelenés). Default: dark ── */
+/* ── themes (Appearance). Default: dark ── */
 html[data-theme=black]{--bg:#000;--surface:#0a0d11;--surface-2:#11161c;--code-bg:#06080b;--line:#1a222c;--line-strong:#27323f}
 html[data-theme=dim]{--bg:#1d232b;--surface:#252c35;--surface-2:#2b333d;--code-bg:#20262e;--line:#353e4a;--line-strong:#46515f;
   --text:#d5dde6;--mute:#9aa7b6;--faint:#75818f}
@@ -10458,7 +10459,7 @@ html[data-theme=light] .globe-stage::before,html[data-theme=sepia] .globe-stage:
   .sec-head h2{font-size:20px}
   .list{grid-template-columns:1fr}
 }
-/* ── animations (off: Megjelenés → „Animációk kikapcsolása”, or the system's reduce-motion setting) ── */
+/* ── animations (off: Appearance → reduce motion, or the system's reduce-motion setting) ── */
 @keyframes fadeUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
 @keyframes popIn{from{opacity:0;transform:translateY(10px) scale(.97)}to{opacity:1;transform:none}}
 @keyframes glow{0%,100%{transform:translate(0,0) scale(1);opacity:.6}50%{transform:translate(24px,-8px) scale(1.12);opacity:1}}
@@ -11304,7 +11305,7 @@ nav.side button:hover{padding-left:16px}
   <div id="np-out"></div>
 
   <div class="cat np-head"><svg class="i"><use href="#i-globe"/></svg>Tools that go online, and what they send</div>
-  <div class="card"><div class="dtable-wrap"><table class="dtable np-online"><thead><tr><th>Tool</th><th>Contacts</th><th>Sends</th></tr></thead><tbody><tr><td>DNS records, Email security, Email address check</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>the domain name</td></tr><tr><td>WHOIS / RDAP</td><td>rdap.org</td><td>the domain or IP address</td></tr><tr><td>Subdomains</td><td>crt.sh (fallback: api.certspotter.com)</td><td>the domain name</td></tr><tr><td>Archive</td><td>web.archive.org</td><td>the domain or URL</td></tr><tr><td>Password checker</td><td>api.pwnedpasswords.com</td><td>only the first 5 characters of the password's SHA-1 hash (k-anonymity), never the password</td></tr><tr><td>Username</td><td>raw.githubusercontent.com (WhatsMyName site list), then each listed site</td><td>the username, to each site</td></tr><tr><td>Website scanner, robots.txt, Favicon fingerprint, TLS certificate</td><td>the site you enter, directly</td><td>ordinary requests, like a browser would</td></tr><tr><td>Website scanner screenshot</td><td>s.wordpress.com (mShots), fallback image.thum.io</td><td>the page URL</td></tr><tr><td>Subdomain takeover</td><td>certificate logs and DNS (as above), then each subdomain directly</td><td>the domain; ordinary requests to its subdomains</td></tr><tr><td>Full domain report</td><td>all of the services above for one domain, plus the site itself</td><td>the domain name</td></tr><tr><td>Globe: Earthquakes layer (only when switched on)</td><td>earthquake.usgs.gov</td><td>nothing; it downloads the public feed</td></tr><tr><td>Globe: Internet outages layer (only when switched on)</td><td>api.ioda.inetintel.cc.gatech.edu</td><td>only the time window (last 24 hours)</td></tr><tr><td>Globe: Ransomware claims layer (only when switched on)</td><td>www.ransomlook.io</td><td>nothing; it downloads the public list of recent posts</td></tr><tr><td>System status (only when you press Check)</td><td>the services above, archive.org, raw.githubusercontent.com</td><td>fixed test queries about example.com</td></tr><tr><td>Self-update (command line only: --check-update / --update)</td><td>raw.githubusercontent.com (this repository)</td><td>nothing; it downloads dork.py</td></tr></tbody></table></div>
+  <div class="card"><div class="dtable-wrap"><table class="dtable np-online"><thead><tr><th>Tool</th><th>Contacts</th><th>Sends</th></tr></thead><tbody><tr><td>DNS records, Email security, Email address check</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>the domain name</td></tr><tr><td>WHOIS / RDAP</td><td>rdap.org</td><td>the domain or IP address</td></tr><tr><td>Subdomains</td><td>crt.sh (fallback: api.certspotter.com)</td><td>the domain name</td></tr><tr><td>Archive</td><td>web.archive.org</td><td>the domain or URL</td></tr><tr><td>Password checker</td><td>api.pwnedpasswords.com</td><td>only the first 5 characters of the password's SHA-1 hash (k-anonymity), never the password</td></tr><tr><td>Username</td><td>raw.githubusercontent.com (WhatsMyName site list), then each listed site</td><td>the username, to each site</td></tr><tr><td>Website scanner, robots.txt, Favicon fingerprint, TLS certificate</td><td>the site you enter, directly</td><td>ordinary requests, like a browser would</td></tr><tr><td>Website scanner screenshot</td><td>s.wordpress.com (mShots), fallback image.thum.io</td><td>the page URL</td></tr><tr><td>Subdomain takeover</td><td>certificate logs and DNS (as above), then each subdomain directly</td><td>the domain; ordinary requests to its subdomains</td></tr><tr><td>Full domain report</td><td>all of the services above for one domain, plus the site itself</td><td>the domain name</td></tr><tr><td>Globe: Earthquakes layer (only when switched on)</td><td>earthquake.usgs.gov</td><td>nothing; it downloads the public feed</td></tr><tr><td>Globe: Internet outages layer (only when switched on)</td><td>api.ioda.inetintel.cc.gatech.edu</td><td>only the time window (last 24 hours)</td></tr><tr><td>Globe: Ransomware claims layer (only when switched on)</td><td>www.ransomlook.io</td><td>nothing; it downloads the public list of recent posts</td></tr><tr><td>System status (only when you press Check)</td><td>the services above, archive.org, raw.githubusercontent.com</td><td>fixed test queries about example.com</td></tr><tr><td>Crypto balance (command line only: --crypto)</td><td>blockchain.info (Bitcoin), eth.blockscout.com (Ethereum)</td><td>the address</td></tr><tr><td>Self-update (command line only: --check-update / --update)</td><td>raw.githubusercontent.com (this repository)</td><td>nothing; it downloads dork.py</td></tr></tbody></table></div>
     <p class="desc">Nothing is sent anywhere else. The connection log above shows each of these as it happens.</p></div>
 
   <div class="cat np-head"><svg class="i"><use href="#i-lock"/></svg>Tools that never touch the network</div>
@@ -11367,7 +11368,7 @@ nav.side button:hover{padding-left:16px}
     <span class="cat">Preview</span>
     <p><b>This is what the text looks like.</b> The quick brown fox jumps over the lazy dog – 0123456789.</p>
     <p class="desc">A fainter description, like under the results.</p>
-    <p><a href="#ui">This is a link</a> · <span class="lvl magas">HIGH</span><span class="lvl közepes">MEDIUM</span><span class="lvl alacsony">LOW</span></p>
+    <p><a href="#ui">This is a link</a> · <span class="lvl high">HIGH</span><span class="lvl medium">MEDIUM</span><span class="lvl low">LOW</span></p>
   </div>
   <div class="acts"><button type="button" class="btn" id="ui-reset">Reset (dark, 100%)</button></div>
 </section>
@@ -11557,14 +11558,14 @@ async function api(path, retry = 1) {
   try { r = await fetch(path, {headers: {"Accept": "application/json"}}); }
   catch (e) {   // network blip: try once more before giving up
     if (retry > 0) { await new Promise((ok) => setTimeout(ok, 1200)); return api(path, retry - 1); }
-    throw new Error("Nem érem el a szervert. Ellenőrizd a kapcsolatot, és próbáld újra.");
+    throw new Error("Cannot reach the server. Check the connection and try again.");
   }
   finally { busy(-1); }
   if (retry > 0 && [429, 502, 503, 504].includes(r.status)) {   // overloaded or a source hiccup: one automatic retry
     await new Promise((ok) => setTimeout(ok, r.status === 429 ? 2500 : 1500));
     return api(path, retry - 1);
   }
-  const data = await r.json().catch(() => ({error: "Hibás válasz a szervertől."}));
+  const data = await r.json().catch(() => ({error: "The server sent an invalid answer."}));
   if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
   return data;
 }
@@ -11628,11 +11629,11 @@ function renderFavs() {
       search_url: SEARCH[engine()] + enc(f.dork).replace(/%20/g, "+")}));
   }
   if (!items.length) return;
-  const dl = el("a", "btn", "Letöltés (.txt)");
+  const dl = el("a", "btn", "Download (.txt)");
   dl.href = "data:text/plain;charset=utf-8," + enc(items.map((f) => f.dork).join("\n") + "\n");
-  dl.setAttribute("download", "kedvencek.txt");
-  const clr = el("button", "btn", "Összes törlése"); clr.type = "button";
-  clr.addEventListener("click", () => { if (confirm("Biztosan törlöd az összes kedvencet?")) { saveFavs([]); renderFavs(); } });
+  dl.setAttribute("download", "favourites.txt");
+  const clr = el("button", "btn", "Delete all"); clr.type = "button";
+  clr.addEventListener("click", () => { if (confirm("Delete all favourites?")) { saveFavs([]); renderFavs(); } });
   acts.append(dl, copyBtn(items.map((f) => f.dork).join("\n")), clr);
 }
 function linkCard(l) {
@@ -11699,8 +11700,8 @@ async function loadRef() {
     if (stale("ref", t)) return;
     list.replaceChildren();
     msg.className = "msg okmsg";
-    msg.textContent = q ? `${d.sections.reduce((n, s) => n + s.items.length, 0)} találat` : "";
-    if (q && !d.sections.length) { msg.className = "msg"; msg.textContent = "Nincs találat."; }
+    msg.textContent = q ? `${d.sections.reduce((n, s) => n + s.items.length, 0)} results` : "";
+    if (q && !d.sections.length) { msg.className = "msg"; msg.textContent = "No results."; }
     for (const sec of d.sections) {
       const det = el("details");
       if (q) det.open = true;
@@ -11801,30 +11802,30 @@ const IOC_URL = {
 
 // ── website check ──
 function renderIntel(i, out) {
-  out.appendChild(el("div", "cat", "Felderítés: amit az oldal magáról elárul"));
-  const kvs = [["Cím", i.title], ["Leírás", i.description], ["Motor", i.generator],
+  out.appendChild(el("div", "cat", "Recon: what the site gives away about itself"));
+  const kvs = [["Title", i.title], ["Description", i.description], ["Generator", i.generator],
                ["Email addresses", i.emails.join(", ")], ["Phone numbers", i.phones.join(", ")],
-               ["Linkek", `${i.links_internal} belső, ${i.links_external} külső`],
+               ["Links", `${i.links_internal} internal, ${i.links_external} external`],
                ["Own scripts", i.scripts.length ? `${i.scripts.length} scanned for secrets` + (i.source_maps.length ? `, ${i.source_maps.length} source map` : "") : ""]];
   if (i.tls) kvs.push(["Certificate", `${i.tls.issuer || "?"} · ${i.tls.version} ${i.tls.cipher} · expires: ${i.tls.not_after || "?"}`],
                       ["In the same certificate", i.tls.other_domains.slice(0, 30).join(", ")]);
   if (i.favicon) kvs.push(["Favicon fingerprint", `mmh3 ${i.favicon.mmh3} · md5 ${i.favicon.md5}`]);
   out.appendChild(kv(kvs));
-  if (i.social.length) links(out, "Közösségi profilok", i.social.map((x) => ({name: x.site, url: x.url})));
-  if (i.third_party.length) listCard(out, `Külső szolgáltatók (${i.third_party.length})`, i.third_party.map((x) => `${x.host} (${x.count}×)`));
-  if (i.forms.length) listCard(out, "Űrlapok", i.forms.map((f) => `${f.password ? "BELÉPÉS · " : f.upload ? "FELTÖLTÉS · " : ""}${f.method} ${f.action} – ${f.fields} mező`));
-  if (i.comments.length) listCard(out, "Árulkodó HTML-megjegyzések", i.comments, "warn");
+  if (i.social.length) links(out, "Social profiles", i.social.map((x) => ({name: x.site, url: x.url})));
+  if (i.third_party.length) listCard(out, `Third-party services (${i.third_party.length})`, i.third_party.map((x) => `${x.host} (${x.count}×)`));
+  if (i.forms.length) listCard(out, "Forms", i.forms.map((f) => `${f.password ? "LOGIN · " : f.upload ? "UPLOAD · " : ""}${f.method} ${f.action} – ${f.fields} field${f.fields === 1 ? "" : "s"}`));
+  if (i.comments.length) listCard(out, "Revealing HTML comments", i.comments, "warn");
   const more = [];
   if (i.tls && i.tls.links) i.tls.links.forEach(([name, url]) => more.push({name, url}));
-  if (i.favicon) i.favicon.links.forEach(([name, url]) => more.push({name: "Ugyanez a favicon: " + name, url}));
-  if (more.length) links(out, "Ugyanaz a szerver máshol (tanúsítvány, favicon)", more);
+  if (i.favicon) i.favicon.links.forEach(([name, url]) => more.push({name: "Same favicon: " + name, url}));
+  if (more.length) links(out, "The same server elsewhere (certificate, favicon)", more);
 }
 async function runWebcheck(ev) {
   if (ev) ev.preventDefault();
   const q = $("wc-q").value.trim(), out = $("wc-out"), msg = $("wc-msg"), go = $("wc-go"), t = ticket("wc");
   out.replaceChildren();
-  if (!q) { msg.className = "msg"; msg.textContent = "Adj meg egy címet."; return; }
-  msg.className = "msg okmsg"; msg.textContent = "Ellenőrzés folyamatban… (általában 5–20 másodperc)";
+  if (!q) { msg.className = "msg"; msg.textContent = "Enter an address."; return; }
+  msg.className = "msg okmsg"; msg.textContent = "Checking… (usually 5–20 seconds)";
   go.disabled = true;
   try {
     const d = await api(`/api/webcheck?u=${enc(q)}`);
@@ -11832,11 +11833,11 @@ async function runWebcheck(ev) {
     msg.textContent = "";
     const head = el("div", "card grade"), g = el("div", "g " + d.grade, d.grade), info = el("div");
     const n = d.findings.length, cnt = (lv) => d.findings.filter((f) => f.level === lv).length;
-    info.append(el("div", "", n ? `${n} ellenőrzött hiba` : "Nem találtam ellenőrzött hibát"),
+    info.append(el("div", "", n ? `${n} verified issue${n === 1 ? "" : "s"}` : "No verified issues found"),
                 el("div", "desc", `${d.score}/100 · ` + d.chain.map((c) => `${c.url} (${c.status})`).join(" → ")));
     head.append(g, info); out.appendChild(head);
     const rk = el("div", "card riskcard"), top = el("div", "risk-top"), lvl = d.risk >= 35 ? "high" : d.risk >= 10 ? "medium" : "low";
-    top.append(el("b", "risk-pct " + lvl, d.risk + "%"), el("span", "", `Sebezhetőség: ${d.risk_label}`));
+    top.append(el("b", "risk-pct " + lvl, d.risk + "%"), el("span", "", `Exposure: ${d.risk_label}`));
     const bar = el("div", "meter"), fill = el("i", lvl); bar.appendChild(fill);
     requestAnimationFrame(() => requestAnimationFrame(() => { fill.style.width = Math.max(2, d.risk) + "%"; }));
     const pctEl = top.firstChild, t0 = performance.now();
@@ -11844,48 +11845,48 @@ async function runWebcheck(ev) {
       const step = (now) => { const k = Math.min(1, (now - t0) / 1000); pctEl.textContent = Math.round(d.risk * (1 - Math.pow(1 - k, 3))) + "%"; if (k < 1) requestAnimationFrame(step); };
       pctEl.textContent = "0%"; requestAnimationFrame(step);
     }
-    rk.append(top, bar, el("div", "desc", `${cnt("high")} magas · ${cnt("medium")} közepes · ${cnt("low")} alacsony kockázatú hiba. A százalék az ellenőrzött hibák súlyából számol (100 − pontszám); 0% nem jelenti, hogy az oldal feltörhetetlen.`));
+    rk.append(top, bar, el("div", "desc", `${cnt("high")} high · ${cnt("medium")} medium · ${cnt("low")} low risk issues. The percentage is computed from the weight of the verified issues (100 − score); 0% does not mean the site cannot be hacked.`));
     const ra = el("div", "acts");
-    ra.append(copyBtn(`${d.final_url}\nSebezhetőség: ${d.risk}% (${d.risk_label}), értékelés: ${d.grade} (${d.score}/100)\n` +
+    ra.append(copyBtn(`${d.final_url}\nExposure: ${d.risk}% (${d.risk_label}), grade: ${d.grade} (${d.score}/100)\n` +
       d.findings.map((f) => `- [${f.level}] ${f.title}`).join("\n")));
     rk.appendChild(ra); out.appendChild(rk);
-    const shot = el("figure", "card shot"), cap = el("figcaption", "desc", "Képernyőkép készül… (10–30 másodperc)");
-    const img = new Image(), sk = el("div", "skel"); img.alt = "Képernyőkép: " + d.final_url; img.decoding = "async"; img.hidden = true;
+    const shot = el("figure", "card shot"), cap = el("figcaption", "desc", "Taking a screenshot… (10–30 seconds)");
+    const img = new Image(), sk = el("div", "skel"); img.alt = "Screenshot: " + d.final_url; img.decoding = "async"; img.hidden = true;
     img.addEventListener("load", () => {
-      sk.remove(); img.hidden = false; cap.textContent = "Így néz ki most az oldal. A képet egy ingyenes külső szolgáltatás (WordPress.com mShots) készíti, ezért a cím hozzájuk kerül.";
-      const dl = el("a", "btn small", "Kép letöltése"); dl.href = img.src; dl.download = "kepernyokep.jpg"; cap.append(" ", dl);
+      sk.remove(); img.hidden = false; cap.textContent = "This is how the site looks now. The image is made by a free outside service (WordPress.com mShots), so the address is sent to them.";
+      const dl = el("a", "btn small", "Download image"); dl.href = img.src; dl.download = "screenshot.jpg"; cap.append(" ", dl);
     });
-    img.addEventListener("error", () => { sk.remove(); cap.textContent = "Képernyőképet most nem sikerült készíteni (a szolgáltatás nem válaszolt vagy az oldal nem publikus)."; });
+    img.addEventListener("error", () => { sk.remove(); cap.textContent = "Could not take a screenshot now (the service did not answer, or the site is not public)."; });
     img.src = `/api/screenshot?u=${enc(d.final_url)}`;
-    shot.append(el("div", "cat", "Képernyőkép"), sk, img, cap); out.appendChild(shot);
-    if (n) out.appendChild(el("div", "cat", "Hibák"));
+    shot.append(el("div", "cat", "Screenshot"), sk, img, cap); out.appendChild(shot);
+    if (n) out.appendChild(el("div", "cat", "Issues"));
     for (const f of d.findings) {
       const c = el("div", "card finding " + f.level), title = el("div");
       title.append(el("span", "lvl " + f.level, f.level.toUpperCase()), document.createTextNode(f.title));
-      c.append(title, el("code", "", f.evidence), el("div", "desc", "Javítás: " + f.fix));
+      c.append(title, el("code", "", f.evidence), el("div", "desc", "Fix: " + f.fix));
       const a = el("div", "acts"), h = safeHref(f.url);
-      if (h) a.appendChild(extLink(h, "Megnyitás", "btn small"));
-      a.append(copyBtn(`${f.title}\n${f.evidence}\n${f.url}`), noteBtn(`Weboldal-hiba (${f.level}): ${f.title} — ${f.url}`));
+      if (h) a.appendChild(extLink(h, "Open", "btn small"));
+      a.append(copyBtn(`${f.title}\n${f.evidence}\n${f.url}`), noteBtn(`Website issue (${f.level}): ${f.title} — ${f.url}`));
       c.appendChild(a); out.appendChild(c);
     }
     if (d.passed.length) {
-      out.appendChild(el("div", "cat", "Rendben"));
+      out.appendChild(el("div", "cat", "Passed"));
       const ul = el("ul", "issues"); d.passed.forEach((x) => ul.appendChild(el("li", "ok", x)));
       const c = el("div", "card"); c.appendChild(ul); out.appendChild(c);
     }
     if (d.tech && d.tech.length) {
-      out.appendChild(el("div", "cat", "Technológiák"));
+      out.appendChild(el("div", "cat", "Technologies"));
       const c = el("div", "card"), box = el("div", "links");
       for (const x of d.tech) { const r = el("div", "lrow"); r.append(el("b", "", x.name), el("span", "meta", x.evidence)); box.appendChild(r); }
       c.appendChild(box); out.appendChild(c);
     }
     if (d.intel) renderIntel(d.intel, out);
     if (d.unknown.length) {
-      out.appendChild(el("div", "cat", "Nem ellenőrizhető"));
+      out.appendChild(el("div", "cat", "Could not be checked"));
       const ul = el("ul", "issues"); d.unknown.forEach((x) => ul.appendChild(el("li", "", x)));
       const c = el("div", "card"); c.appendChild(ul); out.appendChild(c);
     }
-    out.appendChild(el("p", "note", "Csak azt jelzi, amit a szerver válasza bizonyít. Ha valami nincs a listán, az nem garancia arra, hogy az oldal biztonságos."));
+    out.appendChild(el("p", "note", "Only what the server's answer proves is reported. Something missing from the list is no guarantee that the site is secure."));
   } catch (e) { if (!stale("wc", t)) { msg.className = "msg"; msg.textContent = e.message; } }
   finally { if (!stale("wc", t)) go.disabled = false; }
 }
@@ -11895,8 +11896,8 @@ async function lookup(key, route, ev, render) {
   if (ev) ev.preventDefault();
   const q = $(key + "-q").value.trim(), out = $(key + "-out"), msg = $(key + "-msg"), go = $(key + "-go"), t = ticket(key);
   out.replaceChildren();
-  if (!q) { msg.className = "msg"; msg.textContent = key === "emc" ? "Adj meg egy e-mail-címet." : key === "fico" ? "Adj meg egy URL-t." : "Adj meg egy domaint."; return; }
-  msg.className = "msg okmsg"; msg.textContent = "Lekérdezés… (10–40 másodperc is lehet)";
+  if (!q) { msg.className = "msg"; msg.textContent = key === "emc" ? "Enter an email address." : key === "fico" ? "Enter a URL." : "Enter a domain."; return; }
+  msg.className = "msg okmsg"; msg.textContent = "Looking up… (can take 10–40 seconds)";
   go.disabled = true;
   try {
     const d = await api(`/api/${route}?q=${enc(q)}`);
@@ -11915,12 +11916,12 @@ function row(href, text, tags, meta) {
 }
 function renderSubs(d, out) {
   const st = el("div", "stats");
-  st.append(stat(d.total, "aldomain"), stat(d.active, "érvényes tanúsítvánnyal"), stat(d.interesting, "★ érdekes"));
+  st.append(stat(d.total, "subdomains"), stat(d.active, "with a valid certificate"), stat(d.interesting, "★ interesting"));
   out.append(st, caution());
-  const a = el("div", "acts"), cp = copyBtn(d.subdomains.map((x) => x.name).join("\n")); cp.textContent = "Összes másolása";
-  a.append(cp, extLink(d.source, "Forrás: crt.sh", "btn small"), noteBtn(`Aldomainek (${d.domain}): ${d.total}, érdekes: ` + d.subdomains.filter((x) => x.interesting).map((x) => x.name).join(", ")));
+  const a = el("div", "acts"), cp = copyBtn(d.subdomains.map((x) => x.name).join("\n")); cp.textContent = "Copy all";
+  a.append(cp, extLink(d.source, "Source: crt.sh", "btn small"), noteBtn(`Subdomains (${d.domain}): ${d.total}, interesting: ` + d.subdomains.filter((x) => x.interesting).map((x) => x.name).join(", ")));
   out.appendChild(a);
-  const groups = [["★ Érdekes", d.subdomains.filter((x) => x.interesting)], ["Összes", d.subdomains]];
+  const groups = [["★ Interesting", d.subdomains.filter((x) => x.interesting)], ["All", d.subdomains]];
   for (const [title, list] of groups) {
     if (!list.length) continue;
     out.appendChild(el("div", "cat", `${title} (${list.length})`));
@@ -11928,69 +11929,69 @@ function renderSubs(d, out) {
     for (const x of list.slice(0, 1500)) {
       const tags = [];
       if (x.interesting) tags.push(["warn", "★ " + x.interesting]);
-      tags.push(x.active ? ["ok", "aktív"] : ["dim", "lejárt"]);
+      tags.push(x.active ? ["ok", "active"] : ["dim", "expired"]);
       if (x.wildcard) tags.push(["dim", "*."]);
       box.appendChild(row("https://" + x.name, x.name, tags, `${x.first} → ${x.last}`));
     }
     const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
   }
-  if (!d.total) out.appendChild(el("p", "note", "Nincs tanúsítvány ezzel a névvel a crt.sh-ban."));
+  if (!d.total) out.appendChild(el("p", "note", "crt.sh has no certificate with this name."));
 }
 function renderArchive(d, out) {
   const st = el("div", "stats");
-  st.append(stat(d.first ? d.first.date : "–", "első mentés"), stat(d.last ? d.last.date : "–", "utolsó mentés"), stat(d.files.length, "archivált fájl"));
+  st.append(stat(d.first ? d.first.date : "–", "first capture"), stat(d.last ? d.last.date : "–", "last capture"), stat(d.files.length, "archived files"));
   out.appendChild(st);
   const a = el("div", "acts");
   for (const [k, v] of Object.entries(d.links)) a.appendChild(extLink(v, k, "btn small"));
   out.appendChild(a);
   if (d.first || d.last) {
     const box = el("div", "links");
-    if (d.first) box.appendChild(row(d.first.url, "Első mentés", [], d.first.date));
-    if (d.last) box.appendChild(row(d.last.url, "Utolsó mentés", [], d.last.date));
+    if (d.first) box.appendChild(row(d.first.url, "First capture", [], d.first.date));
+    if (d.last) box.appendChild(row(d.last.url, "Last capture", [], d.last.date));
     for (const y of d.years) box.appendChild(row(y.url, y.year, [], y.date));
-    out.appendChild(el("div", "cat", "Mentések"));
+    out.appendChild(el("div", "cat", "Captures"));
     const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
   }
   if (d.files.length) {
-    out.appendChild(el("div", "cat", `Archivált fájlok (${d.files.length})`));
+    out.appendChild(el("div", "cat", `Archived files (${d.files.length})`));
     const box = el("div", "links");
     for (const f of d.files) box.appendChild(row(f.url, f.name, [["dim", (f.name.split(".").pop() || "").toLowerCase()]], f.date));
     const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
   }
-  if (!d.first && !d.last && !d.files.length) out.appendChild(el("p", "note", "Az archívum nem mentette ezt a címet."));
-  for (const x of d.unknown) out.appendChild(el("p", "note", "Nem sikerült: " + x));
+  if (!d.first && !d.last && !d.files.length) out.appendChild(el("p", "note", "The archive has not saved this address."));
+  for (const x of d.unknown) out.appendChild(el("p", "note", "Failed: " + x));
 }
 function renderRobots(d, out) {
   const st = el("div", "stats");
-  st.append(stat(d.rules.length, "robots.txt szabály"), stat(d.total_urls, "URL a sitemapben"),
-            stat(d.rules.filter((x) => x.interesting).length + d.interesting_urls.length, "★ érdekes"));
+  st.append(stat(d.rules.length, "robots.txt rules"), stat(d.total_urls, "URLs in the sitemap"),
+            stat(d.rules.filter((x) => x.interesting).length + d.interesting_urls.length, "★ interesting"));
   out.append(st, caution());
-  const a = el("div", "acts"); a.appendChild(extLink(d.robots_url, "robots.txt megnyitása", "btn small")); out.appendChild(a);
+  const a = el("div", "acts"); a.appendChild(extLink(d.robots_url, "Open robots.txt", "btn small")); out.appendChild(a);
   if (d.rules.length) {
-    out.appendChild(el("div", "cat", "Szabályok"));
+    out.appendChild(el("div", "cat", "Rules"));
     const box = el("div", "links");
     const sorted = d.rules.slice().sort((x, y) => (!!y.interesting) - (!!x.interesting));
     for (const x of sorted) {
-      const tags = [[x.type === "disallow" ? "warn" : "ok", x.type === "disallow" ? "tiltott" : "engedett"]];
+      const tags = [[x.type === "disallow" ? "warn" : "ok", x.type === "disallow" ? "disallowed" : "allowed"]];
       if (x.interesting) tags.unshift(["warn", "★ " + x.interesting]);
       box.appendChild(row(x.url, x.path, tags, x.agent));
     }
     const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
   }
   if (d.interesting_urls.length) {
-    out.appendChild(el("div", "cat", "★ Érdekes URL-ek a sitemapben"));
+    out.appendChild(el("div", "cat", "★ Interesting URLs in the sitemap"));
     const box = el("div", "links");
     for (const x of d.interesting_urls) box.appendChild(row(x.url, x.url, [["warn", "★ " + x.why]]));
     const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
   }
   if (d.sitemaps.length) {
-    out.appendChild(el("div", "cat", "Sitemapek"));
+    out.appendChild(el("div", "cat", "Sitemaps"));
     const box = el("div", "links");
-    for (const s of d.sitemaps) box.appendChild(row(s.url, s.url, [[s.status === 200 ? "ok" : "dim", s.status ? String(s.status) : "hiba"]], `${s.count} ${s.index ? "sitemap" : "URL"}`));
+    for (const s of d.sitemaps) box.appendChild(row(s.url, s.url, [[s.status === 200 ? "ok" : "dim", s.status ? String(s.status) : "error"]], `${s.count} ${s.index ? "sitemap" : "URL"}`));
     const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
   }
   if (d.urls.length) {
-    out.appendChild(el("div", "cat", `Sitemap URL-ek (${d.total_urls}${d.total_urls > d.urls.length ? ", első " + d.urls.length : ""})`));
+    out.appendChild(el("div", "cat", `Sitemap URLs (${d.total_urls}${d.total_urls > d.urls.length ? ", first " + d.urls.length : ""})`));
     const c = el("div", "card"); c.appendChild(linkList(d.urls, (x) => x)); out.appendChild(c);
   }
   for (const x of d.unknown) out.appendChild(el("p", "note", x));
@@ -11999,10 +12000,10 @@ function renderRobots(d, out) {
 function findingCard(f) {
   const c = el("div", "card finding " + f.level), title = el("div");
   title.append(el("span", "lvl " + f.level, f.level.toUpperCase()), document.createTextNode(f.title));
-  c.append(title, el("code", "", f.evidence), el("div", "desc", "Javítás: " + f.fix));
+  c.append(title, el("code", "", f.evidence), el("div", "desc", "Fix: " + f.fix));
   const a = el("div", "acts"), h = safeHref(f.url);
-  if (h) a.appendChild(extLink(h, "Megnyitás", "btn small"));
-  a.append(copyBtn(`${f.title}\n${f.evidence}\n${f.url}`), noteBtn(`Hiba (${f.level}): ${f.title} — ${f.evidence}`));
+  if (h) a.appendChild(extLink(h, "Open", "btn small"));
+  a.append(copyBtn(`${f.title}\n${f.evidence}\n${f.url}`), noteBtn(`Issue (${f.level}): ${f.title} — ${f.evidence}`));
   c.appendChild(a);
   return c;
 }
@@ -12014,57 +12015,57 @@ function listCard(out, title, items, cls) {
 }
 function renderDns(d, out) {
   const r = d.records, st = el("div", "stats");
-  st.append(stat(r.A.length + r.AAAA.length, "IP-cím"), stat(r.MX.length, "levelező (MX)"), stat(d.dnssec ? "igen" : "nem", "DNSSEC"));
+  st.append(stat(r.A.length + r.AAAA.length, "IP addresses"), stat(r.MX.length, "mail servers (MX)"), stat(d.dnssec ? "yes" : "no", "DNSSEC"));
   out.appendChild(st);
-  if (!d.exists) out.appendChild(el("p", "msg", "Ilyen név nincs a DNS-ben (NXDOMAIN)."));
-  const LABEL = {A: "A (IPv4)", AAAA: "AAAA (IPv6)", CNAME: "CNAME (álnév)", MX: "MX (levelezés)", NS: "NS (névszerverek)", TXT: "TXT", CAA: "CAA (ki adhat tanúsítványt)", SOA: "SOA"};
+  if (!d.exists) out.appendChild(el("p", "msg", "This name does not exist in DNS (NXDOMAIN)."));
+  const LABEL = {A: "A (IPv4)", AAAA: "AAAA (IPv6)", CNAME: "CNAME (alias)", MX: "MX (mail)", NS: "NS (name servers)", TXT: "TXT", CAA: "CAA (who may issue certificates)", SOA: "SOA"};
   for (const [t, vals] of Object.entries(r)) {
     if (!vals.length) continue;
     out.appendChild(el("div", "cat", `${LABEL[t] || t} (${vals.length})`));
     const box = el("div", "links");
     for (const v of vals) {
-      if (t === "A" || t === "AAAA") box.appendChild(row("https://bgp.he.net/ip/" + v, v, [], "hálózat ↗"));
+      if (t === "A" || t === "AAAA") box.appendChild(row("https://bgp.he.net/ip/" + v, v, [], "network ↗"));
       else box.appendChild(el("div", "lrow", v));
     }
     const c = el("div", "card"); c.appendChild(box);
     const a = el("div", "acts"); a.appendChild(copyBtn(vals.join("\n"))); c.appendChild(a);
     out.appendChild(c);
   }
-  for (const x of d.errors) out.appendChild(el("p", "note", "Nem sikerült: " + x));
+  for (const x of d.errors) out.appendChild(el("p", "note", "Failed: " + x));
 }
 function renderMail(d, out) {
   const st = el("div", "stats");
-  st.append(stat(d.spf.length ? "van" : "nincs", "SPF"), stat(d.dmarc.length ? "van" : "nincs", "DMARC"), stat(d.dkim.length, "DKIM-kulcs"));
+  st.append(stat(d.spf.length ? "yes" : "none", "SPF"), stat(d.dmarc.length ? "yes" : "none", "DMARC"), stat(d.dkim.length, "DKIM keys"));
   out.appendChild(st);
   const box = el("div", "links");
-  box.append(el("div", "lrow", "MX: " + (d.mx.join(", ") || "nincs (nem fogad levelet)")),
-             el("div", "lrow", "SPF: " + (d.spf.join(" | ") || "nincs")),
-             el("div", "lrow", "DMARC: " + (d.dmarc.join(" | ") || "nincs") + (d.dmarc_at ? ` (${d.dmarc_at})` : "")));
+  box.append(el("div", "lrow", "MX: " + (d.mx.join(", ") || "none (does not accept mail)")),
+             el("div", "lrow", "SPF: " + (d.spf.join(" | ") || "none")),
+             el("div", "lrow", "DMARC: " + (d.dmarc.join(" | ") || "none") + (d.dmarc_at ? ` (${d.dmarc_at})` : "")));
   for (const k of d.dkim) box.appendChild(el("div", "lrow", `DKIM ${k.selector}: ${k.record}`));
   const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
-  if (d.findings.length) out.appendChild(el("div", "cat", "Hibák"));
+  if (d.findings.length) out.appendChild(el("div", "cat", "Issues"));
   d.findings.forEach((f) => out.appendChild(findingCard(f)));
-  listCard(out, "Rendben", d.passed, "ok");
-  listCard(out, "Nem sikerült", d.unknown);
-  if (!d.dkim.length) out.appendChild(el("p", "note", `DKIM-kulcsot a ${d.dkim_checked.length} szokásos szelektorral nem találtam – ettől még lehet egyedi néven.`));
+  listCard(out, "Passed", d.passed, "ok");
+  listCard(out, "Failed", d.unknown);
+  if (!d.dkim.length) out.appendChild(el("p", "note", `No DKIM key found with the ${d.dkim_checked.length} usual selectors; one may still exist under a custom name.`));
 }
 function renderWhois(d, out) {
   for (const n of d.notes) out.appendChild(el("p", "msg", "⚠ " + n.text));
   const st = el("div", "stats");
   if (d.kind === "domain") {
-    st.append(stat(d.events.registration || "–", "regisztrálva"), stat(d.events.expiration || "–", "lejár"),
-              stat(d.age_days != null ? d.age_days + " nap" : "–", "kor"));
+    st.append(stat(d.events.registration || "–", "registered"), stat(d.events.expiration || "–", "expires"),
+              stat(d.age_days != null ? d.age_days + " days" : "–", "age"));
   } else {
-    st.append(stat(d.country || "–", "ország"), stat(d.cidrs.length ? d.cidrs[0] : (d.range || "–"), "hálózat"), stat(d.handle || "–", "azonosító"));
+    st.append(stat(d.country || "–", "country"), stat(d.cidrs.length ? d.cidrs[0] : (d.range || "–"), "network"), stat(d.handle || "–", "handle"));
   }
   out.appendChild(st);
-  const rows = [["Név", d.name], ["Regisztrátor", d.registrar], ["Tulajdonos", d.registrant], ["Visszaélés-bejelentés", d.abuse],
-    ["Utolsó módosítás", d.events["last changed"]], ["Tartomány", d.range], ["CIDR", (d.cidrs || []).join(", ")],
-    ["Névszerverek", d.nameservers.join(", ")], ["Állapot", d.status.join(", ")]];
+  const rows = [["Name", d.name], ["Registrar", d.registrar], ["Registrant", d.registrant], ["Abuse contact", d.abuse],
+    ["Last changed", d.events["last changed"]], ["Range", d.range], ["CIDR", (d.cidrs || []).join(", ")],
+    ["Name servers", d.nameservers.join(", ")], ["Status", d.status.join(", ")]];
   const box = el("div", "links");
   for (const [k, v] of rows) if (v) { const r = el("div", "lrow"); r.append(el("b", "", k + ":"), el("span", "", v)); box.appendChild(r); }
   const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
-  const a = el("div", "acts"); a.appendChild(extLink(d.source, "Forrás: RDAP", "btn small"));
+  const a = el("div", "acts"); a.appendChild(extLink(d.source, "Source: RDAP", "btn small"));
   a.appendChild(noteBtn(`WHOIS ${d.query}: ` + rows.filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join("; ")));
   out.appendChild(a);
 }
@@ -12072,11 +12073,11 @@ async function lookupWhois(ev) {   // RDAP 404 still offers links
   if (ev) ev.preventDefault();
   const q = $("whois-q").value.trim(), out = $("whois-out"), msg = $("whois-msg"), go = $("whois-go"), t = ticket("whois");
   out.replaceChildren();
-  if (!q) { msg.className = "msg"; msg.textContent = "Adj meg egy domaint vagy IP-címet."; return; }
-  msg.className = "msg okmsg"; msg.textContent = "Lekérdezés…"; go.disabled = true;
+  if (!q) { msg.className = "msg"; msg.textContent = "Enter a domain or an IP address."; return; }
+  msg.className = "msg okmsg"; msg.textContent = "Looking up…"; go.disabled = true;
   try {
     const r = await fetch(`/api/whois?q=${enc(q)}`, {headers: {"Accept": "application/json"}});
-    const d = await r.json().catch(() => ({error: "Hibás válasz a szervertől."}));
+    const d = await r.json().catch(() => ({error: "The server sent an invalid answer."}));
     if (stale("whois", t)) return;
     if (!r.ok) {
       msg.className = "msg"; msg.textContent = d.error || ("HTTP " + r.status);
@@ -12091,20 +12092,20 @@ async function lookupWhois(ev) {   // RDAP 404 still offers links
 // ── password: same rules as password_strength() in Python ──
 const COMMON_PW = new Set(__COMMON_PW__), KB_ROWS = ["qwertyuiop", "qwertzuiop", "asdfghjkl", "yxcvbnm", "zxcvbnm", "1234567890", "azertyuiop"];
 function fmtDur(s) {
-  for (const [lim, div, unit] of [[1, 0, "azonnal"], [60, 1, "másodperc"], [3600, 60, "perc"], [86400, 3600, "óra"], [86400 * 365, 86400, "nap"], [86400 * 365 * 1000, 86400 * 365, "év"]])
+  for (const [lim, div, unit] of [[1, 0, "instantly"], [60, 1, "seconds"], [3600, 60, "minutes"], [86400, 3600, "hours"], [86400 * 365, 86400, "days"], [86400 * 365 * 1000, 86400 * 365, "years"]])
     if (s < lim) return div ? `${(s / div).toFixed(0)} ${unit}` : unit;
-  return "több mint ezer év";
+  return "more than a thousand years";
 }
 function pwStrength(pw) {
-  if (!pw) return {bits: 0, score: 0, label: "üres", crack: "azonnal", notes: []};
+  if (!pw) return {bits: 0, score: 0, label: "empty", crack: "instantly", notes: []};
   const cps = [...pw], low = pw.toLowerCase(), lowc = [...low];
   const pool = (/[a-z]/.test(pw) ? 26 : 0) + (/[A-Z]/.test(pw) ? 26 : 0) + (/[0-9]/.test(pw) ? 10 : 0) +
     (/[\x20-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/.test(pw) ? 33 : 0) + (/[^\x00-\x7f]/.test(pw) ? 100 : 0);
   const per = Math.log2(Math.max(pool, 2)), notes = [];
   let bits = cps.length * per;
-  if (COMMON_PW.has(low)) return {bits: 1, score: 0, label: "nagyon gyenge", crack: "azonnal", notes: ["A leggyakoribb jelszavak egyike: a támadók ezzel kezdik."]};
+  if (COMMON_PW.has(low)) return {bits: 1, score: 0, label: "very weak", crack: "instantly", notes: ["One of the most common passwords: attackers try these first."]};
   const words = [...COMMON_PW].filter((w) => [...w].length >= 4 && low.includes(w)).sort((a, b) => [...b].length - [...a].length);
-  if (words.length) { bits -= [...words[0]].length * per - Math.log2(COMMON_PW.size); notes.push(`Gyakori jelszót / szót tartalmaz: „${words[0]}”.`); }
+  if (words.length) { bits -= [...words[0]].length * per - Math.log2(COMMON_PW.size); notes.push(`Contains a common password or word: "${words[0]}".`); }
   let seq = 0;
   for (let i = 2; i < lowc.length; i++) {
     const a = lowc[i - 2].codePointAt(0), b = lowc[i - 1].codePointAt(0), c = lowc[i].codePointAt(0);
@@ -12114,13 +12115,13 @@ function pwStrength(pw) {
     const t = r.slice(i, i + 3);
     if (low.includes(t) || low.includes([...t].reverse().join(""))) seq++;
   }
-  if (seq) { bits -= seq * per; notes.push("Sorozatot vagy ismétlést tartalmaz (abc, 123, qwe, aaa)."); }
-  if (/(19|20)\d\d/.test(pw)) { bits -= 4 * per - Math.log2(150); notes.push("Évszámot tartalmaz (könnyen kitalálható, pl. születési év)."); }
-  if (cps.length < 12) notes.push("12 karakternél rövidebb.");
-  if (pool <= 36 && cps.length < 16) notes.push("Kevés karaktertípus: keverj kis- és nagybetűt, számot, jelet – vagy legyen hosszabb.");
+  if (seq) { bits -= seq * per; notes.push("Contains a sequence or repetition (abc, 123, qwe, aaa)."); }
+  if (/(19|20)\d\d/.test(pw)) { bits -= 4 * per - Math.log2(150); notes.push("Contains a year (easy to guess, e.g. a year of birth)."); }
+  if (cps.length < 12) notes.push("Shorter than 12 characters.");
+  if (pool <= 36 && cps.length < 16) notes.push("Few kinds of characters: mix lower and upper case, digits and symbols, or make it longer.");
   bits = Math.max(bits, 1);
   const score = bits < 28 ? 0 : bits < 36 ? 1 : bits < 60 ? 2 : bits < 80 ? 3 : 4;
-  return {bits: Math.round(bits * 10) / 10, score, label: ["nagyon gyenge", "gyenge", "medium", "erős", "nagyon erős"][score],
+  return {bits: Math.round(bits * 10) / 10, score, label: ["very weak", "weak", "medium", "strong", "very strong"][score],
           crack: fmtDur(2 ** bits / 2 / 1e10), notes};
 }
 function renderPw() {
@@ -12129,15 +12130,15 @@ function renderPw() {
   if (!pw) return;
   const r = pwStrength(pw);
   const st = el("div", "stats");
-  st.append(stat(r.label, "erősség"), stat(r.bits, "bit"), stat(r.crack, "feltörés (10 milliárd/s)"));
+  st.append(stat(r.label, "strength"), stat(r.bits, "bits"), stat(r.crack, "to crack (10 billion/s)"));
   const bar = el("div", "meter"); bar.dataset.score = r.score; bar.appendChild(el("span"));
   out.append(st, bar);
-  if (r.notes.length) listCard(out, "Miért?", r.notes, r.score < 2 ? "error" : "warn");
+  if (r.notes.length) listCard(out, "Why?", r.notes, r.score < 2 ? "error" : "warn");
 }
 async function checkPwned() {
   const pw = $("pw-q").value, msg = $("pw-msg"), t = ticket("pw");
-  if (!pw) { msg.className = "msg"; msg.textContent = "Írj be egy jelszót."; return; }
-  if (!crypto.subtle) { msg.className = "msg"; msg.textContent = "A böngésző csak HTTPS-en vagy localhoston engedi a SHA-1 számítást."; return; }
+  if (!pw) { msg.className = "msg"; msg.textContent = "Type a password."; return; }
+  if (!crypto.subtle) { msg.className = "msg"; msg.textContent = "The browser allows SHA-1 hashing only over HTTPS or on localhost."; return; }
   msg.className = "msg okmsg"; msg.textContent = "Checking…";
   try {
     const h = hex(await crypto.subtle.digest("SHA-1", new TextEncoder().encode(pw))).toUpperCase();
@@ -12145,8 +12146,8 @@ async function checkPwned() {
     if (stale("pw", t)) return;
     const n = d.suffixes[h.slice(5)] || 0;
     msg.className = n ? "msg" : "msg okmsg";
-    msg.textContent = n ? `Ez a jelszó ${n.toLocaleString("hu-HU")} alkalommal szerepel kiszivárgott adatbázisokban. Ne használd!`
-                        : "Nem szerepel ismert adatszivárgásban (Have I Been Pwned). Csak az SHA-1 első 5 karaktere ment ki.";
+    msg.textContent = n ? `This password appears ${n.toLocaleString("en-US")} times in leaked databases. Do not use it!`
+                        : "Not found in known breaches (Have I Been Pwned). Only the first 5 characters of the SHA-1 hash were sent.";
   } catch (e) { if (!stale("pw", t)) { msg.className = "msg"; msg.textContent = e.message; } }
 }
 function kv(pairs) {
@@ -12161,23 +12162,23 @@ function links(out, title, list) {
 }
 function renderMh(d, out) {
   const a = d.auth, st = el("div", "stats");
-  st.append(stat(a.spf || "?", "SPF"), stat(a.dkim || "?", "DKIM"), stat(a.dmarc || "?", "DMARC"), stat(d.hops.length, "ugrás"));
-  out.append(st, kv([["Feladó", d.from], ["Címzett", d.to], ["Tárgy", d.subject], ["Dátum", d.date], ["Return-Path", d.return_path],
-                     ["Reply-To", d.reply_to], ["Message-ID", d.message_id], ["Levelezőprogram", d.mailer], ["DKIM domain", d.dkim_domain],
-                     ["Küldő IP", d.sender_ip || "(nem található)"]]));
-  if (d.warnings.length) listCard(out, "Gyanús jelek", d.warnings, "warn");
-  else out.appendChild(el("p", "msg okmsg", "Nem találtam adathalászatra utaló jelet a fejlécben."));
+  st.append(stat(a.spf || "?", "SPF"), stat(a.dkim || "?", "DKIM"), stat(a.dmarc || "?", "DMARC"), stat(d.hops.length, "hops"));
+  out.append(st, kv([["From", d.from], ["To", d.to], ["Subject", d.subject], ["Date", d.date], ["Return-Path", d.return_path],
+                     ["Reply-To", d.reply_to], ["Message-ID", d.message_id], ["Mail client", d.mailer], ["DKIM domain", d.dkim_domain],
+                     ["Sender IP", d.sender_ip || "(not found)"]]));
+  if (d.warnings.length) listCard(out, "Suspicious signs", d.warnings, "warn");
+  else out.appendChild(el("p", "msg okmsg", "No signs of phishing found in the header."));
   if (d.hops.length) {
-    out.appendChild(el("div", "cat", "Útvonal (az elsőtől)"));
+    out.appendChild(el("div", "cat", "Route (from the first hop)"));
     const c = el("div", "card");
     d.hops.forEach((h, i) => c.appendChild(row(null, `${i + 1}. ${h.from || "?"} → ${h.by || "?"}`, h.ip ? [["", h.ip]] : [],
       (h.date || "") + (h.delay !== null && h.delay !== undefined ? ` (+${Math.round(h.delay)} s)` : ""))));
     out.appendChild(c);
   }
   const acts = el("div", "acts");
-  if (d.sender_ip) acts.appendChild(btnTo("Küldő IP vizsgálata", "ip", d.sender_ip));
-  if (d.from_domain) acts.appendChild(btnTo("Feladó domain: e-mail-biztonság", "mailsec", d.from_domain));
-  acts.appendChild(noteBtn(`E-mail fejléc: ${d.from} | SPF=${a.spf} DKIM=${a.dkim} DMARC=${a.dmarc} | IP ${d.sender_ip || "?"} | ${d.warnings.length} gyanús jel`));
+  if (d.sender_ip) acts.appendChild(btnTo("Check the sender IP", "ip", d.sender_ip));
+  if (d.from_domain) acts.appendChild(btnTo("Sender domain: email security", "mailsec", d.from_domain));
+  acts.appendChild(noteBtn(`Email header: ${d.from} | SPF=${a.spf} DKIM=${a.dkim} DMARC=${a.dmarc} | IP ${d.sender_ip || "?"} | ${d.warnings.length} suspicious signs`));
   out.appendChild(acts);
 }
 function btnTo(text, tab, value, key) {
@@ -12190,7 +12191,7 @@ async function analyzeMh(ev) {
   if (ev) ev.preventDefault();
   const q = $("mh-q").value, out = $("mh-out"), msg = $("mh-msg"), t = ticket("mh");
   out.replaceChildren();
-  if (!q.trim()) { msg.className = "msg"; msg.textContent = "Illeszd be a fejlécet."; return; }
+  if (!q.trim()) { msg.className = "msg"; msg.textContent = "Paste the header."; return; }
   try {
     const d = await api(`/api/mailheaders?text=${enc(q.slice(0, 30000))}`);
     if (stale("mh", t)) return;
@@ -12243,55 +12244,55 @@ const renderLinks = (title) => (d, out) => links(out, title, d.links);
 
 function renderReport(d, out) {
   const k = d.key_findings, st = el("div", "stats");
-  st.append(stat(k.filter((f) => f.level === "high").length, "súlyos"), stat(k.filter((f) => f.level === "medium").length, "medium"),
-            stat(k.filter((f) => f.level === "low").length, "low"), stat(6 - Object.keys(d.errors).length + "/6", "forrás sikerült"));
+  st.append(stat(k.filter((f) => f.level === "high").length, "high"), stat(k.filter((f) => f.level === "medium").length, "medium"),
+            stat(k.filter((f) => f.level === "low").length, "low"), stat(6 - Object.keys(d.errors).length + "/6", "sources answered"));
   out.appendChild(st);
-  const a = el("div", "acts"), dl = el("a", "btn primary", "Riport letöltése (.md)");
+  const a = el("div", "acts"), dl = el("a", "btn primary", "Download report (.md)");
   dl.href = URL.createObjectURL(new Blob([d.markdown], {type: "text/markdown"}));
-  dl.download = `riport-${d.domain}-${d.generated_utc.slice(0, 10)}.md`;
-  a.append(dl, copyBtn(d.markdown), noteBtn(`Domain-riport ${d.domain}: ` + k.slice(0, 5).map((f) => `[${f.level}] ${f.title}`).join("; ")));
+  dl.download = `report-${d.domain}-${d.generated_utc.slice(0, 10)}.md`;
+  a.append(dl, copyBtn(d.markdown), noteBtn(`Domain report ${d.domain}: ` + k.slice(0, 5).map((f) => `[${f.level}] ${f.title}`).join("; ")));
   out.appendChild(a);
   if (k.length) {
-    out.appendChild(el("div", "cat", "Legfontosabb megállapítások"));
+    out.appendChild(el("div", "cat", "Key findings"));
     const c = el("div", "card"), ul = el("ul", "issues");
     k.forEach((f) => ul.appendChild(el("li", f.level === "high" ? "error" : f.level === "medium" ? "warn" : "", `[${f.source}] ${f.title}`)));
     c.appendChild(ul); out.appendChild(c);
   } else out.appendChild(el("p", "msg okmsg", "No verified issues found."));
-  for (const [kk, e] of Object.entries(d.errors)) out.appendChild(el("p", "msg", `${kk}: nem sikerült (${e})`));
-  out.appendChild(el("div", "cat", "Riport"));
+  for (const [kk, e] of Object.entries(d.errors)) out.appendChild(el("p", "msg", `${kk}: failed (${e})`));
+  out.appendChild(el("div", "cat", "Report"));
   const pre = el("pre", "report", d.markdown); out.appendChild(pre);
   const go = el("div", "acts");
-  [["DNS", "dns"], ["E-mail", "mailsec"], ["WHOIS", "whois"], ["Aldomainek", "subs"], ["Archívum", "arch"]].forEach(([t, tab]) => go.appendChild(btnTo(t + " részletesen", tab === "arch" ? "archive" : tab, d.domain, tab)));
+  [["DNS", "dns"], ["E-mail", "mailsec"], ["WHOIS", "whois"], ["Subdomains", "subs"], ["Archive", "arch"]].forEach(([t, tab]) => go.appendChild(btnTo(t + " in detail", tab === "arch" ? "archive" : tab, d.domain, tab)));
   out.appendChild(go);
 }
 function renderIdt(d, out) {
   if (!d.rows.length) { out.appendChild(el("p", "msg", "Doesn't match any platform's ID format.")); return; }
   const c = el("div", "card kv");
   for (const r of d.rows) {
-    const local = new Date(r.utc).toLocaleString("en-GB", {timeZone: "Europe/Budapest"});
-    c.append(el("div", "k", (r.match ? "✓ " : "") + r.platform), el("div", "v", `${r.utc}  ·  Budapest: ${local}`));
+    const local = new Date(r.utc).toLocaleString(undefined, {timeZoneName: "short"});
+    c.append(el("div", "k", (r.match ? "✓ " : "") + r.platform), el("div", "v", `${r.utc}  ·  your time: ${local}`));
   }
   out.append(el("p", "msg okmsg", "ID: " + d.id + (d.hint ? ` (from the link: ${d.hint})` : " – the number alone doesn't reveal the platform; look at the row it came from.")), c);
   const a = el("div", "acts"); a.appendChild(noteBtn(`ID ${d.id}: ` + d.rows.filter((r) => r.match || !d.hint).map((r) => `${r.platform} ${r.utc}`).join("; "))); out.appendChild(a);
 }
 function renderTxt(d, out) {
-  if (d.warnings.length) listCard(out, "Figyelmeztetések", d.warnings, "warn");
-  else if (!d.punycode.length) out.appendChild(el("p", "msg okmsg", "Nincs benne rejtett vagy megtévesztő karakter."));
-  if (d.hidden_tag_text) { out.appendChild(el("div", "cat", "Rejtett üzenet")); out.appendChild(el("pre", "", d.hidden_tag_text)); }
+  if (d.warnings.length) listCard(out, "Warnings", d.warnings, "warn");
+  else if (!d.punycode.length) out.appendChild(el("p", "msg okmsg", "No hidden or deceptive characters."));
+  if (d.hidden_tag_text) { out.appendChild(el("div", "cat", "Hidden message")); out.appendChild(el("pre", "", d.hidden_tag_text)); }
   if (d.invisible.length) {
-    out.appendChild(el("div", "cat", `Láthatatlan karakterek (${d.invisible_total})`));
+    out.appendChild(el("div", "cat", `Invisible characters (${d.invisible_total})`));
     const c = el("div", "card kv"); d.invisible.slice(0, 50).forEach((x) => c.append(el("div", "k", `${x.pos}. · ${x.code}`), el("div", "v", x.name))); out.appendChild(c);
   }
   if (d.mixed.length) {
-    out.appendChild(el("div", "cat", "Kevert ábécé (hasonmás betűk)"));
-    const c = el("div", "card kv"); d.mixed.forEach((x) => c.append(el("div", "k", x.word), el("div", "v", `${x.scripts.join(" + ")} · úgy néz ki, mint: ${x.looks_like}`))); out.appendChild(c);
+    out.appendChild(el("div", "cat", "Mixed scripts (look-alike letters)"));
+    const c = el("div", "card kv"); d.mixed.forEach((x) => c.append(el("div", "k", x.word), el("div", "v", `${x.scripts.join(" + ")} · looks like: ${x.looks_like}`))); out.appendChild(c);
   }
   if (d.punycode.length) {
-    out.appendChild(el("div", "cat", "Nemzetközi (punycode) domainek"));
+    out.appendChild(el("div", "cat", "International (punycode) domains"));
     const c = el("div", "card kv"); d.punycode.forEach((x) => c.append(el("div", "k", x.unicode), el("div", "v", x.ascii))); out.appendChild(c);
   }
   if (d.clean !== null) {
-    out.appendChild(el("div", "cat", "Megtisztított szöveg"));
+    out.appendChild(el("div", "cat", "Cleaned text"));
     const c = el("div", "card"); c.appendChild(el("pre", "", d.clean)); const a = el("div", "acts"); a.appendChild(copyBtn(d.clean)); c.appendChild(a); out.appendChild(c);
   }
 }
@@ -12310,123 +12311,123 @@ async function loadTxt() {
 const lk = (ls) => (ls || []).map((l) => Array.isArray(l) ? {name: l[0], url: l[1]} : l);
 function renderEmc(d, out) {
   const st = el("div", "stats");
-  st.append(stat(d.deliverable === null ? "?" : d.deliverable ? "igen" : "NEM", "fogad levelet"), stat(d.disposable ? "IGEN" : "nem", "eldobható"),
-            stat(d.role ? "igen" : "nem", "szerepkör-cím"), stat(d.free ? "ingyenes" : "saját", "szolgáltató"));
-  out.append(st, kv([["Cím", d.address], ["Levelezés (MX)", d.mx.join(", ") || "–"], ["Rendszer", d.provider], ["Gravatar MD5", d.md5], ["SHA-256", d.sha256]]));
+  st.append(stat(d.deliverable === null ? "?" : d.deliverable ? "yes" : "NO", "accepts mail"), stat(d.disposable ? "YES" : "no", "disposable"),
+            stat(d.role ? "yes" : "no", "role address"), stat(d.free ? "free" : "own", "provider"));
+  out.append(st, kv([["Address", d.address], ["Mail (MX)", d.mx.join(", ") || "–"], ["Provider", d.provider], ["Gravatar MD5", d.md5], ["SHA-256", d.sha256]]));
   if (d.dns_error) out.appendChild(el("p", "msg", "DNS: " + d.dns_error));
-  listCard(out, "Figyelmeztetések", d.warnings, "warn");
-  listCard(out, "Tények", d.facts, "");
+  listCard(out, "Warnings", d.warnings, "warn");
+  listCard(out, "Facts", d.facts, "");
   const a = el("div", "acts");
-  a.append(btnTo("Domain e-mail-biztonsága", "mailsec", d.domain), noteBtn(`E-mail ${d.address}: MX ${d.mx.join(", ") || "nincs"}; ${d.warnings.join(" ") || "nincs figyelmeztetés"}`));
+  a.append(btnTo("Email security of the domain", "mailsec", d.domain), noteBtn(`Email ${d.address}: MX ${d.mx.join(", ") || "none"}; ${d.warnings.join(" ") || "no warnings"}`));
   out.appendChild(a);
-  links(out, "Keresések", lk(d.links));
+  links(out, "Searches", lk(d.links));
 }
 function renderTko(d, out) {
   const st = el("div", "stats");
-  st.append(stat(d.vulnerable.length, "átvehető"), stat(d.checked, "ellenőrizve"), stat(d.total_subdomains, "ismert aldomain"));
+  st.append(stat(d.vulnerable.length, "can be taken over"), stat(d.checked, "checked"), stat(d.total_subdomains, "known subdomains"));
   out.appendChild(st);
-  if (d.vulnerable.length) listCard(out, "Átvehető aldomainek (bizonyítékkal)", d.vulnerable.map((v) => `${v.host} → ${v.service}: ${v.evidence}`), "error");
-  else out.appendChild(el("p", "msg okmsg", `${d.checked} név ellenőrizve: nem találtam gazdátlan aldomaint.`));
-  if (d.errors) out.appendChild(el("p", "msg", `${d.errors} név ellenőrzése nem sikerült.`));
-  listCard(out, "Ellenőrzött nevek", d.names, "");
-  const a = el("div", "acts"); a.append(noteBtn(`Aldomain-átvétel ${d.domain}: ${d.vulnerable.length} átvehető / ${d.checked}`)); out.appendChild(a);
+  if (d.vulnerable.length) listCard(out, "Subdomains that can be taken over (with evidence)", d.vulnerable.map((v) => `${v.host} → ${v.service}: ${v.evidence}`), "error");
+  else out.appendChild(el("p", "msg okmsg", `${d.checked} names checked: no dangling subdomains found.`));
+  if (d.errors) out.appendChild(el("p", "msg", `${d.errors} names could not be checked.`));
+  listCard(out, "Names checked", d.names, "");
+  const a = el("div", "acts"); a.append(noteBtn(`Subdomain takeover ${d.domain}: ${d.vulnerable.length} vulnerable / ${d.checked}`)); out.appendChild(a);
 }
 function renderTls(d, out) {
   const st = el("div", "stats");
-  st.append(stat(d.verified ? "igen" : "NEM", "megbízható"), stat(d.days_left ?? "?", "nap a lejáratig"), stat(d.version || "?", "protokoll"), stat((d.other_domains || []).length, "más domain"));
+  st.append(stat(d.verified ? "yes" : "NO", "trusted"), stat(d.days_left ?? "?", "days to expiry"), stat(d.version || "?", "protocol"), stat((d.other_domains || []).length, "other domains"));
   out.appendChild(st);
-  if (!d.verified) out.appendChild(el("p", "msg", "A tanúsítvány nem megbízható: " + d.verify_error));
-  else if (d.days_left !== null && d.days_left < 14) out.appendChild(el("p", "msg", `${d.days_left} nap múlva lejár!`));
-  out.appendChild(kv([["Név", d.subject], ["Kiadó", d.issuer], ["Érvényes", d.not_before && `${d.not_before} – ${d.not_after}`], ["Titkosítás", d.cipher && `${d.cipher} (${d.bits} bit)`], ["SHA-256", d.sha256]]));
-  listCard(out, "Más domainek ugyanezen a tanúsítványon (ugyanaz az üzemeltető)", d.other_domains || [], "");
-  listCard(out, "Minden név a tanúsítványon", d.sans || [], "");
-  links(out, "Ugyanez a tanúsítvány máshol", lk(d.links));
-  const a = el("div", "acts"); a.append(copyBtn(d.sha256 || ""), noteBtn(`TLS ${d.host}: ${d.issuer || "?"}, lejár ${d.not_after || "?"}, ${d.version}`)); out.appendChild(a);
+  if (!d.verified) out.appendChild(el("p", "msg", "The certificate is not trusted: " + d.verify_error));
+  else if (d.days_left !== null && d.days_left < 14) out.appendChild(el("p", "msg", `Expires in ${d.days_left} days!`));
+  out.appendChild(kv([["Subject", d.subject], ["Issuer", d.issuer], ["Valid", d.not_before && `${d.not_before} – ${d.not_after}`], ["Cipher", d.cipher && `${d.cipher} (${d.bits} bit)`], ["SHA-256", d.sha256]]));
+  listCard(out, "Other domains on the same certificate (same operator)", d.other_domains || [], "");
+  listCard(out, "Every name on the certificate", d.sans || [], "");
+  links(out, "The same certificate elsewhere", lk(d.links));
+  const a = el("div", "acts"); a.append(copyBtn(d.sha256 || ""), noteBtn(`TLS ${d.host}: ${d.issuer || "?"}, expires ${d.not_after || "?"}, ${d.version}`)); out.appendChild(a);
 }
 function renderFav(d, out) {
-  const st = el("div", "stats"); st.append(stat(d.mmh3, "mmh3 (Shodan)"), stat(d.size + " B", "méret")); out.appendChild(st);
+  const st = el("div", "stats"); st.append(stat(d.mmh3, "mmh3 (Shodan)"), stat(d.size + " B", "size")); out.appendChild(st);
   out.appendChild(kv([["Ikon", d.url], ["MD5", d.md5]]));
   const a = el("div", "acts"); a.append(copyBtn(String(d.mmh3)), noteBtn(`Favicon ${d.url}: mmh3 ${d.mmh3}, md5 ${d.md5}`)); out.appendChild(a);
-  links(out, "Ugyanez az ikon más szervereken", lk(d.links));
+  links(out, "The same icon on other servers", lk(d.links));
 }
 
 // ── puzzle lab ──
 function candCards(out, cands) {
   for (const c of cands) {
     const card = el("div", "card");
-    card.appendChild(el("div", "desc", `${c.score} pont · ${c.method}` + (c.key ? ` · kulcs: ${c.key}` : "")));
+    card.appendChild(el("div", "desc", `${c.score} points · ${c.method}` + (c.key ? ` · key: ${c.key}` : "")));
     card.appendChild(el("pre", "", c.text));
-    const a = el("div", "acts"); a.append(copyBtn(c.text), noteBtn(`Megfejtés (${c.method}${c.key ? ", kulcs " + c.key : ""}): ${c.text.slice(0, 300)}`)); card.appendChild(a);
+    const a = el("div", "acts"); a.append(copyBtn(c.text), noteBtn(`Solution (${c.method}${c.key ? ", key " + c.key : ""}): ${c.text.slice(0, 300)}`)); card.appendChild(a);
     out.appendChild(card);
   }
 }
 function renderRunes(r, out) {
   const st = el("div", "stats");
-  st.append(stat(r.runes, "rúna"), stat(r.words, "szó"), stat(r.sum, "prímösszeg"), stat(r.sum_prime ? "IGEN" : "nem", "az összeg prím"));
+  st.append(stat(r.runes, "runes"), stat(r.words, "words"), stat(r.sum, "prime sum"), stat(r.sum_prime ? "YES" : "no", "sum is prime"));
   out.appendChild(st);
-  if (r.input_runes) { out.appendChild(el("div", "cat", "Rúnákkal")); const c = el("div", "card"); c.append(el("pre", "runes", r.input_runes)); const a = el("div", "acts"); a.append(copyBtn(r.input_runes)); c.append(a); out.appendChild(c); }
-  out.appendChild(el("div", "cat", "Átírás latinra"));
+  if (r.input_runes) { out.appendChild(el("div", "cat", "In runes")); const c = el("div", "card"); c.append(el("pre", "runes", r.input_runes)); const a = el("div", "acts"); a.append(copyBtn(r.input_runes)); c.append(a); out.appendChild(c); }
+  out.appendChild(el("div", "cat", "Transliteration to Latin"));
   out.appendChild(el("pre", "", r.direct));
   const pr = r.word_sums.filter((w) => w.prime);
-  if (pr.length) listCard(out, "Prím összegű szavak", pr.slice(0, 30).map((w) => `${w.word} = ${w.sum}`), "ok");
-  out.appendChild(el("div", "cat", "Próbált megfejtések (legvalószínűbb elöl)"));
+  if (pr.length) listCard(out, "Words with a prime sum", pr.slice(0, 30).map((w) => `${w.word} = ${w.sum}`), "ok");
+  out.appendChild(el("div", "cat", "Attempted solutions (most likely first)"));
   candCards(out, r.candidates.slice(0, 8));
 }
 function renderPgp(d, out) {
   for (const b of d.blocks) {
     out.appendChild(el("div", "cat", "PGP " + b.type));
-    const pairs = [["Méret", b.bytes && b.bytes + " bájt"], ["CRC24", b.crc_ok === null || b.crc_ok === undefined ? null : b.crc_ok ? "rendben" : "HIBÁS – a blokkot módosították vagy sérült"], ["Fejlécek", (b.headers || []).join(" · ")]];
+    const pairs = [["Size", b.bytes && b.bytes + " bytes"], ["CRC24", b.crc_ok === null || b.crc_ok === undefined ? null : b.crc_ok ? "OK" : "WRONG – the block was changed or is damaged"], ["Headers", (b.headers || []).join(" · ")]];
     out.appendChild(kv(pairs));
-    if (b.signed_text !== undefined) { out.appendChild(el("div", "cat", "Aláírt szöveg")); out.appendChild(el("pre", "", b.signed_text)); }
+    if (b.signed_text !== undefined) { out.appendChild(el("div", "cat", "Signed text")); out.appendChild(el("pre", "", b.signed_text)); }
     if (b.error) out.appendChild(el("p", "msg", b.error));
     const flat = []; const walk = (ps) => (ps || []).forEach((p) => { flat.push(p); walk(p.inner); }); walk(b.packets);
     for (const p of flat) {
-      out.appendChild(kv([["Csomag", p.name || p.error], ["Algoritmus", p.algo], ["Hash", p.hash], ["Létrehozva", p.created], ["Aláíró kulcs", p.issuer_key_id],
-                          ["Aláíró ujjlenyomat", p.issuer_fingerprint], ["Kulcs-azonosító", p.key_id], ["Ujjlenyomat", p.fingerprint], ["Bitek", p.bits],
-                          ["Felhasználó", p.user_id], ["Címzett kulcs", p.recipient_key_id], ["Tömörítés", p.compression], ["Fájlnév", p.filename]]));
+      out.appendChild(kv([["Packet", p.name || p.error], ["Algorithm", p.algo], ["Hash", p.hash], ["Created", p.created], ["Signing key", p.issuer_key_id],
+                          ["Signer fingerprint", p.issuer_fingerprint], ["Key ID", p.key_id], ["Fingerprint", p.fingerprint], ["Bits", p.bits],
+                          ["User", p.user_id], ["Recipient key", p.recipient_key_id], ["Compression", p.compression], ["File name", p.filename]]));
       if (p.text) out.appendChild(el("pre", "", p.text));
     }
   }
   out.appendChild(el("p", "note", d.note));
-  links(out, "Kulcs keresése", lk(d.links));
+  links(out, "Look up the key", lk(d.links));
 }
 async function pzSolve(ev) {
   if (ev) ev.preventDefault();
   const q = $("pz-q").value, out = $("pz-out"), msg = $("pz-msg"), t = ticket("pz");
   out.replaceChildren(); msg.textContent = "";
-  if (!q.trim()) { msg.className = "msg"; msg.textContent = "Illeszd be a titkosított szöveget."; return; }
+  if (!q.trim()) { msg.className = "msg"; msg.textContent = "Paste the encrypted text."; return; }
   try {
     const d = await api(`/api/puzzle?text=${enc(q.slice(0, 20000))}&key=${enc($("pz-key").value.trim())}`);
     if (stale("pz", t)) return;
     const s = d.stats, st = el("div", "stats");
     if (d.best && d.best.text) {     // the answer first, highlighted; the analysis follows
       const c = el("div", "card solved");
-      c.append(el("div", "cat", "Megfejtés"), el("div", "desc", d.best.method + (d.best.key ? ` · kulcs: ${d.best.key}` : "")), el("pre", "", d.best.text));
-      const a = el("div", "acts"); a.append(copyBtn(d.best.text), noteBtn(`Megfejtés (${d.best.method}${d.best.key ? ", kulcs " + d.best.key : ""}): ${d.best.text.slice(0, 300)}`));
+      c.append(el("div", "cat", "Solution"), el("div", "desc", d.best.method + (d.best.key ? ` · key: ${d.best.key}` : "")), el("pre", "", d.best.text));
+      const a = el("div", "acts"); a.append(copyBtn(d.best.text), noteBtn(`Solution (${d.best.method}${d.best.key ? ", key " + d.best.key : ""}): ${d.best.text.slice(0, 300)}`));
       c.appendChild(a); out.appendChild(c);
     }
-    st.append(stat(s.letters, "betű"), stat(s.ioc, "egyezési index"), stat(s.entropy, "entrópia (bit)"));
+    st.append(stat(s.letters, "letters"), stat(s.ioc, "index of coincidence"), stat(s.entropy, "entropy (bits)"));
     out.appendChild(st);
     if (d.hint) out.appendChild(el("p", "note", d.hint));
-    if (d.best) { msg.className = "msg okmsg"; msg.textContent = `Legvalószínűbb: ${d.best.method}` + (d.best.key ? ` (kulcs: ${d.best.key})` : ""); }
-    else { msg.className = "msg"; msg.textContent = "Nincs egyértelmű megfejtés – nézd át a jelölteket, vagy adj meg kulcsot."; }
+    if (d.best) { msg.className = "msg okmsg"; msg.textContent = `Most likely: ${d.best.method}` + (d.best.key ? ` (key: ${d.best.key})` : ""); }
+    else { msg.className = "msg"; msg.textContent = "No clear solution: look through the candidates, or give a key."; }
     if (s.frequency.length) {
-      out.appendChild(el("div", "cat", "Betűgyakoriság"));
+      out.appendChild(el("div", "cat", "Letter frequency"));
       const c = el("div", "card freq");
       const max = s.frequency[0].pct;
       s.frequency.forEach((f) => { const r = el("div", "fbar"); const b = el("i"); b.style.width = (100 * f.pct / max) + "%"; r.append(el("b", "", f.char), b, el("span", "", f.pct + "%")); c.appendChild(r); });
       out.appendChild(c);
     }
-    if (d.runes && !d.runes.error) { out.appendChild(el("div", "cat", "Rúnák (Gematria Primus)")); renderRunes(d.runes, out); }
+    if (d.runes && !d.runes.error) { out.appendChild(el("div", "cat", "Runes (Gematria Primus)")); renderRunes(d.runes, out); }
     if (d.pgp && !d.pgp.error) renderPgp(d.pgp, out);
-    if (d.candidates.length) { out.appendChild(el("div", "cat", "Jelöltek (legvalószínűbb elöl)")); candCards(out, d.candidates); }
+    if (d.candidates.length) { out.appendChild(el("div", "cat", "Candidates (most likely first)")); candCards(out, d.candidates); }
   } catch (e) { if (!stale("pz", t)) { msg.className = "msg"; msg.textContent = e.message; } }
 }
 async function runeSolve(ev) {
   if (ev) ev.preventDefault();
   const q = $("rune-q").value, out = $("rune-out"), msg = $("rune-msg"), t = ticket("rune");
   out.replaceChildren(); msg.textContent = "";
-  if (!q.trim()) { msg.className = "msg"; msg.textContent = "Írj be rúnákat vagy latin szöveget."; return; }
+  if (!q.trim()) { msg.className = "msg"; msg.textContent = "Type runes or Latin text."; return; }
   try {
     const d = await api(`/api/runes?text=${enc(q.slice(0, 20000))}&key=${enc($("rune-key").value.trim())}`);
     if (stale("rune", t)) return;
@@ -12437,7 +12438,7 @@ async function pgpParse(ev) {
   if (ev) ev.preventDefault();
   const q = $("pgp-q").value, out = $("pgp-out"), msg = $("pgp-msg"), t = ticket("pgp");
   out.replaceChildren(); msg.textContent = "";
-  if (!q.trim()) { msg.className = "msg"; msg.textContent = "Illeszd be a PGP-blokkot."; return; }
+  if (!q.trim()) { msg.className = "msg"; msg.textContent = "Paste the PGP block."; return; }
   try {
     const d = await api(`/api/pgp?text=${enc(q.slice(0, 20000))}`);
     if (stale("pgp", t)) return;
@@ -12446,9 +12447,9 @@ async function pgpParse(ev) {
 }
 
 // steganography: runs in the browser, the file never leaves the machine
-const STG_SIGS = [["504b0304", "ZIP-archívum"], ["526172211a07", "RAR-archívum"], ["377abcaf271c", "7-Zip archívum"], ["255044462d", "PDF"],
-  ["89504e470d0a1a0a", "PNG-kép"], ["ffd8ff", "JPEG-kép"], ["47494638", "GIF-kép"], ["7f454c46", "ELF program (Linux)"], ["4d5a9000", "Windows program"],
-  ["1f8b08", "gzip"], ["425a6839", "bzip2"], ["4f676753", "Ogg hang"], ["494433", "MP3"], ["52494646", "RIFF (WAV/AVI/WebP)"], ["2d2d2d2d2d424547494e20504750", "PGP-blokk"]];
+const STG_SIGS = [["504b0304", "ZIP archive"], ["526172211a07", "RAR archive"], ["377abcaf271c", "7-Zip archive"], ["255044462d", "PDF"],
+  ["89504e470d0a1a0a", "PNG image"], ["ffd8ff", "JPEG image"], ["47494638", "GIF image"], ["7f454c46", "ELF program (Linux)"], ["4d5a9000", "Windows program"],
+  ["1f8b08", "gzip"], ["425a6839", "bzip2"], ["4f676753", "Ogg audio"], ["494433", "MP3"], ["52494646", "RIFF (WAV/AVI/WebP)"], ["2d2d2d2d2d424547494e20504750", "PGP block"]];
 const hexb = (h) => Uint8Array.from(h.match(/../g).map((x) => parseInt(x, 16)));
 function findBytes(d, sig, from) {
   outer: for (let i = from; i <= d.length - sig.length; i++) { for (let j = 0; j < sig.length; j++) if (d[i + j] !== sig[j]) continue outer; return i; }
@@ -12476,23 +12477,23 @@ async function stegoFile() {
   const f = $("stg-file").files[0], out = $("stg-out"), msg = $("stg-msg"), t = ticket("stg");
   out.replaceChildren(); msg.textContent = "";
   if (!f) return;
-  if (f.size > 50e6) { msg.className = "msg"; msg.textContent = "Legfeljebb 50 MB."; return; }
+  if (f.size > 50e6) { msg.className = "msg"; msg.textContent = "50 MB at most."; return; }
   const d = new Uint8Array(await f.arrayBuffer());
   if (stale("stg", t)) return;
   const findings = [], texts = [], starts = (h) => findBytes(d.subarray(0, h.length / 2), hexb(h), 0) === 0;
-  let type = (STG_SIGS.find(([h]) => starts(h)) || [0, "ismeretlen"])[1], end = null;
+  let type = (STG_SIGS.find(([h]) => starts(h)) || [0, "unknown"])[1], end = null;
   const dv = new DataView(d.buffer);
-  if (type === "JPEG-kép") {
+  if (type === "JPEG image") {
     let j = 2;
     while (j + 4 <= d.length && d[j] === 0xff) {
       const mk = d[j + 1], ln = dv.getUint16(j + 2);
-      if (mk === 0xfe) texts.push(["JPEG-megjegyzés (COM)", new TextDecoder().decode(d.subarray(j + 4, j + 2 + ln))]);
+      if (mk === 0xfe) texts.push(["JPEG comment (COM)", new TextDecoder().decode(d.subarray(j + 4, j + 2 + ln))]);
       if (mk === 0xda) break;
       j += 2 + ln;
     }
     const e = findBytes(d, hexb("ffd9"), j); end = e >= 0 ? e + 2 : null;
-    findings.push("JPEG: a Cicada 3301 az OutGuess programmal rejtett üzenetet a képekbe. Próbáld: outguess -r kep.jpg ki.txt");
-  } else if (type === "PNG-kép") {
+    findings.push("JPEG: Cicada 3301 hid messages in images with OutGuess. Try: outguess -r image.jpg out.txt");
+  } else if (type === "PNG image") {
     let i = 8; const chunks = [];
     while (i + 8 <= d.length) {
       const ln = dv.getUint32(i), typ = latin(d.subarray(i + 4, i + 8)), body = d.subarray(i + 8, i + 8 + ln);
@@ -12501,69 +12502,69 @@ async function stegoFile() {
         const z = body.indexOf(0), k = latin(body.subarray(0, z));
         let v = body.subarray(z + 1);
         if (typ === "iTXt") { v = v.subarray(2); for (let n = 0; n < 2; n++) v = v.subarray(v.indexOf(0) + 1); }
-        texts.push([`PNG ${typ}: ${k}`, typ === "zTXt" ? "(tömörített – a parancssori változat kibontja: --stego)" : new TextDecoder().decode(v).slice(0, 3000)]);
+        texts.push([`PNG ${typ}: ${k}`, typ === "zTXt" ? "(compressed – the command-line version unpacks it: --stego)" : new TextDecoder().decode(v).slice(0, 3000)]);
       }
       i += 12 + ln;
       if (typ === "IEND") { end = i; break; }
     }
     const known = new Set(["IHDR", "PLTE", "IDAT", "IEND", "tEXt", "iTXt", "zTXt", "pHYs", "gAMA", "cHRM", "sRGB", "iCCP", "bKGD", "tIME", "tRNS", "sBIT", "eXIf"]);
     const odd = [...new Set(chunks.filter((c) => !known.has(c)))];
-    if (odd.length) findings.push("Szokatlan PNG-blokkok: " + odd.join(", "));
+    if (odd.length) findings.push("Unusual PNG chunks: " + odd.join(", "));
     const lsb = await stegoLsb(f);
-    if (lsb) texts.push(["Rejtett szöveg a legalsó biteken (LSB, RGB)", lsb]);
-  } else if (type === "GIF-kép") { end = d.lastIndexOf(0x3b) + 1; }
+    if (lsb) texts.push(["Hidden text in the lowest bits (LSB, RGB)", lsb]);
+  } else if (type === "GIF image") { end = d.lastIndexOf(0x3b) + 1; }
   else if (type === "PDF") { const s = latin(d.subarray(Math.max(0, d.length - 4096))), k = s.lastIndexOf("%%EOF"); if (k >= 0) end = d.length - s.length + k + 5; }
   let trailing = 0;
   if (end && end < d.length) {
     const tr = d.subarray(end); trailing = tr.length;
     if (tr.some((c) => ![0, 10, 13, 32, 9].includes(c))) {
-      findings.push(`${tr.length} bájt adat van a fájl vége UTÁN (a ${end}. bájttól): ide gyakran rejtenek üzenetet vagy archívumot.`);
-      if (printable(tr.subarray(0, 4000))) texts.push(["A fájl vége után", latin(tr.subarray(0, 4000))]);
+      findings.push(`${tr.length} bytes of data AFTER the end of the file (from byte ${end}): messages or archives are often hidden here.`);
+      if (printable(tr.subarray(0, 4000))) texts.push(["After the end of the file", latin(tr.subarray(0, 4000))]);
     }
   }
   const emb = [];
   for (const [h, n] of STG_SIGS) {
     const sig = hexb(h); let from = 1;
-    while (emb.length < 20) { const k = findBytes(d, sig, from); if (k < 0) break; if (!(n === "JPEG-kép" && type === "JPEG-kép" && k < 64)) emb.push([k, n]); from = k + 1; }
+    while (emb.length < 20) { const k = findBytes(d, sig, from); if (k < 0) break; if (!(n === "JPEG image" && type === "JPEG image" && k < 64)) emb.push([k, n]); from = k + 1; }
   }
   emb.sort((a, b) => a[0] - b[0]);
-  if (emb.some(([, n]) => /archívum/.test(n))) findings.push("Archívum van beágyazva: nevezd át .zip-re (vagy: unzip / 7z x), és nézd meg, mi van benne.");
+  if (emb.some(([, n]) => /archive/.test(n))) findings.push("An archive is embedded: rename the file to .zip (or use unzip / 7z x) and look inside.");
   const strs = (latin(d.subarray(0, 5e6)).match(/[\x20-\x7e]{8,}/g) || []);
   const inter = strs.filter((x) => /https?:\/\/|\.onion|@|pgp|key|secret|password|flag\{|cicada|3301|liber|[A-Za-z0-9+/]{24,}={0,2}$/i.test(x)).slice(0, 40);
   const st = el("div", "stats");
-  st.append(stat(type, "típus"), stat(d.length.toLocaleString("hu-HU"), "bájt"), stat(trailing, "bájt a vége után"), stat(emb.length, "beágyazott"));
+  st.append(stat(type, "type"), stat(d.length.toLocaleString("en-US"), "bytes"), stat(trailing, "bytes after the end"), stat(emb.length, "embedded"));
   out.appendChild(st);
-  listCard(out, "Megállapítások", findings, "warn");
-  listCard(out, "Beágyazott fájlok", emb.map(([k, n]) => `${n} a(z) ${k}. bájtnál`), "warn");
-  for (const [n, x] of texts) { out.appendChild(el("div", "cat", n)); const c = el("div", "card"); c.appendChild(el("pre", "", x)); const a = el("div", "acts"); a.append(copyBtn(x), btnTo("Titkosítás-törőbe", "pz", x)); c.appendChild(a); out.appendChild(c); }
-  listCard(out, "Érdekes szövegrészek", inter, "");
-  if (!findings.length && !emb.length && !texts.length) msg.className = "msg okmsg", msg.textContent = "Nem találtam egyszerűen kinyerhető rejtett adatot.";
-  out.appendChild(el("p", "note", "Mélyebb vizsgálathoz: zsteg (PNG/BMP bitsíkok) · steghide extract -sf kép.jpg · outguess -r kép.jpg ki.txt · binwalk -e fájl · exiftool fájl · stegsolve"));
+  listCard(out, "Findings", findings, "warn");
+  listCard(out, "Embedded files", emb.map(([k, n]) => `${n} at byte ${k}`), "warn");
+  for (const [n, x] of texts) { out.appendChild(el("div", "cat", n)); const c = el("div", "card"); c.appendChild(el("pre", "", x)); const a = el("div", "acts"); a.append(copyBtn(x), btnTo("Send to the cipher solver", "pz", x)); c.appendChild(a); out.appendChild(c); }
+  listCard(out, "Interesting text", inter, "");
+  if (!findings.length && !emb.length && !texts.length) msg.className = "msg okmsg", msg.textContent = "No easily extractable hidden data found.";
+  out.appendChild(el("p", "note", "For a deeper look: zsteg (PNG/BMP bit planes) · steghide extract -sf image.jpg · outguess -r image.jpg out.txt · binwalk -e file · exiftool file · stegsolve"));
 }
 
 // ── system health ──
 async function healthCheck(fix) {
   const out = $("health-out"), msg = $("health-msg"), t = ticket("health");
-  out.replaceChildren(); msg.className = "msg okmsg"; msg.textContent = "Checking… (10–20 másodperc)";
+  out.replaceChildren(); msg.className = "msg okmsg"; msg.textContent = "Checking… (10–20 seconds)";
   $("health-go").disabled = $("health-fix").disabled = true;
   try {
     const d = await api("/api/health" + (fix ? "?fix=1" : ""));
     if (stale("health", t)) return;
     msg.className = d.ok ? "msg okmsg" : "msg";
-    msg.textContent = d.ok ? `Minden rendben (v${d.version}, Python ${d.python}, ${d.platform}).` : "Van, ami nem működik – lent látod, mi.";
-    listCard(out, "Javítva", d.fixed, "ok");
+    msg.textContent = d.ok ? `All good (v${d.version}, Python ${d.python}, ${d.platform}).` : "Something is not working – see below.";
+    listCard(out, "Fixed", d.fixed, "ok");
     const st = el("div", "stats");
-    st.append(stat(d.sources.filter((s) => s.ok).length + "/" + d.sources.length, "külső forrás"), stat(d.selftests.filter((s) => s.ok).length + "/" + d.selftests.length, "önteszt"));
+    st.append(stat(d.sources.filter((s) => s.ok).length + "/" + d.sources.length, "outside sources"), stat(d.selftests.filter((s) => s.ok).length + "/" + d.selftests.length, "self-tests"));
     out.appendChild(st);
-    out.appendChild(el("div", "cat", "Külső források"));
+    out.appendChild(el("div", "cat", "Outside sources"));
     const c = el("div", "card"), ul = el("ul", "issues");
-    d.sources.forEach((s) => ul.appendChild(el("li", s.ok ? "ok" : "error", `${s.name} – ${s.ok ? s.ms + " ms" : s.error}${s.resting ? " (pihenteti, később újrapróbálja)" : ""}`)));
+    d.sources.forEach((s) => ul.appendChild(el("li", s.ok ? "ok" : "error", `${s.name} – ${s.ok ? s.ms + " ms" : s.error}${s.resting ? " (resting, will retry later)" : ""}`)));
     c.appendChild(ul); out.appendChild(c);
-    out.appendChild(el("div", "cat", "Belső önteszt"));
+    out.appendChild(el("div", "cat", "Self-tests"));
     const c2 = el("div", "card"), ul2 = el("ul", "issues");
-    d.selftests.forEach((s) => ul2.appendChild(el("li", s.ok ? "ok" : "error", `${s.name}: ${s.ok ? "rendben" : "HIBA"}`)));
+    d.selftests.forEach((s) => ul2.appendChild(el("li", s.ok ? "ok" : "error", `${s.name}: ${s.ok ? "OK" : "FAILED"}`)));
     c2.appendChild(ul2); out.appendChild(c2);
-    listCard(out, "Tanácsok", d.advice, "warn");
+    listCard(out, "Advice", d.advice, "warn");
   } catch (e) { if (!stale("health", t)) { msg.className = "msg"; msg.textContent = e.message; } }
   finally { if (!stale("health", t)) $("health-go").disabled = $("health-fix").disabled = false; }
 }
@@ -13342,9 +13343,9 @@ async function evidenceFile() {
   const f = $("evid-file").files[0], out = $("evid-out"), msg = $("evid-msg"), t = ticket("evid");
   out.replaceChildren(); msg.textContent = "";
   if (!f) return;
-  if (f.size > 1024 * 1024 * 1024) { msg.className = "msg"; msg.textContent = "A fájl túl nagy (max. 1 GB)."; return; }
-  if (!crypto.subtle) { msg.className = "msg"; msg.textContent = "A böngésző csak HTTPS-en vagy localhoston engedi a SHA-számítást."; return; }
-  msg.className = "msg okmsg"; msg.textContent = "Számolás…";
+  if (f.size > 1024 * 1024 * 1024) { msg.className = "msg"; msg.textContent = "The file is too large (max. 1 GB)."; return; }
+  if (!crypto.subtle) { msg.className = "msg"; msg.textContent = "The browser allows SHA hashing only over HTTPS or on localhost."; return; }
+  msg.className = "msg okmsg"; msg.textContent = "Computing…";
   try {
     const buf = await f.arrayBuffer(), u8 = new Uint8Array(buf);
     const ex = (u8[0] === 0xff && u8[1] === 0xd8) || /^(II\*\0|MM\0\*)$/.test(String.fromCharCode(...u8.slice(0, 4))) ? parseExif(u8) : null;
@@ -13354,16 +13355,16 @@ async function evidenceFile() {
                hashes: {sha256: hex(await crypto.subtle.digest("SHA-256", buf)), sha1: hex(await crypto.subtle.digest("SHA-1", buf)), md5: md5(u8)},
                exif: ex ? ex.fields : [], gps: ex && ex.gps ? ex.gps : null};
     if (stale("evid", t)) return;
-    msg.textContent = `${f.name} · ${f.size} bájt (helyben számolva)`;
-    out.appendChild(kv([["SHA-256", m.hashes.sha256], ["SHA-1", m.hashes.sha1], ["MD5", m.hashes.md5], ["Gyűjtve (UTC)", m.collected_utc],
-                        ["Módosítva (UTC)", m.file.modified_utc], ["EXIF", m.exif.length ? m.exif.length + " mező" : "nincs"],
-                        ["GPS", m.gps ? m.gps.join(", ") : "nincs"]]));
-    const a = el("div", "acts"), dl = el("a", "btn primary", "Igazolás letöltése (.evidence.json)");
+    msg.textContent = `${f.name} · ${f.size} bytes (computed locally)`;
+    out.appendChild(kv([["SHA-256", m.hashes.sha256], ["SHA-1", m.hashes.sha1], ["MD5", m.hashes.md5], ["Collected (UTC)", m.collected_utc],
+                        ["Modified (UTC)", m.file.modified_utc], ["EXIF", m.exif.length ? m.exif.length + " fields" : "none"],
+                        ["GPS", m.gps ? m.gps.join(", ") : "none"]]));
+    const a = el("div", "acts"), dl = el("a", "btn primary", "Download proof (.evidence.json)");
     dl.href = URL.createObjectURL(new Blob([JSON.stringify(m, null, 2)], {type: "application/json"}));
     dl.download = f.name + ".evidence.json";
-    a.append(dl, copyBtn(m.hashes.sha256), noteBtn(`Bizonyíték: ${f.name} SHA-256 ${m.hashes.sha256}${m.note ? " — " + m.note : ""}`));
+    a.append(dl, copyBtn(m.hashes.sha256), noteBtn(`Evidence: ${f.name} SHA-256 ${m.hashes.sha256}${m.note ? " — " + m.note : ""}`));
     out.appendChild(a);
-    out.appendChild(el("p", "msg okmsg", "Tipp: a SHA-256-ot küldd el magadnak e-mailben vagy tedd fel nyilvánosan – így az is igazolható, hogy a fájl már ekkor létezett."));
+    out.appendChild(el("p", "msg okmsg", "Tip: email the SHA-256 to yourself or post it publicly – that also proves the file existed at this time."));
   } catch (e) { if (!stale("evid", t)) { msg.className = "msg"; msg.textContent = e.message; } }
 }
 async function evidenceVerify() {
@@ -13372,10 +13373,10 @@ async function evidenceVerify() {
   if (!f || !j) return;
   try {
     let want;
-    try { want = String(JSON.parse(await j.text()).hashes.sha256).toLowerCase(); } catch (e) { throw new Error("Nem olvasható igazolás (.evidence.json)."); }
+    try { want = String(JSON.parse(await j.text()).hashes.sha256).toLowerCase(); } catch (e) { throw new Error("Unreadable proof file (.evidence.json)."); }
     const got = hex(await crypto.subtle.digest("SHA-256", await f.arrayBuffer()));
     msg.className = got === want ? "msg okmsg" : "msg";
-    msg.textContent = got === want ? `VÁLTOZATLAN: ${f.name} – a SHA-256 egyezik az igazolással.` : `MEGVÁLTOZOTT: ${f.name} – várt ${want}, kapott ${got}.`;
+    msg.textContent = got === want ? `UNCHANGED: ${f.name} – the SHA-256 matches the proof.` : `CHANGED: ${f.name} – expected ${want}, got ${got}.`;
   } catch (e) { msg.className = "msg"; msg.textContent = e.message; }
 }
 
@@ -13391,8 +13392,8 @@ async function checkVersion() {
     if (document.hidden) { reloadOnShow = true; return; }
     if ($("update-bar")) return;
     const bar = el("div", "update-bar"); bar.id = "update-bar"; bar.setAttribute("role", "status");
-    const b = el("button", "", "Frissítés"); b.type = "button"; b.addEventListener("click", () => location.reload());
-    bar.append(el("span", "", `Új verzió érhető el (v${v.version})`), b);
+    const b = el("button", "", "Reload"); b.type = "button"; b.addEventListener("click", () => location.reload());
+    bar.append(el("span", "", `A new version is available (v${v.version})`), b);
     document.body.appendChild(bar);
   } catch (_) {}
 }
@@ -13433,12 +13434,12 @@ function notesMarkdown() {
 function renderNotes() {
   const list = $("notes-list"), acts = $("notes-acts"), msg = $("notes-msg"), all = notes();
   list.replaceChildren(); acts.replaceChildren();
-  msg.className = "msg okmsg"; msg.textContent = all.length ? `${all.length} bejegyzés` : "Még nincs bejegyzés.";
+  msg.className = "msg okmsg"; msg.textContent = all.length ? `${all.length} entr${all.length === 1 ? "y" : "ies"}` : "No entries yet.";
   if (all.length) {
     const md = notesMarkdown();
-    const dl = el("a", "btn small", "Letöltés (.md)");
+    const dl = el("a", "btn small", "Download (.md)");
     dl.href = "data:text/markdown;charset=utf-8," + encodeURIComponent(md); dl.download = "osint-log.md";
-    const cp = copyBtn(md); cp.textContent = "Összes másolása";
+    const cp = copyBtn(md); cp.textContent = "Copy all";
     const clr = el("button", "btn small", "Clear journal"); clr.type = "button";
     clr.addEventListener("click", () => {
       if (clr.dataset.sure) { saveNotes([]); renderNotes(); return; }
@@ -13451,7 +13452,7 @@ function renderNotes() {
     const i = all.length - 1 - ri, c = el("div", "card");
     const body = el("div"); body.appendChild(linkify(n.text));
     c.append(el("div", "desc", n.t), body);
-    const a = el("div", "acts"), del = el("button", "btn small", "Törlés"); del.type = "button";
+    const a = el("div", "acts"), del = el("button", "btn small", "Delete"); del.type = "button";
     del.addEventListener("click", () => { const l = notes(); l.splice(i, 1); saveNotes(l); renderNotes(); });
     a.append(copyBtn(n.text), del); c.appendChild(a);
     list.appendChild(c);
@@ -13473,7 +13474,7 @@ async function loadTime() {
 // ── EXIF (parsed in the browser, same rules as parse_exif in dork.py) ──
 const EXIF_TAGS = [[0x010E, "Description"], [0x010F, "Make"], [0x0110, "Model"], [0x0112, "Orientation"], [0x0131, "Software"],
   [0x0132, "Modified"], [0x013B, "Artist"], [0x8298, "Copyright"], [0x9003, "Taken"], [0x9004, "Digitized"],
-  [0x9010, "Időzóna"], [0x9011, "Időzóna (készítés)"], [0x829A, "Expozíció"], [0x829D, "Rekesz"], [0x8827, "ISO"],
+  [0x9010, "Time zone"], [0x9011, "Time zone (taken)"], [0x829A, "Exposure"], [0x829D, "Aperture"], [0x8827, "ISO"],
   [0x920A, "Focal length"], [0xA002, "Width (px)"], [0xA003, "Height (px)"], [0xA420, "Image ID"],
   [0xA430, "Owner"], [0xA431, "Body serial no."], [0xA433, "Lens make"], [0xA434, "Lens"]];
 const TYPE_SIZE = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8};
@@ -13570,7 +13571,7 @@ function parseExif(data) {
       fields.push(["GPS", `${fixedT(lat, 6)}, ${fixedT(lon, 6)}`]);
       if (g(6)[0] === 5 && g(6)[1].length) {
         const below = (g(5)[0] === 1 || g(5)[0] === 7) && g(5)[1][0] === 1;
-        fields.push(["Magasság", `${fmtG(rat(g(6)[1][0]) * (below ? -1 : 1))} m`]);
+        fields.push(["Altitude", `${fmtG(rat(g(6)[1][0]) * (below ? -1 : 1))} m`]);
       }
     }
   }
@@ -13604,7 +13605,7 @@ function stripMeta(d) {
       }
       const keep = m === 0xE0 || m === 0xEE || !((m >= 0xE0 && m <= 0xEF) || m === 0xFE) || (m === 0xE2 && ln >= 14 && asc(i + 4, 12) === "ICC_PROFILE\0");
       if (keep) parts.push(d.subarray(i, i + 2 + ln));
-      else note(APP[m] || (m !== 0xE2 ? `APP${m - 0xE0} szegmens` : "APP2 (MPF/FlashPix)"));
+      else note(APP[m] || (m !== 0xE2 ? `APP${m - 0xE0} segment` : "APP2 (MPF/FlashPix)"));
       i += 2 + ln;
     }
     return {error: "Corrupt or truncated JPEG (no image data)."};
@@ -13639,12 +13640,12 @@ function stripMeta(d) {
 }
 function stripCard(f, bytes) {
   const card = el("div", "card strip"), r = stripMeta(bytes);
-  card.appendChild(el("div", "cat", "Metaadat törlése (megosztás előtt)"));
+  card.appendChild(el("div", "cat", "Remove metadata (before sharing)"));
   if (r.error) { card.appendChild(el("p", "msg", r.error)); return card; }
-  card.appendChild(el("p", "", r.removed.length ? `Törölhető: ${r.removed.join(", ")}.` : "Ebben a képben nincs törölnivaló metaadat (EXIF, GPS, XMP, IPTC, megjegyzés)."));
-  card.appendChild(el("p", "note", `Minőségvesztés nélkül: a képpontok érintetlenek, csak a fájlba írt adatok tűnnek el. ${r.format}, ${fmtSize(r.before)} → ${fmtSize(r.after)}. A kép nem hagyja el a gépedet.`));
-  const dot = f.name.lastIndexOf("."), name = (dot > 0 ? f.name.slice(0, dot) : f.name) + "-tiszta" + (dot > 0 ? f.name.slice(dot) : "");
-  const a = el("a", "btn primary", "Tiszta kép letöltése");
+  card.appendChild(el("p", "", r.removed.length ? `Can be removed: ${r.removed.join(", ")}.` : "This image has no metadata to remove (EXIF, GPS, XMP, IPTC, comments)."));
+  card.appendChild(el("p", "note", `Lossless: the pixels are untouched, only the data written into the file goes. ${r.format}, ${fmtSize(r.before)} → ${fmtSize(r.after)}. The image never leaves your computer.`));
+  const dot = f.name.lastIndexOf("."), name = (dot > 0 ? f.name.slice(0, dot) : f.name) + "-clean" + (dot > 0 ? f.name.slice(dot) : "");
+  const a = el("a", "btn primary", "Download clean image");
   a.href = URL.createObjectURL(new Blob([r.data], {type: f.type || "application/octet-stream"})); a.download = name;
   const acts = el("div", "acts"); acts.appendChild(a); card.appendChild(acts);
   return card;
@@ -13661,13 +13662,13 @@ async function readExifFile() {
     out.appendChild(stripCard(f, bytes));
     return;
   }
-  msg.className = "msg okmsg"; msg.textContent = `${f.name}: ${ex.fields.length} mező`;
+  msg.className = "msg okmsg"; msg.textContent = `${f.name}: ${ex.fields.length} fields`;
   const card = el("div", "card kv");
   for (const [k, v] of ex.fields) card.append(el("div", "k", k), el("div", "v", v));
   out.appendChild(card);
   if (ex.gps) {
     const [la, lo] = ex.gps;
-    out.appendChild(el("div", "cat", "Térkép"));
+    out.appendChild(el("div", "cat", "Map"));
     [["Google Maps", `https://www.google.com/maps?q=${la},${lo}`],
      ["OpenStreetMap", `https://www.openstreetmap.org/?mlat=${la}&mlon=${lo}#map=17/${la}/${lo}`],
      ["Google Street View", `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${la},${lo}`]]
@@ -13689,9 +13690,9 @@ async function loadTypo() {
     const d = await api(`/api/typo?domain=${enc(dom)}&engine=${enc(engine())}`);
     if (stale("typo", t)) return;
     out.replaceChildren(); acts.replaceChildren();
-    msg.className = "msg okmsg"; msg.textContent = `${d.total} változat: ${d.domain}`;
+    msg.className = "msg okmsg"; msg.textContent = `${d.total} variants: ${d.domain}`;
     const all = d.kinds.flatMap((k) => k.domains);
-    const cpAll = copyBtn(all.join("\n")); cpAll.textContent = "Összes másolása"; acts.appendChild(cpAll);
+    const cpAll = copyBtn(all.join("\n")); cpAll.textContent = "Copy all"; acts.appendChild(cpAll);
     out.appendChild(caution());
     for (const k of d.kinds) {
       const c = el("div", "card");
@@ -13699,7 +13700,7 @@ async function loadTypo() {
       const a = el("div", "acts"); a.appendChild(copyBtn(k.domains.join("\n"))); c.appendChild(a);
       out.appendChild(c);
     }
-    out.appendChild(el("div", "cat", "Márkavédelmi dorkok"));
+    out.appendChild(el("div", "cat", "Brand-protection dorks"));
     d.dorks.forEach((x) => out.appendChild(dorkCard(x)));
   } catch (e) { if (!stale("typo", t)) { msg.className = "msg"; msg.textContent = e.message; } }
 }
@@ -13715,14 +13716,14 @@ async function loadPhone() {
     for (const f of d.facts) card.append(el("div", "k", f.name), el("div", "v", f.value));
     out.appendChild(card);
     const v = el("div", "card");
-    v.append(el("div", "desc", "Írásmódok"), el("pre", "", d.variants.join("\n")));
+    v.append(el("div", "desc", "Formats"), el("pre", "", d.variants.join("\n")));
     const a = el("div", "acts"); a.appendChild(copyBtn(d.variants.join("\n")));
     if (d.country) a.appendChild(globeBtn({country: d.country, label: "Phone " + d.e164, src: "Phone number"}));
     v.appendChild(a);
     out.appendChild(v);
     out.appendChild(el("div", "cat", "Search dorks"));
     d.dorks.forEach((x) => out.appendChild(dorkCard(x)));
-    out.appendChild(el("div", "cat", "Üzenetküldők"));
+    out.appendChild(el("div", "cat", "Messengers"));
     d.links.forEach((l) => out.appendChild(linkCard(l)));
   } catch (e) { if (!stale("phone", t)) { msg.className = "msg"; msg.textContent = e.message; } }
 }
@@ -14386,23 +14387,23 @@ const hex = (buf) => [...new Uint8Array(buf)].map((x) => x.toString(16).padStart
 async function hashFile() {
   const f = $("hash-file").files[0], t = ticket("hash");
   if (!f) return;
-  if (f.size > 512 * 1024 * 1024) { $("hash-msg").className = "msg"; $("hash-msg").textContent = "A fájl túl nagy (max. 512 MB)."; return; }
-  $("hash-msg").className = "msg okmsg"; $("hash-msg").textContent = "Számolás…";
+  if (f.size > 512 * 1024 * 1024) { $("hash-msg").className = "msg"; $("hash-msg").textContent = "The file is too large (max. 512 MB)."; return; }
+  $("hash-msg").className = "msg okmsg"; $("hash-msg").textContent = "Computing…";
   try {
     const buf = await f.arrayBuffer();
-    if (!crypto.subtle) throw new Error("A böngésző csak HTTPS-en vagy localhoston engedi a SHA-számítást.");
+    if (!crypto.subtle) throw new Error("The browser allows SHA hashing only over HTTPS or on localhost.");
     const rows = [{algo: "MD5", value: md5(new Uint8Array(buf))}];
     for (const [algo, name] of [["SHA-1", "SHA-1"], ["SHA-256", "SHA-256"], ["SHA-512", "SHA-512"]])
       rows.push({algo: name, value: hex(await crypto.subtle.digest(algo, buf))});
     if (stale("hash", t)) return;
-    hashCards(rows, `${f.name} · ${f.size} bájt (helyben számolva)`);
+    hashCards(rows, `${f.name} · ${f.size} bytes (computed locally)`);
   } catch (e) { if (!stale("hash", t)) { $("hash-msg").className = "msg"; $("hash-msg").textContent = e.message; } }
 }
 function renderExport() {
   const box = $("export-acts"); box.replaceChildren();
   for (const ext of ["txt", "md", "csv", "json"]) {
     const a = el("a", "btn", "." + ext);
-    a.setAttribute("aria-label", "Letöltés ." + ext);
+    a.setAttribute("aria-label", "Download ." + ext);
     a.href = `/export.${ext}?target=${enc($("target").value.trim())}&engine=${enc(engine())}`;
     a.setAttribute("download", "");
     box.appendChild(a);
@@ -14489,7 +14490,7 @@ function renderRecent() {
   try { list = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]").filter((x) => navInfo(x)); } catch (_) {}
   if (!list.length) return;
   const g = el("section", "group"), head = el("div", "group-head"), chips = el("div", "chips");
-  head.appendChild(el("h2", "", "Legutóbb használt"));
+  head.appendChild(el("h2", "", "Recently used"));
   for (const tab of list) {
     const info = navInfo(tab), c = el("button", "chip");
     c.type = "button"; c.append(icon(info.icon), document.createTextNode(info.name));
@@ -14512,35 +14513,35 @@ function filterHome() {
   });
   $("recent").hidden = !!q;
   const msg = $("home-msg"); msg.className = "msg";
-  msg.textContent = shown ? "" : "Nincs ilyen funkció. Próbáld: domain, kép, link, telefon, hash, idő.";
+  msg.textContent = shown ? "" : "No such tool. Try: domain, image, link, phone, hash, time.";
 }
 // ── username scan on 500+ sites ──
 async function userScan() {
   const q = $("uname").value.trim().replace(/^@/, ""), out = $("us-out"), msg = $("us-msg"), go = $("us-go"), t = ticket("us");
   out.replaceChildren();
-  if (!q) { msg.className = "msg"; msg.textContent = "Írj be egy felhasználónevet."; return; }
-  msg.className = "msg okmsg"; msg.textContent = "Ellenőrzés folyamatban… (20–60 másodperc)";
+  if (!q) { msg.className = "msg"; msg.textContent = "Type a username."; return; }
+  msg.className = "msg okmsg"; msg.textContent = "Checking… (20–60 seconds)";
   const prog = el("div", "us-prog"); prog.appendChild(el("i")); out.appendChild(prog);
   go.disabled = true;
   try {
     const d = await api(`/api/userscan?q=${enc(q)}&cat=${enc($("us-cat").value)}`);
     if (stale("us", t)) return;
     out.replaceChildren();
-    msg.textContent = d.found.length ? `${d.found.length} oldalon van „${d.username}” nevű profil` : `Nem találtam „${d.username}” nevű profilt.`;
+    msg.textContent = d.found.length ? `"${d.username}" has a profile on ${d.found.length} site${d.found.length === 1 ? "" : "s"}` : `No profile named "${d.username}" found.`;
     const st = el("div", "stats");
-    st.append(stat(d.found.length, "találat"), stat(d.checked, "ellenőrzött oldal"), stat(d.failed, "nem válaszolt"));
+    st.append(stat(d.found.length, "found"), stat(d.checked, "sites checked"), stat(d.failed, "did not answer"));
     out.appendChild(st);
-    if (d.timed_out) out.appendChild(el("p", "note", `Időkorlát: ${d.total} oldalból ${d.checked} lett ellenőrizve. Szűkíts kategóriára a teljes eredményhez.`));
+    if (d.timed_out) out.appendChild(el("p", "note", `Time limit: ${d.checked} of ${d.total} sites were checked. Narrow to a category for a complete result.`));
     if (d.found.length) {
       const all = d.found.map((f) => f.url).join("\n");
-      const a = el("div", "acts"); const cp = copyBtn(all); cp.textContent = "Összes link másolása";
-      const gb = el("button", "btn small", "Kapcsolati ábrára"); gb.type = "button";
+      const a = el("div", "acts"); const cp = copyBtn(all); cp.textContent = "Copy all links";
+      const gb = el("button", "btn small", "Add to link chart"); gb.type = "button";
       gb.addEventListener("click", () => {
-        const g = gLoad(), u = gAddNode(g, "user", d.username, `${d.found.length} oldalon (${stamp(new Date())})`);
+        const g = gLoad(), u = gAddNode(g, "user", d.username, `on ${d.found.length} sites (${stamp(new Date())})`);
         d.found.forEach((f) => { const n = gAddNode(g, "url", f.url, f.site, u); if (n) gLink(g, u.id, n.id, f.site, "", f.url); });
-        gLayout(g, 120); gSave(g); gb.textContent = "Ábrán ✓";
+        gLayout(g, 120); gSave(g); gb.textContent = "On the chart ✓";
       });
-      a.append(cp, gb, noteBtn(`Felhasználónév „${d.username}”: ${d.found.length} oldalon – ` + d.found.map((f) => f.site).join(", ")));
+      a.append(cp, gb, noteBtn(`Username "${d.username}": on ${d.found.length} sites – ` + d.found.map((f) => f.site).join(", ")));
       out.appendChild(a);
       const list = el("div", "card"), box = el("div", "links");
       for (const f of d.found) {
@@ -14550,7 +14551,7 @@ async function userScan() {
       }
       list.appendChild(box); out.appendChild(list);
     }
-    out.appendChild(el("p", "note", "Forrás: " + d.source + ". Egy név egyezése nem bizonyítja, hogy ugyanaz a személy – nézd meg a profilokat."));
+    out.appendChild(el("p", "note", "Source: " + d.source + ". A matching name does not prove it is the same person – look at the profiles."));
   } catch (e) { if (!stale("us", t)) { out.replaceChildren(); msg.className = "msg"; msg.textContent = e.message; } }
   finally { if (!stale("us", t)) go.disabled = false; }
 }
@@ -14608,8 +14609,8 @@ async function sunCalc(ev) {
   const out = $("sun-out"), msg = $("sun-msg"), t = ticket("sun");
   out.replaceChildren();
   const ll = $("sun-ll").value.replace(/[;\s]+/g, " ").trim().split(/[ ,]+/).filter(Boolean);
-  if (ll.length < 2) { msg.className = "msg"; msg.textContent = "Adj meg koordinátát: szélesség, hosszúság (pl. 47.4979, 19.0402)."; return; }
-  if (!$("sun-date").value) { msg.className = "msg"; msg.textContent = "Válassz dátumot."; return; }
+  if (ll.length < 2) { msg.className = "msg"; msg.textContent = "Enter coordinates: latitude, longitude (e.g. 47.4979, 19.0402)."; return; }
+  if (!$("sun-date").value) { msg.className = "msg"; msg.textContent = "Pick a date."; return; }
   const h = $("sun-h").value.replace(",", ".").trim(), sh = $("sun-s").value.replace(",", ".").trim();
   let qs = `lat=${enc(ll[0].replace(",", "."))}&lon=${enc(ll[1].replace(",", "."))}&date=${enc($("sun-date").value)}&time=${enc($("sun-time").value)}&tz=${enc($("sun-tz").value)}`;
   if (h || sh) qs += `&h=${enc(h)}&s=${enc(sh)}`;
@@ -14660,13 +14661,13 @@ function sunHere() {
   $("sun-tz").value = Intl.DateTimeFormat().resolvedOptions().timeZone === "Europe/Budapest" ? "eu" : (opt ? opt.value : "utc");
   const done = () => sunCalc();
   if (!$("sun-ll").value.trim() && navigator.geolocation && window.isSecureContext) {
-    $("sun-msg").className = "msg okmsg"; $("sun-msg").textContent = "Hely lekérése… (engedélyezd a böngészőben, vagy írd be kézzel)";
+    $("sun-msg").className = "msg okmsg"; $("sun-msg").textContent = "Getting your location… (allow it in the browser, or type it in)";
     navigator.geolocation.getCurrentPosition((pos) => { $("sun-ll").value = `${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)}`; done(); },
       () => { $("sun-ll").value = "47.4979, 19.0402"; done(); }, {timeout: 8000});
   } else { if (!$("sun-ll").value.trim()) $("sun-ll").value = "47.4979, 19.0402"; done(); }
 }
 
-// ── link chart (Kapcsolati ábra): nodes + dated links, saved in this browser only ──
+// ── link chart: nodes + dated links, saved in this browser only ──
 const G_KEY = "osint-graph", G_W = 1000, G_H = 600;
 const G_TYPES = {person: ["Person", "#38bdf8", "\u{1F464}"], org: ["Organization", "#a78bfa", "\u{1F3E2}"], email: ["Email", "#f472b6", "✉"],
   phone: ["Phone", "#4ade80", "☎"], domain: ["Domain", "#fb923c", "\u{1F310}"], ip: ["IP address", "#facc15", "#"],
@@ -14822,7 +14823,7 @@ function gRenderSel(g) {
     return;
   }
   const [x, y] = sel;
-  box.append(el("div", "cat", "Kapcsolat"), el("p", "desc", `${x.label}  ↔  ${y.label}`));
+  box.append(el("div", "cat", "Link"), el("p", "desc", `${x.label}  ↔  ${y.label}`));
   const row = el("div", "row");
   const mk = (id, lbl, type, ph) => { const d = el("div"), l = el("label", "", lbl), i = el("input"); l.htmlFor = id; i.id = id; i.type = type; if (ph) i.placeholder = ph; i.autocomplete = "off"; d.append(l, i); row.appendChild(d); return i; };
   const ex = gLoad().edges.find((e) => (e.a === x.id && e.b === y.id) || (e.a === y.id && e.b === x.id));
@@ -14866,7 +14867,7 @@ function gReport(g, redact) {
   add("p", `Generated: ${stamp(new Date())} · The OSINT Vault` + (redact ? " · personal data redacted" : "")).className = "m";
   add("h2", "Relationship graph");
   add("div").appendChild(doc.importNode(new DOMParser().parseFromString(gSvgString(r), "image/svg+xml").documentElement, true));
-  add("h2", `Elemek (${r.nodes.length})`);
+  add("h2", `Items (${r.nodes.length})`);
   const t1 = add("table"), h1 = add("tr", null, t1); ["Type", "Label", "Note", "Links"].forEach((x) => add("th", x, h1));
   for (const n of r.nodes) { const tr = add("tr", null, t1); add("td", G_TYPES[n.type][0], tr); add("td", n.label, tr); add("td", n.note, tr);
     add("td", String(r.edges.filter((e) => e.a === n.id || e.b === n.id).length), tr); }
@@ -14887,15 +14888,15 @@ function gRenderActs(g) {
     f.addEventListener("change", gImport); imp.appendChild(f); box.appendChild(imp); return;
   }
   const btn = (t, fn) => { const b = el("button", "btn small", t); b.type = "button"; b.addEventListener("click", fn); box.appendChild(b); return b; };
-  btn("Case report (.html)", () => gDownload("osint-ugyriport.html", "text/html", gReport(gLoad(), false)));
-  btn("Case report (redacted)", () => gDownload("osint-ugyriport-kitakart.html", "text/html", gReport(gLoad(), true)));
-  btn("Image (.svg)", () => gDownload("kapcsolati-abra.svg", "image/svg+xml", gSvgString(gLoad())));
+  btn("Case report (.html)", () => gDownload("osint-case-report.html", "text/html", gReport(gLoad(), false)));
+  btn("Case report (redacted)", () => gDownload("osint-case-report-redacted.html", "text/html", gReport(gLoad(), true)));
+  btn("Image (.svg)", () => gDownload("link-chart.svg", "image/svg+xml", gSvgString(gLoad())));
   btn("Image (.png)", () => {
     const img = new Image(); img.onload = () => { const c = document.createElement("canvas"); c.width = G_W * 2; c.height = G_H * 2;
-      const x = c.getContext("2d"); x.scale(2, 2); x.drawImage(img, 0, 0); const a = el("a"); a.href = c.toDataURL("image/png"); a.download = "kapcsolati-abra.png"; document.body.appendChild(a); a.click(); a.remove(); };
+      const x = c.getContext("2d"); x.scale(2, 2); x.drawImage(img, 0, 0); const a = el("a"); a.href = c.toDataURL("image/png"); a.download = "link-chart.png"; document.body.appendChild(a); a.click(); a.remove(); };
     img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(gSvgString(gLoad()));
   });
-  btn("Save (.json)", () => gDownload("kapcsolati-abra.json", "application/json", JSON.stringify(gLoad(), null, 1)));
+  btn("Save (.json)", () => gDownload("link-chart.json", "application/json", JSON.stringify(gLoad(), null, 1)));
   const imp = el("label", "btn small", "Load (.json)"); const f = el("input"); f.type = "file"; f.accept = ".json,application/json"; f.hidden = true;
   f.addEventListener("change", gImport); imp.appendChild(f); box.appendChild(imp);
   const clr = btn("Clear graph", () => {
@@ -14920,7 +14921,7 @@ function gRenderTimeline(g) {
   const lbl = (id) => (g.nodes.find((n) => n.id === id) || {label: "?"}).label;
   box.appendChild(el("div", "cat", "Timeline"));
   const tl = el("div", "card g-tl");
-  for (const e of ev) { const r = el("div", "ev"); r.append(el("b", "", e.date), document.createTextNode(`${lbl(e.a)} — ${e.label || "kapcsolat"} — ${lbl(e.b)}`));
+  for (const e of ev) { const r = el("div", "ev"); r.append(el("b", "", e.date), document.createTextNode(`${lbl(e.a)} — ${e.label || "linked"} — ${lbl(e.b)}`));
     if (e.source) { const h = safeHref(e.source); r.append(document.createTextNode(" · "), h ? extLink(h, "source", "") : el("span", "desc", e.source)); }
     tl.appendChild(r); }
   box.appendChild(tl);
@@ -14928,7 +14929,7 @@ function gRenderTimeline(g) {
 function gRenderLists(g) {
   const box = $("g-lists"); box.replaceChildren();
   if (!g.nodes.length) return;
-  box.appendChild(el("div", "cat", `Elemek (${g.nodes.length}) · kapcsolatok (${g.edges.length})`));
+  box.appendChild(el("div", "cat", `Items (${g.nodes.length}) · links (${g.edges.length})`));
   const c = el("div", "card"), wrap = el("div", "chips");
   for (const n of g.nodes.slice().sort((p, q) => p.type.localeCompare(q.type) || p.label.localeCompare(q.label))) {
     const b = el("button", "g-chip"); b.type = "button"; const dot = el("i"); dot.style.background = G_TYPES[n.type][1];
@@ -15090,9 +15091,9 @@ async function init() {
   $("whois-form").addEventListener("submit", lookupWhois);
   $("arch-form").addEventListener("submit", (e) => lookup("arch", "wayback", e, renderArchive));
   $("rob-form").addEventListener("submit", (e) => lookup("rob", "robots", e, renderRobots));
-  $("exif-file").addEventListener("change", () => readExifFile().catch((e) => { $("exif-msg").textContent = "Hiba: " + e.message; }));
+  $("exif-file").addEventListener("change", () => readExifFile().catch((e) => { $("exif-msg").textContent = "Error: " + e.message; }));
   $("pw-q").addEventListener("input", renderPw);
-  $("pw-show").addEventListener("click", () => { const i = $("pw-q"); i.type = i.type === "password" ? "text" : "password"; $("pw-show").textContent = i.type === "password" ? "Mutat" : "Elrejt"; });
+  $("pw-show").addEventListener("click", () => { const i = $("pw-q"); i.type = i.type === "password" ? "text" : "password"; $("pw-show").textContent = i.type === "password" ? "Show" : "Hide"; });
   $("pw-go").addEventListener("click", checkPwned);
   $("mh-form").addEventListener("submit", analyzeMh);
   $("geo-q").addEventListener("input", () => debounce("geo", () => simple("geo", "geo", renderGeo)));
@@ -15125,7 +15126,7 @@ async function init() {
   $("evid-url").addEventListener("input", () => debounce("evidu", () => {
     const q = $("evid-url").value.trim(), out = $("evid-uout"), msg = $("evid-umsg");
     out.replaceChildren(); msg.textContent = "";
-    if (q) api(`/api/archivelinks?q=${enc(q)}`).then((d) => links(out, "Archiválás", d.links)).catch((e) => { msg.className = "msg"; msg.textContent = e.message; });
+    if (q) api(`/api/archivelinks?q=${enc(q)}`).then((d) => links(out, "Archive it", d.links)).catch((e) => { msg.className = "msg"; msg.textContent = e.message; });
   }));
   $("note-add").addEventListener("click", () => { if (addNote($("note-text").value)) { $("note-text").value = ""; renderNotes(); } });
   $("phone-q").addEventListener("input", () => debounce("phone", loadPhone));
@@ -15150,7 +15151,7 @@ async function init() {
   $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); loadTypo(); loadPhone(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
   loadDorks();
 }
-init().catch((e) => { $("dorks-msg").textContent = "Hiba: " + e.message; });
+init().catch((e) => { $("dorks-msg").textContent = "Error: " + e.message; });
 if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
@@ -15173,21 +15174,21 @@ def reference_sections() -> List[dict]:
     st, kh, ov = "Stodelov & Miloslavskaya (2022)", "Khera, Prasad & Kwanoran (2024)", "OSINT Vault"
     b = BOOK_INFO
     return [
-        {"id": "usecases", "title": "High-value use case-ek", "source": ov,
+        {"id": "usecases", "title": "High-value use cases", "source": ov,
          "items": [it(text=u) for u in USECASES]},
-        {"id": "workflow", "title": "Nyomozási lánc", "source": ov,
+        {"id": "workflow", "title": "Investigation workflow", "source": ov,
          "items": [it(f"{i}. {t}", d) for i, (t, d) in enumerate(WORKFLOW, 1)]},
-        {"id": "methodology", "title": "Metodológia", "source": ov,
+        {"id": "methodology", "title": "Methodology", "source": ov,
          "items": [it(f"{n} — {t}", d) for n, t, d in METHODOLOGY]},
-        {"id": "tools", "title": "OSINT eszközök", "source": st,
+        {"id": "tools", "title": "OSINT tools", "source": st,
          "items": [it(f"{n} — {c}", d, u) for n, u, c, d in OSINT_TOOLS]},
         {"id": "mitre", "title": "MITRE ATT&CK Reconnaissance (TA0043)", "source": st,
          "items": [it(t, ", ".join(x)) for t, x in MITRE_RECON]},
         {"id": "framework", "title": "OSINT Framework", "source": st,
          "items": [it(text=n) for n in OSINT_FRAMEWORK]},
-        {"id": "recs", "title": "11 ajánlás kiszivárgás ellen", "source": st,
+        {"id": "recs", "title": "11 recommendations against leaks", "source": st,
          "items": [it(text=r) for r in PAPER_RECS]},
-        {"id": "paper", "title": "Forrás tanulmány", "source": st,
+        {"id": "paper", "title": "Source paper", "source": st,
          "items": [it(text=PAPER_CITATION, url=PAPER_URL)]},
         {"id": "ti", "title": "Threat Intelligence", "source": kh,
          "items": [it(f"{n} ({w})", d) for n, w, d in TI_TYPES]
@@ -15196,24 +15197,24 @@ def reference_sections() -> List[dict]:
                   + [it("Kill Chain", " → ".join(KILL_CHAIN))]
                   + [it(n, d) for n, d in TI_SHARING]
                   + [it(n, d, u) for n, u, d in TI_FREE_SOURCES]},
-        {"id": "tracking", "title": "Online tracking & ellenintézkedések", "source": kh,
+        {"id": "tracking", "title": "Online tracking & countermeasures", "source": kh,
          "items": [it(n, d) for n, d in TRACKING_METHODS + TRACKING_COUNTERMEASURES]},
-        {"id": "practical", "title": "Gyakorlati OSINT-lépések", "source": kh,
+        {"id": "practical", "title": "Practical OSINT steps", "source": kh,
          "items": [it(f"{i}. {n}", d) for i, (n, d) in enumerate(PRACTICAL_STEPS, 1)]},
-        {"id": "metadata", "title": "Metadata eszközök", "source": kh,
+        {"id": "metadata", "title": "Metadata tools", "source": kh,
          "items": [it(n, d, u) for n, u, d in METADATA_TOOLS]},
-        {"id": "ai", "title": "AI az OSINT-ban", "source": kh,
+        {"id": "ai", "title": "AI in OSINT", "source": kh,
          "items": [it(n, d) for n, d in AI_OSINT]},
         {"id": "socmint", "title": "SOCMINT", "source": kh,
          "items": [it(n, d) for n, d in SOCMINT]},
-        {"id": "weblayers", "title": "Web rétegek + TOR", "source": kh,
+        {"id": "weblayers", "title": "Web layers + Tor", "source": kh,
          "items": [it(n, d) for n, d in WEB_LAYERS]
-                  + [it("TOR kereső: " + n, "", u) for n, u in TOR_SEARCH_ENGINES]},
+                  + [it("Tor search engine: " + n, "", u) for n, u in TOR_SEARCH_ENGINES]},
         {"id": "forensics", "title": "Digital Forensics", "source": kh,
          "items": [it(n, d) for n, d in FORENSICS_PROCESS + OSINT_FOR_FORENSICS]},
-        {"id": "legal", "title": "Jog — APAC és nemzetközi", "source": kh,
+        {"id": "legal", "title": "Law — APAC and international", "source": kh,
          "items": [it(n, d) for n, d in LEGAL_APAC] + [it(n, "", u) for n, u in LEGAL_INTL]},
-        {"id": "book", "title": "Forráskönyv", "source": kh,
+        {"id": "book", "title": "Source book", "source": kh,
          "items": [it(b["title"], f"{b['authors']} · {b['publisher']}, {b['year']} · ISBN: {b['isbn']}")]
                   + [it(text=c) for c in BOOK_CHAPTERS]},
     ]
@@ -15400,9 +15401,9 @@ def web_route(path: str):
         return 200, "image/png", png_icon(size), {}
     if route == "/api/emails":
         domain = normalize_domain(arg("domain"))
-        if not domain: return bad(f"Érvénytelen domain: {short(arg('domain'))}")
+        if not domain: return bad(f"Invalid domain: {short(arg('domain'))}")
         name = arg("name")
-        if not ascii_slug(name): return bad("Adj meg egy nevet (Keresztnév Vezetéknév).")
+        if not ascii_slug(name): return bad("Enter a name (First Last).")
         return js({"name": name, "domain": domain, "emails": email_candidates(name, domain),
                    "dorks": [{"category": "E-mail", "dork": d, "description": x, "search_url": search_url(d, eng)}
                              for d, x in email_dorks(name, domain)]})
@@ -15430,7 +15431,7 @@ def web_route(path: str):
         return js({"q": q, "issues": [{"level": l, "message": m} for l, m in lint_dork(q)]})
     if route == "/api/url":
         a = analyze_url((qs.get("u", [""])[0] or "")[:4000])
-        if not a: return bad("Érvénytelen URL.")
+        if not a: return bad("Invalid URL.")
         return js({"url": a["url"], "risk": a["risk"],
                    "parts": [{"name": k, "value": v} for k, v in a["parts"]],
                    "params": [{"name": k, "value": v} for k, v in a["params"]],
@@ -15441,9 +15442,9 @@ def web_route(path: str):
                    "hashes": [{"algo": a, "value": h} for a, h in hash_bytes(text.encode("utf-8"))]})
     if route == "/api/webcheck":
         target = arg("u")
-        if not target: return bad("Adj meg egy címet.")
+        if not target: return bad("Enter an address.")
         if not _WEBCHECK_LOCK.acquire(blocking=False):
-            return bad("Már fut egy ellenőrzés, várj pár másodpercet.", 429)
+            return bad("A check is already running; wait a few seconds.", 429)
         try:
             r = web_check(target, allow_private=os.environ.get("OSINT_VAULT_WEBCHECK_PRIVATE") == "1")
         finally:
@@ -15455,12 +15456,12 @@ def web_route(path: str):
         return js(out)
     if route in ("/api/dns", "/api/mailsec", "/api/whois"):
         q = arg("q")
-        if not q: return bad("Adj meg egy domaint" + (" vagy IP-címet." if route == "/api/whois" else "."))
+        if not q: return bad("Enter a domain" + (" or an IP address." if route == "/api/whois" else "."))
         if route != "/api/whois":
             q = normalize_domain(q)
-            if not q: return bad(f"Érvénytelen domain: {short(arg('q'))}")
+            if not q: return bad(f"Invalid domain: {short(arg('q'))}")
         if not _EXT_SLOTS.acquire(blocking=False):
-            return bad("Túl sok lekérdezés fut egyszerre, várj pár másodpercet.", 429)
+            return bad("Too many lookups are running at once; wait a few seconds.", 429)
         try:
             r = dns_records(q) if route == "/api/dns" else mail_security(q, dkim=True) if route == "/api/mailsec" else rdap_lookup(q)
         finally:
@@ -15472,12 +15473,12 @@ def web_route(path: str):
         return js(r)
     if route in ("/api/subdomains", "/api/wayback", "/api/robots"):
         target = arg("q")
-        if not target: return bad("Adj meg egy domaint.")
+        if not target: return bad("Enter a domain.")
         if route != "/api/robots":
             target = normalize_domain(target)
-            if not target: return bad(f"Érvénytelen domain: {short(arg('q'))}")
+            if not target: return bad(f"Invalid domain: {short(arg('q'))}")
         if not _EXT_SLOTS.acquire(blocking=False):
-            return bad("Túl sok lekérdezés fut egyszerre, várj pár másodpercet.", 429)
+            return bad("Too many lookups are running at once; wait a few seconds.", 429)
         try:
             if route == "/api/subdomains": r = subdomains(target)
             elif route == "/api/wayback": r = wayback(target)
@@ -15488,23 +15489,23 @@ def web_route(path: str):
         return js(r)
     if route == "/api/report":
         d = normalize_domain(arg("q"))
-        if not d: return bad(f"Érvénytelen domain: {short(arg('q'))}")
+        if not d: return bad(f"Invalid domain: {short(arg('q'))}")
         if not _EXT_SLOTS.acquire(blocking=False):
-            return bad("Túl sok lekérdezés fut egyszerre, várj pár másodpercet.", 429)
+            return bad("Too many lookups are running at once; wait a few seconds.", 429)
         try:
             rep = domain_report(d, allow_private=os.environ.get("OSINT_VAULT_WEBCHECK_PRIVATE") == "1")
         finally:
             _EXT_SLOTS.release()
-        if len(rep["errors"]) == 6: return bad("Egyik forrás sem érhető el: " + next(iter(rep["errors"].values())), 502)
+        if len(rep["errors"]) == 6: return bad("No source could be reached: " + next(iter(rep["errors"].values())), 502)
         return js({"domain": d, "generated_utc": rep["generated_utc"], "key_findings": rep["key_findings"],
                    "errors": rep["errors"], "markdown": report_markdown(rep)})
     if route == "/api/idtime":
         r = decode_id(arg("q"))
-        if not r: return bad("Nem találtam idő-alapú azonosítót (szám vagy X / TikTok / Discord / Instagram link).")
+        if not r: return bad("No time-based ID found (a number, or an X / TikTok / Discord / Instagram link).")
         return js(r)
     if route == "/api/health":
         if not _EXT_SLOTS.acquire(blocking=False):
-            return bad("Túl sok lekérdezés fut egyszerre, várj pár másodpercet.", 429)
+            return bad("Too many lookups are running at once; wait a few seconds.", 429)
         try:
             return js(system_health(network=arg("net") != "0", fix=arg("fix") == "1"))
         finally:
@@ -15516,22 +15517,22 @@ def web_route(path: str):
         return js(r)
     if route == "/api/userscan":
         q = arg("q")
-        if not q: return bad("Adj meg egy felhasználónevet.")
+        if not q: return bad("Enter a username.")
         cat = arg("cat")
-        if cat and cat not in WMN_CATS: return bad("Ismeretlen kategória.")
+        if cat and cat not in WMN_CATS: return bad("Unknown category.")
         if not _USERSCAN_SLOTS.acquire(blocking=False):
-            return bad("Már fut egy felhasználónév-keresés, várj fél percet.", 429)
+            return bad("A username search is already running; wait half a minute.", 429)
         try:
             r = username_scan(q, cat)
         finally:
             _USERSCAN_SLOTS.release()
-        if "error" in r: return bad(r["error"], 400 if "Érvénytelen" in r["error"] or "kategóri" in r["error"] else 502)
+        if "error" in r: return bad(r["error"], 400 if "Invalid" in r["error"] or "category" in r["error"] else 502)
         return js(r)
     if route == "/api/screenshot":
         q = arg("u")
-        if not q: return bad("Adj meg egy címet.")
+        if not q: return bad("Enter an address.")
         if not _EXT_SLOTS.acquire(blocking=False):
-            return bad("Túl sok lekérdezés fut egyszerre, várj pár másodpercet.", 429)
+            return bad("Too many lookups are running at once; wait a few seconds.", 429)
         try:
             r = site_screenshot(q, width=1280)
         finally:
@@ -15542,22 +15543,22 @@ def web_route(path: str):
         q = arg("q")
         if route in ("/api/takeover", "/api/tls"):
             q = normalize_domain(q)
-            if not q: return bad(f"Érvénytelen domain: {short(arg('q'))}")
-        elif not q: return bad("Üres bemenet.")
+            if not q: return bad(f"Invalid domain: {short(arg('q'))}")
+        elif not q: return bad("Empty input.")
         if not _EXT_SLOTS.acquire(blocking=False):
-            return bad("Túl sok lekérdezés fut egyszerre, várj pár másodpercet.", 429)
+            return bad("Too many lookups are running at once; wait a few seconds.", 429)
         priv = os.environ.get("OSINT_VAULT_WEBCHECK_PRIVATE") == "1"
         try:
             r = (takeover_scan(q) if route == "/api/takeover" else tls_info(q, allow_private=priv) if route == "/api/tls"
                  else favicon_lookup(q, allow_private=priv) if route == "/api/favicon" else email_check(q))
         finally:
             _EXT_SLOTS.release()
-        if "error" in r: return bad(r["error"], 400 if route == "/api/emailcheck" and "Érvénytelen" in r["error"] else 502)
+        if "error" in r: return bad(r["error"], 400 if route == "/api/emailcheck" and "Invalid" in r["error"] else 502)
         return js(r)
     if route in ("/api/puzzle", "/api/runes", "/api/pgp"):
         t = (qs.get("text", [""])[0] or "")[:20000]
         key = arg("key")[:200]
-        if not t.strip(): return bad("Üres szöveg.")
+        if not t.strip(): return bad("Empty text.")
         if route == "/api/puzzle": return js(cipher_lab(t, key))
         if route == "/api/pgp":
             r = pgp_parse(t)
@@ -15568,13 +15569,13 @@ def web_route(path: str):
         return bad(r["error"]) if "error" in r else js(dict(r, input_runes=t))
     if route == "/api/textinspect":
         t = (qs.get("text", [""])[0] or "")[:20000]
-        if not t.strip(): return bad("Üres szöveg.")
+        if not t.strip(): return bad("Empty text.")
         return js(inspect_text(t))
     if route == "/api/pwned":
         p = arg("prefix")
-        if not re.fullmatch(r"[0-9A-Fa-f]{5}", p): return bad("Érvénytelen előtag (5 hexadecimális karakter kell).")
+        if not re.fullmatch(r"[0-9A-Fa-f]{5}", p): return bad("Invalid prefix (5 hexadecimal characters are needed).")
         if not _EXT_SLOTS.acquire(blocking=False):
-            return bad("Túl sok lekérdezés fut egyszerre, várj pár másodpercet.", 429)
+            return bad("Too many lookups are running at once; wait a few seconds.", 429)
         try:
             r = pwned_range(p)
         finally:
@@ -15583,59 +15584,59 @@ def web_route(path: str):
         return js(r)
     if route == "/api/mailheaders":
         r = parse_email_headers((qs.get("text", [""])[0] or "")[:30000])
-        if not r: return bad("Nem találtam e-mail fejlécet.")
+        if not r: return bad("No email header found.")
         return js(r)
     if route == "/api/geo":
         pts = parse_coords((qs.get("q", [""])[0] or "")[:2000])
-        if not pts: return bad("Nem találtam koordinátát (pl. 47.4979, 19.0402).")
+        if not pts: return bad("No coordinates found (e.g. 47.4979, 19.0402).")
         out = []
         for p in pts[:2]:
             c = coord_info(*p); c["links"] = [{"name": n, "url": u} for n, u in c["links"]]; out.append(c)
         return js({"points": out, "distance": geo_distance(pts[0], pts[1]) if len(pts) > 1 else None})
     if route == "/api/crypto":
         r = crypto_address(arg("q"))
-        if not r: return bad("Nem ismert kriptó-címformátum (BTC, ETH/EVM, LTC, DOGE, TRX, XMR).")
+        if not r: return bad("Unknown crypto address format (BTC, ETH/EVM, LTC, DOGE, TRX, XMR).")
         r["links"] = [{"name": n, "url": u} for n, u in r["links"]]
         return js(r)
     if route == "/api/iban":
         r = iban_check(arg("q"))
-        if not r: return bad("Nem IBAN formátum (két betű, két szám, majd a számla).")
+        if not r: return bad("Not an IBAN (two letters, two digits, then the account).")
         return js(r)
     if route in ("/api/imgsearch", "/api/archivelinks"):
         q = (qs.get("q", [""])[0] or "").strip()[:2000]
         ls = (reverse_image_links if route == "/api/imgsearch" else archive_links)(q)
-        if not ls: return bad("Adj meg egy http(s) URL-t.")
+        if not ls: return bad("Enter an http(s) URL.")
         return js({"links": [{"name": n, "url": u} for n, u in ls]})
     if route == "/api/useragent":
         r = parse_user_agent((qs.get("q", [""])[0] or "")[:1000])
-        if not r: return bad("Üres User-Agent.")
+        if not r: return bad("Empty User-Agent.")
         return js(r)
     if route == "/api/version":
         return js({"version": VERSION, "build": BUILD})
     if route == "/api/time":
         t = parse_time(arg("q"))
-        if not t: return bad("Nem ismerem fel: Unix-idő, FILETIME, WebKit, ISO 8601, ÉÉÉÉ-HH-NN ÓÓ:PP, e-mail dátum vagy „most”.")
+        if not t: return bad("Not recognised: Unix time, FILETIME, WebKit, ISO 8601, YYYY-MM-DD HH:MM, an email date or \"now\".")
         return js({"utc": t["utc"].isoformat(), "rows": [{"name": k, "value": v} for k, v in t["rows"]]})
     if route == "/api/typo":
         domain = normalize_domain(arg("domain"))
         rows = typo_domains(domain) if domain else []
-        if not rows: return bad(f"Érvénytelen domain: {short(arg('domain'))}")
+        if not rows: return bad(f"Invalid domain: {short(arg('domain'))}")
         return js({"domain": domain, "total": len(rows),
                    "kinds": [{"key": k, "label": l, "domains": [c for kk, c in rows if kk == k]}
                              for k, l in TYPO_KINDS if any(kk == k for kk, _ in rows)],
-                   "dorks": [{"category": "Márkavédelem", "dork": q, "description": x, "search_url": search_url(q, eng)}
+                   "dorks": [{"category": "Brand protection", "dork": q, "description": x, "search_url": search_url(q, eng)}
                              for q, x in typo_dorks(domain)]})
     if route == "/api/phone":
         p = phone_info(arg("q"))
-        if not p: return bad("Érvénytelen telefonszám (+országkóddal vagy 06-tal add meg).")
+        if not p: return bad("Invalid phone number (give it with +country code, or 06 for Hungary).")
         return js({"e164": p["e164"], "country": p["country"], "variants": p["variants"],
                    "facts": [{"name": k, "value": v} for k, v in p["facts"]],
                    "links": [{"name": n, "url": u} for n, u in p["links"]],
-                   "dorks": [{"category": "Telefon", "dork": q, "description": x, "search_url": search_url(q, eng)}
+                   "dorks": [{"category": "Phone", "dork": q, "description": x, "search_url": search_url(q, eng)}
                              for q, x in p["dorks"]]})
     if route == "/api/ip":
         info = ip_info(arg("q"))
-        if not info: return bad(f"Érvénytelen IP-cím vagy hálózat: {short(arg('q'))}")
+        if not info: return bad(f"Invalid IP address or network: {short(arg('q'))}")
         return js({"input": info["input"], "kind": info["kind"],
                    "facts": [{"name": k, "value": v} for k, v in info["facts"]],
                    "links": [{"name": n, "url": u} for n, u in info["links"]]})
@@ -15667,7 +15668,7 @@ def web_route(path: str):
         domain = None
         if target:
             domain = normalize_domain(target)
-            if not domain: return bad(f"Érvénytelen domain: {short(target)}")
+            if not domain: return bad(f"Invalid domain: {short(target)}")
         term = arg("q")
         rows = all_dorks(domain)
         if term:
@@ -15683,27 +15684,27 @@ def web_route(path: str):
                    "issues": [{"level": l, "message": m} for l, m in lint_dork(q)] if q else []})
     if route == "/api/recon":
         domain = normalize_domain(arg("domain"))
-        if not domain: return bad(f"Érvénytelen domain: {short(arg('domain'))}")
+        if not domain: return bad(f"Invalid domain: {short(arg('domain'))}")
         return js({"domain": domain, "links": [{"name": n, "url": l} for n, l in recon_links(domain, eng)]})
     if route == "/api/username":
         user = arg("u")
         if not valid_username(user):
-            return bad("Csak betű, szám, pont, kötőjel és aláhúzás (max. 40).")
+            return bad("Only letters, digits, dot, hyphen and underscore (max. 40).")
         return js({"username": user.lstrip("@"),
                    "links": [{"name": n, "url": l} for n, l in username_links(user, eng)]})
     if route.startswith("/export."):
         ext = "." + route.rsplit(".", 1)[1].lower()
-        if ext not in _EXPORT_TYPES: return bad(f"Ismeretlen formátum: {ext}", 404)
+        if ext not in _EXPORT_TYPES: return bad(f"Unknown format: {ext}", 404)
         target = arg("target")
         domain = None
         if target:
             domain = normalize_domain(target)
-            if not domain: return bad(f"Érvénytelen domain: {short(target)}")
+            if not domain: return bad(f"Invalid domain: {short(target)}")
         name = f"dorks-{domain}{ext}" if domain else f"dorks{ext}"
         body = render_export(ext, domain, eng).encode("utf-8")
         return 200, _EXPORT_TYPES[ext] + "; charset=utf-8", body, \
             {"Content-Disposition": f'attachment; filename="{name}"'}
-    return bad("Nem található.", 404)
+    return bad("Not found.", 404)
 
 
 def web_route_post(path: str, body: bytes):
@@ -15808,19 +15809,19 @@ def action_totp_setup():
     secret = totp_new_secret()
     key = _b32_secret(secret)
     uri = f"otpauth://totp/OSINT%20Vault?secret={secret}&issuer=OSINT%20Vault&algorithm=SHA1&digits=6&period=30"
-    print(f"\n{C.BOLD}  KÉTLÉPCSŐS BELÉPÉS BEÁLLÍTÁSA{C.RESET}\n")
-    print(f"  1. Hitelesítő alkalmazásban (Google/Microsoft Authenticator, Aegis …): „Kulcs megadása”")
-    print(f"     Fiók: OSINT Vault   Kulcs: {C.YELLOW}{' '.join(secret[i:i + 4] for i in range(0, len(secret), 4))}{C.RESET}   Típus: időalapú")
-    print(f"  2. A szerveren (deploy/.env):  {C.CYAN}OSINT_VAULT_TOTP_SECRET={secret}{C.RESET}")
-    print(f"  3. Újraindítás után a belépéshez a jelszó mellé a 6 jegyű kód is kell.\n")
-    print(f"  {C.GRAY}otpauth URI (jelszókezelőkhöz): {uri}{C.RESET}")
-    print(f"  {C.GRAY}Ellenőrzés: most ezt a kódot kell mutatnia: {totp_code(key, int(time.time() // 30))}{C.RESET}")
-    print(f"  {C.RED}A kulcsot ne oszd meg senkivel, és ne tedd nyilvános helyre.{C.RESET}\n")
+    print(f"\n{C.BOLD}  TWO-STEP LOGIN SETUP{C.RESET}\n")
+    print(f"  1. In an authenticator app (Google/Microsoft Authenticator, Aegis …): \"Enter a setup key\"")
+    print(f"     Account: OSINT Vault   Key: {C.YELLOW}{' '.join(secret[i:i + 4] for i in range(0, len(secret), 4))}{C.RESET}   Type: time-based")
+    print(f"  2. On the server (deploy/.env):  {C.CYAN}OSINT_VAULT_TOTP_SECRET={secret}{C.RESET}")
+    print(f"  3. After a restart, logging in needs the 6-digit code as well as the password.\n")
+    print(f"  {C.GRAY}otpauth URI (for password managers): {uri}{C.RESET}")
+    print(f"  {C.GRAY}Check: it should show this code now: {totp_code(key, int(time.time() // 30))}{C.RESET}")
+    print(f"  {C.RED}Do not share the key with anyone or put it anywhere public.{C.RESET}\n")
 
 
 LOGIN_PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Belépés · The OSINT Vault</title><meta name="robots" content="noindex">
+<title>Log in · The OSINT Vault</title><meta name="robots" content="noindex">
 <style>
 :root{color-scheme:dark light}
 body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;
@@ -15836,36 +15837,15 @@ input:focus{outline:2px solid #38bdf8;border-color:#38bdf8}
 button{width:100%;margin-top:20px;padding:12px;border:0;border-radius:10px;background:#38bdf8;color:#04121c;font:600 16px system-ui;cursor:pointer}
 .err{background:rgba(239,68,68,.15);color:#fca5a5;border-radius:10px;padding:10px 12px;margin:0 0 6px;font-size:14px}
 
-/* Mobile optimization (390px+) */
-@media (max-width: 768px) {
-  :root { --zoom: 100%; }
-  body { font-size: 16px; }
-  button, .btn, a, input, select { min-width: 44px; min-height: 44px; padding: 12px 16px; }
-  .header { position: sticky; top: 0; z-index: 100; }
-  .nav { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  .nav button { flex: 0 0 auto; }
-  .panel, .card { will-change: transform; contain: layout; }
-  img { loading: lazy; }
-  textarea { resize: vertical; }
-  input[type=text], input[type=url], input[type=email], input[type=password], input[type=search], input[type=date] { font-size: 16px; }
-  .modal { position: fixed; top: 0; left: 0; right: 0; bottom: 0; }
-  .col { min-width: 0; }
-  *:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  form { padding: 1rem; }
-}
-@supports (padding: max(0px)) {
-  body { padding-left: max(1rem, env(safe-area-inset-left)); padding-right: max(1rem, env(safe-area-inset-right)); }
-  .header { padding-left: max(1rem, env(safe-area-inset-left)); padding-right: max(1rem, env(safe-area-inset-right)); }
-}
 </style></head><body>
 <form method="post" action="/login" autocomplete="on">
-  <h1>THE <span>OSINT</span> VAULT</h1><p>Védett felület – jelentkezz be.</p>
+  <h1>THE <span>OSINT</span> VAULT</h1><p>Protected interface – please log in.</p>
   <!--MSG-->
-  <label for="pw">Jelszó</label><input id="pw" name="password" type="password" autocomplete="current-password" required autofocus>
+  <label for="pw">Password</label><input id="pw" name="password" type="password" autocomplete="current-password" required autofocus>
   <!--CODE-->
-  <button type="submit">Belépés</button>
+  <button type="submit">Log in</button>
 </form></body></html>"""
-_LOGIN_CODE_FIELD = ('<label for="code">Kód a hitelesítő alkalmazásból</label><input id="code" name="code" inputmode="numeric" '
+_LOGIN_CODE_FIELD = ('<label for="code">Code from your authenticator app</label><input id="code" name="code" inputmode="numeric" '
                      'pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" placeholder="123 456" required>')
 SESSION_COOKIE, SESSION_TTL = "ov_session", 12 * 3600
 
@@ -15889,9 +15869,9 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
         totp_secret = os.environ.get("OSINT_VAULT_TOTP_SECRET") or None
     totp_key = _b32_secret(totp_secret) if totp_secret else None
     if totp_secret and not totp_key:
-        raise ValueError("Érvénytelen OSINT_VAULT_TOTP_SECRET (base32 kulcs kell: python3 dork.py --totp-setup).")
+        raise ValueError("Invalid OSINT_VAULT_TOTP_SECRET (a base32 key is needed: python3 dork.py --totp-setup).")
     if totp_key and expected is None:
-        raise ValueError("A kétlépcsős belépéshez jelszó is kell (OSINT_VAULT_PASSWORD).")
+        raise ValueError("Two-step login needs a password too (OSINT_VAULT_PASSWORD).")
     env_hosts = {h.strip().lower().rstrip(".") for h in os.environ.get("OSINT_VAULT_ALLOWED_HOSTS", "").split(",") if h.strip().strip(".")}
     # without a password any site the user visits could otherwise reach this server through DNS rebinding
     allowed_hosts = env_hosts or (None if expected is not None else set())
@@ -15920,19 +15900,19 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
                 w = hits.get(ip)
                 if not w or now - w[0] >= RATE_WINDOW: w = hits[ip] = [now, 0]
                 w[1] += 1
-                if w[1] > RATE_MAX: return "Túl sok kérés, várj egy percet."
+                if w[1] > RATE_MAX: return "Too many requests; wait a minute."
                 if urllib.parse.urlsplit(self.path).path in _HEAVY_ROUTES:
                     if len(heavy) > 10000: heavy.clear()
                     rec = [t for t in heavy.get(ip, []) if now - t < HEAVY_WINDOW]
                     if len(rec) >= HEAVY_MAX:
                         heavy[ip] = rec
-                        return f"Túl sok külső lekérdezés erről a címről ({HEAVY_MAX} / {HEAVY_WINDOW // 60} perc). Várj egy kicsit."
+                        return f"Too many outside lookups from this address ({HEAVY_MAX} / {HEAVY_WINDOW // 60} min). Wait a little."
                     rec.append(now); heavy[ip] = rec
                 if expected is not None:
                     recent = [t for t in failures.get(ip, []) if now - t < AUTH_WINDOW]
                     failures[ip] = recent
                     if len(recent) >= AUTH_MAX_FAILURES:
-                        return "Túl sok hibás jelszó erről a címről. Próbáld újra 15 perc múlva."
+                        return "Too many wrong passwords from this address. Try again in 15 minutes."
             return None
 
         def _failed_login(self, ip: str):
@@ -16004,13 +15984,13 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
             smuggling attempts. -> a reply tuple, or None to go on."""
             txt = lambda st, m: (st, "text/plain; charset=utf-8", m.encode("utf-8"), {"Connection": "close"})
             if not _host_ok(self.headers.get("Host", ""), allowed_hosts):
-                return txt(421, "Ismeretlen Host fejléc. Ha saját domainnel használod, add meg: OSINT_VAULT_ALLOWED_HOSTS=pelda.hu")
+                return txt(421, "Unknown Host header. If you use it with your own domain, set: OSINT_VAULT_ALLOWED_HOSTS=example.com")
             if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length") or []) > 1:
                 self.close_connection = True
-                return txt(400, "Érvénytelen kérés.")
+                return txt(400, "Invalid request.")
             site, mode = self.headers.get("Sec-Fetch-Site", ""), self.headers.get("Sec-Fetch-Mode", "")
             if site == "cross-site" and not (mode == "navigate" and path in ("/", "/index.html")):
-                return txt(403, "Más weboldalról nem lehet ezt a felületet használni.")
+                return txt(403, "This interface cannot be used from another website.")
             return None
 
         def _wants_html(self) -> bool:
@@ -16027,7 +16007,7 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
             elif gate:
                 status, ctype, body, extra = gate
             elif len(self.path) > 60000:      # long pasted texts (IOC, e-mail headers) travel in the query
-                status, ctype, body, extra = 414, "text/plain; charset=utf-8", "Túl hosszú cím.".encode("utf-8"), {}
+                status, ctype, body, extra = 414, "text/plain; charset=utf-8", "Address too long.".encode("utf-8"), {}
             elif why:
                 status, ctype, body, extra = 429, "text/plain; charset=utf-8", why.encode("utf-8"), {"Retry-After": "60"}
             elif path == "/logout":
@@ -16042,16 +16022,16 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
                     status, ctype, body, extra = self._login_page(401)
                     if not self._wants_html():
                         status, ctype, body, extra = 401, "application/json; charset=utf-8", \
-                            json.dumps({"error": "Bejelentkezés szükséges."}).encode("utf-8"), {}
+                            json.dumps({"error": "Login required."}).encode("utf-8"), {}
                 else:
-                    status, ctype, body, extra = 401, "text/plain; charset=utf-8", "Jelszó szükséges.".encode("utf-8"), \
+                    status, ctype, body, extra = 401, "text/plain; charset=utf-8", "Password required.".encode("utf-8"), \
                         {"WWW-Authenticate": 'Basic realm="OSINT Vault", charset="UTF-8"'}
             else:
                 try:
                     status, ctype, body, extra = web_route(self.path)
                 except Exception as e:  # never kill the server on a bad request
                     status, ctype, body, extra = 500, "application/json; charset=utf-8", \
-                        json.dumps({"error": f"Belső hiba: {type(e).__name__}"}).encode("utf-8"), {}
+                        json.dumps({"error": f"Internal error: {type(e).__name__}"}).encode("utf-8"), {}
             nonce = secrets.token_urlsafe(18)
             if ctype.startswith("text/html"):
                 body = body.replace(b"<script>", b'<script nonce="' + nonce.encode() + b'">', 2)
@@ -16131,7 +16111,7 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
                 return self._reply(result=(429, "text/plain; charset=utf-8", why.encode("utf-8"), {"Retry-After": "60"}))
             origin = self.headers.get("Origin")
             if origin and origin != "null" and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host", ""):
-                return self._reply(result=(403, "text/plain; charset=utf-8", "Idegen oldalról nem lehet belépni.".encode("utf-8"), {}))
+                return self._reply(result=(403, "text/plain; charset=utf-8", "Logging in from another site is not allowed.".encode("utf-8"), {}))
             try:
                 n = int(self.headers.get("Content-Length") or 0)
             except ValueError:
@@ -16152,8 +16132,8 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
                 good = good and step is not None
             if not good:
                 self._failed_login(ip)
-                if not quiet: sys.stderr.write(f"[auth] sikertelen belépés: {ip}\n")
-                msg = "Hibás jelszó vagy kód." if totp_key else "Hibás jelszó."
+                if not quiet: sys.stderr.write(f"[auth] failed login: {ip}\n")
+                msg = "Wrong password or code." if totp_key else "Wrong password."
                 return self._reply(result=self._login_page(401, msg))
             tok = secrets.token_urlsafe(32)
             now = time.time()
@@ -16162,7 +16142,7 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
                 if len(sessions) > 1000: sessions.pop(min(sessions, key=sessions.get))
                 sessions[tok] = now + SESSION_TTL
                 failures.pop(ip, None)
-            if not quiet: sys.stderr.write(f"[auth] sikeres belépés: {ip}\n")
+            if not quiet: sys.stderr.write(f"[auth] successful login: {ip}\n")
             self._reply(result=(303, "text/plain; charset=utf-8", b"", {"Location": "/", "Set-Cookie": self._cookie(tok, SESSION_TTL)}))
 
     class Server(ThreadingHTTPServer):
@@ -16199,7 +16179,7 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
                 else: self._conns.pop(ip, None)
 
         def handle_error(self, request, client_address):
-            if not quiet: sys.stderr.write(f"[hiba] {client_address[0]}: {sys.exc_info()[1]!r}\n")   # one line, no traceback flood
+            if not quiet: sys.stderr.write(f"[error] {client_address[0]}: {sys.exc_info()[1]!r}\n")   # one line, no traceback flood
     return Server((host, port), Handler)
 
 
@@ -16299,64 +16279,48 @@ def _take_option(args: List[str], name: str):
     if name not in args: return None, None
     i = args.index(name)
     if i + 1 >= len(args) or args[i + 1].startswith("--"):
-        return None, f"A(z) {name} kapcsolóhoz érték kell. Használd: --help"
+        return None, f"{name} needs a value. See: --help"
     v = args[i + 1]
     del args[i:i + 2]
     return v, None
 
 
 
-def blockchain_lookup(address: str, chain: str = "btc") -> dict:
-    """Lookup Bitcoin or Ethereum address balance and transactions."""
-    import re
+def _coin_amount(n: int, decimals: int) -> str:
+    """Exact decimal text for an integer amount of the smallest unit (no float rounding): 150000000, 8 -> "1.5"."""
+    whole, frac = divmod(int(n), 10 ** decimals)
+    frac_s = f"{frac:0{decimals}d}".rstrip("0")
+    return f"{whole:,}.{frac_s}" if frac_s else f"{whole:,}"
+
+
+def blockchain_lookup(address: str, chain: str = "btc", _get=None) -> dict:
+    """Current balance of a Bitcoin or Ethereum address from a public, keyless API (online, command line only).
+    Bitcoin: blockchain.info. Ethereum: Blockscout (eth.blockscout.com, Etherscan-compatible API without a key)."""
     address = address.strip()
-    
+    get = _get or _http_get
     if chain == "btc":
-        # Validate Bitcoin address (P2PKH, P2SH, Bech32)
-        if not re.match(r'^[13][a-km-zA-HJ-NP-Z1-9]{25,34}$|^bc1[a-z0-9]{39,59}$', address):
-            return {"error": "Érvénytelen Bitcoin cím"}
-        try:
-            # Use blockchain.com API (no key needed)
-            url = f"https://blockchain.info/q/addressbalance/{address}"
-            body, err = _http_get(url, timeout=10, limit=1024)
-            if err: return {"error": f"API hiba: {err}"}
-            balance_satoshi = int(body.decode().strip())
-            balance_btc = balance_satoshi / 1e8
-            return {
-                'chain': 'Bitcoin',
-                'address': address[:16] + '...',
-                'balance': f"{balance_btc:.8f} BTC",
-                'balance_satoshi': balance_satoshi,
-                'note': 'blockchain.info API'
-            }
-        except Exception as e:
-            return {"error": f"Bitcoin lookup hiba: {str(e)[:80]}"}
-    
-    elif chain == "eth":
-        # Validate Ethereum address
-        if not re.match(r'^0x[a-fA-F0-9]{40}$', address):
-            return {"error": "Érvénytelen Ethereum cím"}
-        try:
-            # Use etherscan.io API (no key for basic queries)
-            url = f"https://api.etherscan.io/api?module=account&action=balance&address={address}&tag=latest"
-            body, err = _http_get(url, timeout=10, limit=1024)
-            if err: return {"error": f"API hiba: {err}"}
-            import json
-            data = json.loads(body.decode())
-            if data.get('status') != '1': return {"error": "Cím nem található"}
-            balance_wei = int(data.get('result', '0'))
-            balance_eth = balance_wei / 1e18
-            return {
-                'chain': 'Ethereum',
-                'address': address[:10] + '...' + address[-8:],
-                'balance': f"{balance_eth:.6f} ETH",
-                'balance_wei': balance_wei,
-                'note': 'etherscan.io API'
-            }
-        except Exception as e:
-            return {"error": f"Ethereum lookup hiba: {str(e)[:80]}"}
-    
-    return {"error": "Ismeretlen lánc"}
+        if not re.fullmatch(r"[13][a-km-zA-HJ-NP-Z1-9]{25,34}|bc1[a-z0-9]{39,59}", address):
+            return {"error": "Invalid Bitcoin address"}
+        body, e = get(f"https://blockchain.info/q/addressbalance/{address}", timeout=10, limit=1024)
+        if e: return {"error": f"blockchain.info: {e}"}
+        try: sat = int(body.decode().strip())
+        except (ValueError, UnicodeDecodeError): return {"error": "blockchain.info sent an unexpected answer."}
+        return {"chain": "Bitcoin", "address": address, "balance": _coin_amount(sat, 8) + " BTC", "balance_satoshi": sat,
+                "source": "blockchain.info"}
+    if chain == "eth":
+        if not re.fullmatch(r"0x[a-fA-F0-9]{40}", address): return {"error": "Invalid Ethereum address"}
+        body, e = get("https://eth.blockscout.com/api?module=account&action=balance&address=" + address,
+                      timeout=10, limit=4096)
+        if e: return {"error": f"eth.blockscout.com: {e}"}
+        try: data = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError): return {"error": "eth.blockscout.com sent an unreadable answer."}
+        if not isinstance(data, dict) or str(data.get("status")) != "1" or not str(data.get("result", "")).isdigit():
+            msg = data.get("message") if isinstance(data, dict) else None
+            return {"error": "eth.blockscout.com: " + (str(msg)[:120] if msg else "unexpected answer")}
+        wei = int(data["result"])
+        return {"chain": "Ethereum", "address": address, "balance": _coin_amount(wei, 18) + " ETH", "balance_wei": wei,
+                "source": "eth.blockscout.com"}
+    return {"error": "Unknown chain"}
 
 
 def cli_main():
@@ -16371,14 +16335,14 @@ def cli_main():
     if e1 or e2 or e3 or e4 or e5:
         err(e1 or e2 or e3 or e4 or e5); return 1
     if (host is not None or port_s is not None) and args[:1] != ["--serve"]:
-        err("A --host és a --port csak a --serve mellett használható."); return 1
+        err("--host and --port can only be used with --serve."); return 1
     if engine is not None:
         if engine.lower() not in SEARCH_ENGINES:
-            err(f"Ismeretlen keresőmotor: {engine} ({'/'.join(SEARCH_ENGINES)})"); return 1
+            err(f"Unknown search engine: {engine} ({'/'.join(SEARCH_ENGINES)})"); return 1
         ENGINE = engine.lower()
     if target is not None:
         domain = normalize_domain(target)
-        if not domain: err(f"Érvénytelen domain: {target}"); return 1
+        if not domain: err(f"Invalid domain: {target}"); return 1
     else:
         domain = None
     if not args:
@@ -16387,38 +16351,38 @@ def cli_main():
     CLI_MODE = args[0] != "--build"
     cmd = args[0]
     if cmd == "--serve":
-        if len(args) > 1: err(f"Ismeretlen paraméter: {args[1]}"); return 1
+        if len(args) > 1: err(f"Unknown parameter: {args[1]}"); return 1
         try:
             port = int(port_s) if port_s is not None else int(os.environ.get("PORT", "8080"))
             if not 0 <= port <= 65535: raise ValueError
         except ValueError:
-            err(f"Érvénytelen port: {port_s if port_s is not None else os.environ.get('PORT')}"); return 1
+            err(f"Invalid port: {port_s if port_s is not None else os.environ.get('PORT')}"); return 1
         return serve(host or os.environ.get("HOST", "127.0.0.1"), port,
                      os.environ.get("OSINT_VAULT_PASSWORD") or None)
     if cmd == "--target-pack":
         action_target(domain); return 0
     if cmd == "--export":
-        if len(args) < 2: err("A(z) --export kapcsolóhoz fájlnév kell."); return 1
+        if len(args) < 2: err("--export needs a file name."); return 1
         try:
             n = export_dorks(args[1], domain)
         except (ValueError, OSError) as e:
             err(str(e)); return 1
-        ok(f"{n} dork kiírva: {args[1]}"); return 0
+        ok(f"{n} dorks written: {args[1]}"); return 0
     if cmd == "--emails":
         if len(args) < 3:
-            err('Használat: --emails "Keresztnév Vezetéknév" domain.hu'); return 1
+            err('Usage: --emails "First Last" example.com'); return 1
         d = normalize_domain(args[-1])
-        if not d: err(f"Érvénytelen domain: {args[-1]}"); return 1
+        if not d: err(f"Invalid domain: {args[-1]}"); return 1
         name = " ".join(args[1:-1])
-        if not ascii_slug(name): err(f"Érvénytelen név: {name}"); return 1
+        if not ascii_slug(name): err(f"Invalid name: {name}"); return 1
         action_emails(name, d); return 0
     if cmd in ("--iocs", "--defang", "--refang"):
-        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz szöveg kell (vagy - a standard bemenethez)."); return 1
+        if len(args) < 2: err(f"{cmd} needs text (or - for standard input)."); return 1
         text = sys.stdin.read() if args[1:] == ["-"] else " ".join(args[1:])
         if cmd == "--defang": print(defang(text)); return 0
         if cmd == "--refang": print(refang(text)); return 0
         if not any(extract_iocs(text).values()):
-            warn("Nem találtam indikátort."); return 1
+            warn("No indicators found."); return 1
         action_iocs(text); return 0
     if cmd == "--psdeobf":
         if len(args) < 2: err("The --psdeobf option needs a script (or - for standard input)."); return 1
@@ -16542,13 +16506,13 @@ def cli_main():
         if "error" in r: return 1
         return 2 if any(n["level"] == "high" for n in r.get("notable", [])) else 0
     if cmd in ("--lint", "--url", "--hash"):
-        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
+        if len(args) < 2: err(f"{cmd} needs a value."); return 1
         val = " ".join(args[1:])
         if cmd == "--lint":
             action_lint(val)
             return 1 if any(l == "error" for l, _ in lint_dork(val)) else 0
         if cmd == "--url":
-            if not analyze_url(val): err(f"Érvénytelen URL: {val}"); return 1
+            if not analyze_url(val): err(f"Invalid URL: {val}"); return 1
             action_url(val); return 0
         if val == "-":
             data = sys.stdin.buffer.read()
@@ -16556,73 +16520,56 @@ def cli_main():
             return 0
         action_hash(val); return 0
     if cmd == "--webcheck":
-        if len(args) < 2: err("A(z) --webcheck kapcsolóhoz cím kell."); return 1
+        if len(args) < 2: err("--webcheck needs an address."); return 1
         r = web_check(args[1], allow_private=True)
         if "error" in r: err(r["error"]); return 1
         action_webcheck(args[1], r)
         return 2 if any(f["level"] == "high" for f in r["findings"]) else 0
     if cmd == "--strip":
-        if len(args) < 2: err("Használat: --strip kep.jpg [tiszta.jpg]"); return 1
+        if len(args) < 2: err("Usage: --strip photo.jpg [clean.jpg]"); return 1
         try:
             with open(args[1], "rb") as fh: data = fh.read(64 * 1024 * 1024)
         except OSError as e:
-            err(f"Nem olvasható: {e}"); return 1
+            err(f"Cannot read it: {e}"); return 1
         r = strip_metadata(data)
         if "error" in r: err(r["error"]); return 1
         root, ext = os.path.splitext(args[1])
-        dest = args[2] if len(args) > 2 else f"{root}-tiszta{ext}"
-        if os.path.abspath(dest) == os.path.abspath(args[1]): err("A kimenet nem lehet ugyanaz a fájl."); return 1
+        dest = args[2] if len(args) > 2 else f"{root}-clean{ext}"
+        if os.path.abspath(dest) == os.path.abspath(args[1]): err("The output cannot be the same file."); return 1
         with open(dest, "wb") as fh: fh.write(r["data"])
-        for x in r["removed"]: print(f"  {C.GREEN}✓{C.RESET} törölve: {x}")
-        if not r["removed"]: print("  Nem volt benne törölnivaló metaadat.")
-        ok(f"{dest} · {r['format']} · {r['before']} → {r['after']} bájt")
+        for x in r["removed"]: print(f"  {C.GREEN}✓{C.RESET} removed: {x}")
+        if not r["removed"]: print("  There was no metadata to remove.")
+        ok(f"{dest} · {r['format']} · {r['before']} → {r['after']} bytes")
         return 0
     if cmd == "--sun":
-        if len(args) < 3: err("Használat: --sun 47.4979,19.0402 2024-06-21 [12:45] (budapesti idő)"); return 1
+        if len(args) < 3: err("Usage: --sun 47.4979,19.0402 2024-06-21 [12:45] (Central European time)"); return 1
         try:
             la, lo = [float(x) for x in args[1].replace(";", ",").split(",")[:2]]
         except ValueError:
-            err("Érvénytelen koordináta: " + args[1][:60]); return 1
+            err("Invalid coordinates: " + args[1][:60]); return 1
         r = sun_report(la, lo, args[2], args[3] if len(args) > 3 and ":" in args[3] else "", "eu")
         if "error" in r: err(r["error"]); return 1
-        print(f"  {C.BOLD}{r['date']}{C.RESET} · {la}, {lo} · közép-európai idő")
+        print(f"  {C.BOLD}{r['date']}{C.RESET} · {la}, {lo} · Central European time")
         if r["polar"]: print(f"  {r['polar']}")
-        print(f"  Napkelte {r['sunrise'] or '–'} · dél {r['noon']} ({r['max_altitude']}°) · napnyugta {r['sunset'] or '–'} · nappal: {r['day_length'] or '–'}")
-        print(f"  Arany óra: {', '.join(r['golden']) or '–'}")
+        print(f"  Sunrise {r['sunrise'] or '–'} · noon {r['noon']} ({r['max_altitude']}°) · sunset {r['sunset'] or '–'} · daylight: {r['day_length'] or '–'}")
+        print(f"  Golden hour: {', '.join(r['golden']) or '–'}")
         if r.get("at"):
             a = r["at"]
-            print(f"  {a['time']}: nap {a['altitude']}° magasan, {a['azimuth']}° ({a['compass']})" +
-                  (f"; 1 m tárgy árnyéka {a['shadow_ratio']} m, irány {a['shadow_compass']}" if "shadow_ratio" in a else "; a nap a horizont alatt"))
+            print(f"  {a['time']}: sun {a['altitude']}° high, {a['azimuth']}° ({a['compass']})" +
+                  (f"; a 1 m object casts a {a['shadow_ratio']} m shadow, towards {a['shadow_compass']}" if "shadow_ratio" in a else "; the sun is below the horizon"))
         return 0
     if cmd == "--userscan":
-        if len(args) < 2: err("A(z) --userscan kapcsolóhoz felhasználónév kell."); return 1
+        if len(args) < 2: err("--userscan needs a username."); return 1
         cat = args[args.index("--cat") + 1] if "--cat" in args and args.index("--cat") + 1 < len(args) else ""
-        print(f"  {C.GRAY}Ellenőrzés 500+ oldalon… (20–60 s){C.RESET}")
+        print(f"  {C.GRAY}Checking 500+ sites… (20–60 s){C.RESET}")
         r = username_scan(args[1], cat)
         if "error" in r: err(r["error"]); return 1
         for f in r["found"]: print(f"  {C.GREEN}✓{C.RESET} {f['site']:<24} {C.GRAY}{f['cat_hu']:<12}{C.RESET} {f['url']}")
-        ok(f"{len(r['found'])} találat · {r['checked']}/{r['total']} oldal ellenőrizve · {r['failed']} nem válaszolt")
-        print(f"  {C.GRAY}Forrás: {r['source']}. Ugyanaz a név nem biztos, hogy ugyanaz az ember.{C.RESET}")
+        ok(f"{len(r['found'])} found · {r['checked']}/{r['total']} sites checked · {r['failed']} did not answer")
+        print(f"  {C.GRAY}Source: {r['source']}. The same name is not necessarily the same person.{C.RESET}")
         return 0 if r["found"] else 2
-    if cmd == "--crypto":
-        if len(args) < 2: err("Hasznalat: --crypto btc <cim> vagy --crypto eth <cim>"); return 1
-        chain = args[1] if args[1] in ("btc", "eth") else "btc"
-        address = args[2] if len(args) > 2 else args[1] if args[1] not in ("btc", "eth") else ""
-        if not address: err("Cim kotelezo"); return 1
-        # Validate offline first (checksum check)
-        v = crypto_address(address)
-        if not v: err(f"Ervenytelen kriptó-cím: {address}"); return 2
-        if not v.get("valid"): err(f"Ervenytelen {chain.upper()} cím (checksum hiba)"); return 2
-        # Only then do online lookup (non-fatal if network fails)
-        r = blockchain_lookup(address, chain)
-        if "error" in r: err(r["error"]); return 1
-        print(f"  {r['chain']}: {r['address']}")
-        print(f"  Egyenleg: {r['balance']}")
-        print(f"  Forrás: {r['note']}")
-        return 0
-
     if cmd == "--ocr":
-        if len(args) < 2: err("Hasznalat: --ocr <kep>"); return 1
+        if len(args) < 2: err("Usage: --ocr <image>"); return 1
         lang = "hun+eng"
         if "--lang" in args and args.index("--lang") + 1 < len(args):
             lang = args[args.index("--lang") + 1]
@@ -16634,14 +16581,14 @@ def cli_main():
             err(str(e)); return 1
         if "error" in r: err(r["error"]); return 1
         print(f"  OCR: {args[1]}")
-        print(f"  Szoveg: {r['chars']} karakter, {r['words']} szo")
+        print(f"  Text: {r['chars']} characters, {r['words']} words")
         txt_lines = r['text'].split('\n')[:10]
         for line in txt_lines:
             if line.strip(): print(f"    {line[:100]}")
         return 0
 
     if cmd == "--reverse-image":
-        if len(args) < 2: err("Használat: --reverse-image <kép-vagy-URL>"); return 1
+        if len(args) < 2: err("Usage: --reverse-image <image-or-URL>"); return 1
         # Try as URL first
         if args[1].startswith(("http://", "https://")):
             r = reverse_image_search(image_url=args[1])
@@ -16652,29 +16599,29 @@ def cli_main():
                     data = f.read(64 * 1024 * 1024)
                 r = reverse_image_search(image_data=data)
             except OSError as e:
-                err(f"Fájl olvasási hiba: {e}"); return 1
+                err(f"Error reading the file: {e}"); return 1
         if "error" in r: err(r["error"]); return 1
-        print(f"  Képkeresés: {r['image_url']}")
+        print(f"  Image search: {r['image_url']}")
         for svc in r["services"]:
             print(f"  → {svc['name']}: {svc['url'][:80]}...")
         return 0
 
     if cmd == "--screenshot":
-        if len(args) < 2: err("A(z) --screenshot kapcsolóhoz cím kell."); return 1
+        if len(args) < 2: err("--screenshot needs an address."); return 1
         r = site_screenshot(args[1])
         if "error" in r: err(r["error"]); return 1
         ext = {"image/png": "png", "image/webp": "webp"}.get(r["type"], "jpg")
-        name = args[2] if len(args) > 2 else "kepernyokep-" + re.sub(r"[^\w.-]+", "_", urllib.parse.urlsplit(r["url"]).hostname or "oldal") + "." + ext
+        name = args[2] if len(args) > 2 else "screenshot-" + re.sub(r"[^\w.-]+", "_", urllib.parse.urlsplit(r["url"]).hostname or "page") + "." + ext
         with open(name, "wb") as f: f.write(r["image"])
-        ok(f"Képernyőkép mentve: {name} ({len(r['image']) // 1024} KB, forrás: {r['source']})")
+        ok(f"Screenshot saved: {name} ({len(r['image']) // 1024} KB, source: {r['source']})")
         return 0
     if cmd == "--notes":
         rows = read_notes()
         for l in rows: print(l)
-        if not rows: info(f"A napló üres: {notes_path()}")
+        if not rows: info(f"The notes file is empty: {notes_path()}")
         return 0
     if cmd in ("--exif", "--time", "--note"):
-        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
+        if len(args) < 2: err(f"{cmd} needs a value."); return 1
         val = " ".join(args[1:])
         if cmd == "--note":
             try:
@@ -16682,67 +16629,67 @@ def cli_main():
             except (ValueError, OSError) as e:
                 err(str(e)); return 1
         if cmd == "--time":
-            if not parse_time(val): err(f"Nem ismerem fel: {val}"); return 1
+            if not parse_time(val): err(f"Not recognised: {val}"); return 1
             action_time(val); return 0
-        if not os.path.isfile(val): err(f"Nincs ilyen fájl: {val}"); return 1
+        if not os.path.isfile(val): err(f"No such file: {val}"); return 1
         with open(val, "rb") as f:
             ex = parse_exif(f.read(64 * 1024 * 1024))
         action_exif(val)
         return 0 if ex and ex["fields"] else 1
     if cmd in ("--typo", "--phone"):
-        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
+        if len(args) < 2: err(f"{cmd} needs a value."); return 1
         val = " ".join(args[1:])
         if cmd == "--typo":
-            if not typo_domains(val): err(f"Érvénytelen domain: {val}"); return 1
+            if not typo_domains(val): err(f"Invalid domain: {val}"); return 1
             action_typo(val); return 0
         if not phone_info(val):
-            err(f"Érvénytelen telefonszám: {val} (+országkóddal vagy 06-tal add meg)"); return 1
+            err(f"Invalid phone number: {val} (give it with +country code, or 06 for Hungary)"); return 1
         action_phone(val); return 0
     if cmd == "--ip":
-        if len(args) < 2: err("A(z) --ip kapcsolóhoz cím vagy hálózat kell."); return 1
-        if not ip_info(args[1]): err(f"Érvénytelen IP-cím vagy hálózat: {args[1]}"); return 1
+        if len(args) < 2: err("--ip needs an address or a network."); return 1
+        if not ip_info(args[1]): err(f"Invalid IP address or network: {args[1]}"); return 1
         action_ip(args[1]); return 0
     if cmd in ("--decode", "--encode"):
-        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz szöveg kell."); return 1
+        if len(args) < 2: err(f"{cmd} needs text."); return 1
         text = " ".join(args[1:])
         action_codec(cmd[2:], text)
         return 0 if (decode_all(text) or identify_hash(text)) or cmd == "--encode" else 1
     if cmd in ("--recon", "--username", "--find"):
-        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell. Használd: --help"); return 1
+        if len(args) < 2: err(f"{cmd} needs a value. See: --help"); return 1
         val = " ".join(args[1:])
         if cmd == "--recon":
             d = normalize_domain(val)
-            if not d: err(f"Érvénytelen domain: {val}"); return 1
+            if not d: err(f"Invalid domain: {val}"); return 1
             action_recon(d); return 0
         if cmd == "--username":
-            if not valid_username(val): err(f"Érvénytelen felhasználónév: {val}"); return 1
+            if not valid_username(val): err(f"Invalid username: {val}"); return 1
             action_username(val); return 0
         if not find_dorks(val):
-            warn(f"Nincs találat: {val}"); return 1
+            warn(f"No results: {val}"); return 1
         action_find(val); return 0
     if cmd in ("-h", "--help"): action_help(); return 0
     if cmd == "--version":
         print(f"The OSINT Vault — Google Dork Generator v{VERSION} (CLI)"); return 0
     if cmd in ("--dns", "--mailsec", "--whois"):
-        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
+        if len(args) < 2: err(f"{cmd} needs a value."); return 1
         if cmd == "--whois":
             r = rdap_lookup(args[1])
             if "error" in r: err(r["error"]); return 1
             action_whois(args[1]); return 0
         d = normalize_domain(args[1])
-        if not d: err(f"Érvénytelen domain: {args[1]}"); return 1
+        if not d: err(f"Invalid domain: {args[1]}"); return 1
         r = dns_records(d) if cmd == "--dns" else mail_security(d)
         if "error" in r: err(r["error"]); return 1
         (action_dns if cmd == "--dns" else action_mailsec)(d)
         return 2 if cmd == "--mailsec" and any(f["level"] == "high" for f in r["findings"]) else 0
     if cmd in ("--subdomains", "--wayback", "--robots"):
-        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz cím kell."); return 1
+        if len(args) < 2: err(f"{cmd} needs an address."); return 1
         if cmd == "--robots":
             r = robots_check(args[1], allow_private=True)
             if "error" in r: err(r["error"]); return 1
             action_robots(args[1]); return 0
         d = normalize_domain(args[1])
-        if not d: err(f"Érvénytelen domain: {args[1]}"); return 1
+        if not d: err(f"Invalid domain: {args[1]}"); return 1
         r = subdomains(d) if cmd == "--subdomains" else wayback(d)
         if "error" in r: err(r["error"]); return 1
         (action_subdomains if cmd == "--subdomains" else action_wayback)(d); return 0
@@ -16755,47 +16702,54 @@ def cli_main():
         except OSError as e:
             err(str(e)); return 1
         r = parse_email_headers(raw)
-        if not r: err("Nem találtam e-mail fejlécet."); return 1
+        if not r: err("No email header found."); return 1
         action_mailheaders(raw); return 2 if r["warnings"] else 0
     if cmd in ("--geo", "--crypto", "--iban", "--imgsearch", "--useragent", "--archive"):
-        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
+        if len(args) < 2: err(f"{cmd} needs a value."); return 1
         val = " ".join(args[1:])
         if cmd == "--geo":
-            if not parse_coords(val): err(f"Nem találtam koordinátát: {val}"); return 1
+            if not parse_coords(val): err(f"No coordinates found: {val}"); return 1
             action_geo(val); return 0
         if cmd == "--crypto":
             r = crypto_address(val)
-            if not r: err(f"Nem ismert kriptó-cím: {val}"); return 1
-            action_crypto(val); return 0 if r["valid"] else 2
+            if not r: err(f"Unknown crypto address: {val}"); return 1
+            action_crypto(val)
+            if not r["valid"]: return 2
+            chain = {"Bitcoin": "btc", "Ethereum": "eth"}.get(str(r.get("chain", "")).split(" ")[0])
+            if chain:
+                b = blockchain_lookup(val.strip(), chain)
+                if "error" in b: warn("Balance lookup failed: " + b["error"])
+                else: ok(f"Balance: {b['balance']}  {C.GRAY}(source: {b['source']}){C.RESET}")
+            return 0
         if cmd == "--iban":
             r = iban_check(val)
-            if not r: err(f"Nem IBAN: {val}"); return 1
+            if not r: err(f"Not an IBAN: {val}"); return 1
             action_iban(val); return 0 if r["valid"] else 2
         if cmd == "--useragent":
             action_useragent(val); return 0
         fn, act = (reverse_image_links, action_imgsearch) if cmd == "--imgsearch" else (archive_links, action_archive)
-        if not fn(val): err(f"Érvénytelen URL: {val}"); return 1
+        if not fn(val): err(f"Invalid URL: {val}"); return 1
         act(val); return 0
     if cmd == "--report":
-        if len(args) < 2: err("A(z) --report kapcsolóhoz domain kell."); return 1
+        if len(args) < 2: err("--report needs a domain."); return 1
         d = normalize_domain(args[1])
-        if not d: err(f"Érvénytelen domain: {args[1]}"); return 1
+        if not d: err(f"Invalid domain: {args[1]}"); return 1
         action_report(d, args[2] if len(args) > 2 else None); return 0
     if cmd == "--idtime":
-        if len(args) < 2: err("A(z) --idtime kapcsolóhoz azonosító vagy link kell."); return 1
-        if not decode_id(" ".join(args[1:])): err(f"Nem találtam idő-alapú azonosítót: {' '.join(args[1:])}"); return 1
+        if len(args) < 2: err("--idtime needs an ID or a link."); return 1
+        if not decode_id(" ".join(args[1:])): err(f"No time-based ID found: {' '.join(args[1:])}"); return 1
         action_idtime(" ".join(args[1:])); return 0
     if cmd == "--textinspect":
         text = sys.stdin.read() if args[1:] == ["-"] else " ".join(args[1:])
-        if not text: err("A(z) --textinspect kapcsolóhoz szöveg kell (vagy - a bemenethez)."); return 1
+        if not text: err("--textinspect needs text (or - for standard input)."); return 1
         action_textinspect(text); return 2 if inspect_text(text)["warnings"] else 0
     if cmd == "--doctor":
         r = action_doctor(fix="--no-fix" not in args); return 0 if r["ok"] else 2
     if cmd in ("--takeover", "--tls", "--favicon", "--emailcheck"):
-        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz érték kell."); return 1
+        if len(args) < 2: err(f"{cmd} needs a value."); return 1
         if cmd in ("--takeover", "--tls"):
             d = normalize_domain(args[1])
-            if not d: err(f"Érvénytelen domain: {args[1]}"); return 1
+            if not d: err(f"Invalid domain: {args[1]}"); return 1
             r = (action_takeover if cmd == "--takeover" else action_tls)(d)
             if "error" in r: return 1
             return 2 if (r.get("vulnerable") or r.get("verified") is False) else 0
@@ -16812,31 +16766,31 @@ def cli_main():
                 err(str(e)); return 1
         else:
             text = sys.stdin.read() if rest == ["-"] else " ".join(rest)
-        if not text.strip(): err(f"A(z) {cmd} kapcsolóhoz szöveg kell (vagy - a bemenethez)."); return 1
+        if not text.strip(): err(f"{cmd} needs text (or - for standard input)."); return 1
         if cmd == "--puzzle": r = action_puzzle(text, key or ""); return 0 if r["best"] else 2
         r = action_runes(text, key or "") if cmd == "--runes" else action_pgp(text)
         return 1 if "error" in r else 0
     if cmd == "--stego":
-        if len(args) < 2: err("A(z) --stego kapcsolóhoz fájl kell."); return 1
-        if not os.path.isfile(args[1]): err(f"Nincs ilyen fájl: {args[1]}"); return 1
+        if len(args) < 2: err("--stego needs a file."); return 1
+        if not os.path.isfile(args[1]): err(f"No such file: {args[1]}"); return 1
         r = action_stego(args[1])
-        return 2 if (r["findings"] and any("vége UTÁN" in f or "Archívum" in f for f in r["findings"])) or r["texts"] else 0
+        return 2 if (r["findings"] and any("AFTER the end" in f or "archive is embedded" in f for f in r["findings"])) or r["texts"] else 0
     if cmd in ("--evidence", "--verify"):
-        if len(args) < 2: err(f"A(z) {cmd} kapcsolóhoz fájl kell."); return 1
+        if len(args) < 2: err(f"{cmd} needs a file."); return 1
         if cmd == "--verify":
             r = verify_evidence(args[1], args[2] if len(args) > 2 else None)
             if "error" in r: err(r["error"]); return 1
-            if r["intact"]: ok(f"VÁLTOZATLAN: {r['file']} (SHA-256 egyezik, gyűjtve: {r['collected_utc']})"); return 0
-            err(f"MEGVÁLTOZOTT: {r['file']}\n    várt:   {r['expected']}\n    kapott: {r['actual']}"); return 2
-        if not os.path.isfile(args[1]): err(f"Nincs ilyen fájl: {args[1]}"); return 1
+            if r["intact"]: ok(f"UNCHANGED: {r['file']} (SHA-256 matches, collected: {r['collected_utc']})"); return 0
+            err(f"CHANGED: {r['file']}\n    expected: {r['expected']}\n    got:      {r['actual']}"); return 2
+        if not os.path.isfile(args[1]): err(f"No such file: {args[1]}"); return 1
         action_evidence(args[1], " ".join(args[2:])); return 0
     if cmd == "--totp-setup":
         action_totp_setup(); return 0
     if cmd == "--check-update":
         r = check_update()
         if "error" in r: err(r["error"]); return 1
-        if r["status"] == "newer": info(f"Új verzió érhető el: v{VERSION} → v{r['remote']} (python dork.py --update)"); return 3
-        ok(f"Naprakész (v{VERSION})."); return 0
+        if r["status"] == "newer": info(f"A new version is available: v{VERSION} → v{r['remote']} (python dork.py --update)"); return 3
+        ok(f"Up to date (v{VERSION})."); return 0
     if cmd == "--update":
         done, msg = self_update()
         (ok if done else err)(msg); return 0 if done else 1
@@ -16849,7 +16803,7 @@ def cli_main():
         return 0
     if cmd == "--category" and len(args) > 1:
         cat = find_category(args[1])
-        if not cat: err(f"Nincs ilyen: {args[1]}"); return 1
+        if not cat: err(f"No such section: {args[1]}"); return 1
         print(f"\n{C.BOLD}{cat[0]}{C.RESET} {C.GRAY}({cat[1]}){C.RESET}")
         for d, desc in cat[2]:
             if domain: d = personalize(d, domain)
@@ -16858,18 +16812,18 @@ def cli_main():
     if cmd in ("--copy", "--open", "--search") and len(args) > 1:
         dork = " ".join(args[1:])
         if cmd in ("--copy", "--search"):
-            if copy_to_clipboard(dork): ok("Vágólapra másolva.")
-            else: warn("Vágólap nem elérhető.")
+            if copy_to_clipboard(dork): ok("Copied to the clipboard.")
+            else: warn("The clipboard is not available.")
         if cmd in ("--open", "--search"):
-            if open_google(dork): ok("Megnyitva.")
-            else: warn("Nem sikerült.")
+            if open_google(dork): ok("Opened.")
+            else: warn("Failed.")
         return 0
     if cmd in ACTIONS:
         ACTIONS[cmd](); return 0
     if cmd in ("--category", "--copy", "--open", "--search"):
-        err(f"A(z) {cmd} kapcsolóhoz érték kell. Használd: --help")
+        err(f"{cmd} needs a value. See: --help")
         return 1
-    err(f"Ismeretlen parancs: {cmd}. Használd: --help")
+    err(f"Unknown command: {cmd}. See: --help")
     return 1
 
 
@@ -16883,9 +16837,9 @@ MENU = [
     ("4", C.YELLOW, "Use Cases", action_usecases),
     ("5", C.YELLOW, "Workflow", action_workflow),
     ("6", C.YELLOW, "Methodology & Author", action_methodology),
-    ("7", C.YELLOW, "Súgó", action_help),
-    ("8", C.YELLOW, "Példák", action_examples),
-    ("9", C.YELLOW, "Önteszt", action_selftest),
+    ("7", C.YELLOW, "Help", action_help),
+    ("8", C.YELLOW, "Examples", action_examples),
+    ("9", C.YELLOW, "Self-test", action_selftest),
     None,
     ("10", C.CYAN, "OSINT Toolset (Stodelov, 18)", action_tools),
     ("11", C.CYAN, "MITRE ATT&CK Recon", action_mitre),
@@ -16904,56 +16858,56 @@ MENU = [
     ("23", C.GREEN, "Legal (APAC)", action_legal),
     ("24", C.GREEN, "Book info (Khera)", action_book),
     None,
-    ("25", C.BLUE, "Célzott dork-csomag (domain)", action_target),
-    ("26", C.BLUE, "Domain recon linkek", action_recon),
-    ("27", C.BLUE, "Felhasználónév-keresés", action_username),
-    ("28", C.BLUE, "Keresés a dorkok között", action_find),
-    ("29", C.BLUE, "Exportálás (txt/md/csv/json)", action_export),
-    ("30", C.BLUE, "Keresőmotor váltása", action_engine),
+    ("25", C.BLUE, "Targeted dork pack (domain)", action_target),
+    ("26", C.BLUE, "Domain recon links", action_recon),
+    ("27", C.BLUE, "Username search", action_username),
+    ("28", C.BLUE, "Search the dorks", action_find),
+    ("29", C.BLUE, "Export (txt/md/csv/json)", action_export),
+    ("30", C.BLUE, "Switch search engine", action_engine),
     ("31", C.BLUE, "Start web interface", action_serve),
-    ("32", C.BLUE, "E-mail formátumok", action_emails),
-    ("33", C.BLUE, "Dekódoló / kódoló / hash", action_codec),
-    ("34", C.BLUE, "IOC-kinyerő (defang)", action_iocs),
+    ("32", C.BLUE, "Email formats", action_emails),
+    ("33", C.BLUE, "Decoder / encoder / hash", action_codec),
+    ("34", C.BLUE, "IOC extractor (defang)", action_iocs),
     ("35", C.BLUE, "IP / CIDR", action_ip),
-    ("36", C.BLUE, "Dork-ellenőrző (linter)", action_lint),
-    ("37", C.BLUE, "URL-elemző (adathalászat)", action_url),
-    ("38", C.BLUE, "Hash-számító", action_hash),
-    ("39", C.BLUE, "Typosquatting domainek", action_typo),
-    ("40", C.BLUE, "Telefonszám-elemző", action_phone),
-    ("41", C.BLUE, "EXIF-olvasó (kép metaadat, GPS)", action_exif),
-    ("42", C.BLUE, "Időbélyeg-átváltó", action_time),
-    ("43", C.BLUE, "Nyomozási napló", action_notes),
-    ("44", C.BLUE, "Weboldal-ellenőrző (biztonság)", action_webcheck),
-    ("45", C.BLUE, "Aldomain-kereső (tanúsítvány-naplók)", action_subdomains),
-    ("46", C.BLUE, "Archívum (Wayback Machine)", action_wayback),
+    ("36", C.BLUE, "Dork linter", action_lint),
+    ("37", C.BLUE, "URL analyzer (phishing)", action_url),
+    ("38", C.BLUE, "Hash calculator", action_hash),
+    ("39", C.BLUE, "Typosquatting domains", action_typo),
+    ("40", C.BLUE, "Phone number analyzer", action_phone),
+    ("41", C.BLUE, "EXIF reader (image metadata, GPS)", action_exif),
+    ("42", C.BLUE, "Timestamp converter", action_time),
+    ("43", C.BLUE, "Case notes", action_notes),
+    ("44", C.BLUE, "Website checker (security)", action_webcheck),
+    ("45", C.BLUE, "Subdomain finder (certificate logs)", action_subdomains),
+    ("46", C.BLUE, "Archive (Wayback Machine)", action_wayback),
     ("47", C.BLUE, "robots.txt + sitemap", action_robots),
-    ("48", C.BLUE, "Frissítés keresése / telepítése", action_update),
-    ("49", C.BLUE, "DNS-rekordok", action_dns),
-    ("50", C.BLUE, "E-mail-biztonság (SPF, DMARC, DKIM)", action_mailsec),
+    ("48", C.BLUE, "Check for / install updates", action_update),
+    ("49", C.BLUE, "DNS records", action_dns),
+    ("50", C.BLUE, "Email security (SPF, DMARC, DKIM)", action_mailsec),
     ("51", C.BLUE, "WHOIS / RDAP (domain, IP)", action_whois),
     None,
-    ("52", C.GREEN, "Jelszó-ellenőrző (erősség, kiszivárgott-e)", action_password),
-    ("53", C.GREEN, "E-mail fejléc-elemző (adathalászat)", action_mailheaders),
-    ("54", C.GREEN, "Koordináták, térképek, távolság", action_geo),
-    ("55", C.GREEN, "Kriptó-cím elemző", action_crypto),
-    ("56", C.GREEN, "IBAN-ellenőrző", action_iban),
-    ("57", C.GREEN, "Fordított képkeresés", action_imgsearch),
-    ("58", C.GREEN, "User-Agent elemző", action_useragent),
-    ("59", C.GREEN, "Bizonyíték-mentés (hash + metaadat)", action_evidence),
-    ("60", C.GREEN, "Weboldal archiválása", action_archive),
-    ("61", C.GREEN, "Teljes domain-riport (Markdown)", action_report),
-    ("62", C.GREEN, "ID → létrehozás ideje (Discord, X, TikTok…)", action_idtime),
-    ("63", C.GREEN, "Rejtett szöveg-vizsgáló (láthatatlan, hasonmás)", action_textinspect),
+    ("52", C.GREEN, "Password checker (strength, leaked or not)", action_password),
+    ("53", C.GREEN, "Email header analyzer (phishing)", action_mailheaders),
+    ("54", C.GREEN, "Coordinates, maps, distance", action_geo),
+    ("55", C.GREEN, "Crypto address analyzer", action_crypto),
+    ("56", C.GREEN, "IBAN checker", action_iban),
+    ("57", C.GREEN, "Reverse image search", action_imgsearch),
+    ("58", C.GREEN, "User-Agent analyzer", action_useragent),
+    ("59", C.GREEN, "Evidence capture (hash + metadata)", action_evidence),
+    ("60", C.GREEN, "Archive a web page", action_archive),
+    ("61", C.GREEN, "Full domain report (Markdown)", action_report),
+    ("62", C.GREEN, "ID → creation time (Discord, X, TikTok…)", action_idtime),
+    ("63", C.GREEN, "Hidden text inspector (invisible, look-alike)", action_textinspect),
     None,
-    ("64", C.RED, "Aldomain-átvétel keresése (összes aldomain)", action_takeover),
-    ("65", C.RED, "TLS-tanúsítvány (más domainek ugyanazon)", action_tls),
-    ("66", C.RED, "Favicon-lenyomat (rejtett szerverek)", action_favicon),
-    ("67", C.CYAN, "E-mail-cím vizsgálat", action_emailcheck),
-    ("68", C.BLUE, "Rejtvény-labor (Cicada 3301: titkosítások)", action_puzzle),
-    ("69", C.BLUE, "Rúnák / Gematria Primus (Liber Primus)", action_runes),
-    ("70", C.BLUE, "PGP-elemző (aláírás, kulcs)", action_pgp),
-    ("71", C.BLUE, "Szteganográfia (rejtett adat fájlban)", action_stego),
-    ("72", C.GREEN, "Rendszerállapot / orvos (automatikus javítás)", action_doctor),
+    ("64", C.RED, "Subdomain takeover check (all subdomains)", action_takeover),
+    ("65", C.RED, "TLS certificate (other domains on it)", action_tls),
+    ("66", C.RED, "Favicon fingerprint (hidden servers)", action_favicon),
+    ("67", C.CYAN, "Email address check", action_emailcheck),
+    ("68", C.BLUE, "Puzzle lab (Cicada 3301: ciphers)", action_puzzle),
+    ("69", C.BLUE, "Runes / Gematria Primus (Liber Primus)", action_runes),
+    ("70", C.BLUE, "PGP analyzer (signature, key)", action_pgp),
+    ("71", C.BLUE, "Steganography (hidden data in a file)", action_stego),
+    ("72", C.GREEN, "System status / doctor (automatic repair)", action_doctor),
 ]
 
 
@@ -16969,11 +16923,11 @@ def main():
                 continue
             key, color, label, _ = m
             print(f"  {color}[{key}]{C.RESET} {label}")
-        print(f"  {C.GRAY}[0]{C.RESET} Kilépés")
+        print(f"  {C.GRAY}[0]{C.RESET} Exit")
         hr()
-        ch = prompt("Válassz:")
+        ch = prompt("Choose:")
         if ch == "0":
-            print(f"\n{C.CYAN}The OSINT Vault{C.RESET} {C.GRAY}— nyomozás, nem találgatás.{C.RESET}\n")
+            print(f"\n{C.CYAN}The OSINT Vault{C.RESET} {C.GRAY}— investigate, don't guess.{C.RESET}\n")
             return
         fn = handlers.get(ch)
         if fn: fn()
@@ -17651,5 +17605,5 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print(f"\n{C.GRAY}Kilépés.{C.RESET}")
+        print(f"\n{C.GRAY}Bye.{C.RESET}")
         sys.exit(0)

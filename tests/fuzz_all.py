@@ -55,30 +55,30 @@ def prop(rnd):
     if k == 0:
         t = "".join(rnd.choice(LETTERS + LETTERS.upper() + " .,!0123") for _ in range(rnd.randint(0, 60)))
         key = "".join(rnd.choice(LETTERS) for _ in range(rnd.randint(1, 12)))
-        if dork.vigenere(dork.vigenere(t, key, decrypt=False), key) != t: return f"vigenère oda-vissza: {t!r} {key!r}"
+        if dork.vigenere(dork.vigenere(t, key, decrypt=False), key) != t: return f"vigenère round trip: {t!r} {key!r}"
     elif k == 1:
         t = "".join(rnd.choice(LETTERS + LETTERS.upper() + " 12?") for _ in range(rnd.randint(0, 60)))
         s = rnd.randrange(26)
-        if dork._shift(dork._shift(t, s), 26 - s) != t or dork._atbash(dork._atbash(t)) != t: return f"caesar/atbash oda-vissza: {t!r}"
+        if dork._shift(dork._shift(t, s), 26 - s) != t or dork._atbash(dork._atbash(t)) != t: return f"caesar/atbash round trip: {t!r}"
     elif k == 2:
         bban = "".join(rnd.choice("0123456789") for _ in range(18))
         iban = iban_with_check("DE", bban)
-        if not dork.iban_check(iban)["valid"]: return f"érvényes IBAN elutasítva: {iban}"
+        if not dork.iban_check(iban)["valid"]: return f"valid IBAN rejected: {iban}"
         bad = iban[:-1] + str((int(iban[-1]) + 1) % 10)
-        if dork.iban_check(bad)["valid"]: return f"hibás IBAN elfogadva: {bad}"
+        if dork.iban_check(bad)["valid"]: return f"invalid IBAN accepted: {bad}"
     elif k == 3:
         lat, lon = rnd.uniform(-89.9, 89.9), rnd.uniform(-179.9, 179.9)
         d = dork.plus_decode(dork.plus_code(lat, lon))
-        if d is None or abs(d[0] - lat) > 0.001 or abs(d[1] - lon) > 0.001: return f"Plus Code oda-vissza: {lat} {lon} -> {d}"
+        if d is None or abs(d[0] - lat) > 0.001 or abs(d[1] - lon) > 0.001: return f"Plus Code round trip: {lat} {lon} -> {d}"
     elif k == 4:
         runes = "".join(rnd.choice([g[0] for g in dork.GEMATRIA] + ["•"]) for _ in range(rnd.randint(1, 40)))
         r = dork.runes_info(runes)
-        if "error" not in r and r["sum"] != sum(g[2] for c in runes for g in dork.GEMATRIA if g[0] == c): return f"rúna-prímösszeg: {runes}"
-        if "error" not in r and dork.runes_info(dork.latin_to_runes(r["direct"]))["direct"] != r["direct"]: return f"rúna oda-vissza: {runes}"
+        if "error" not in r and r["sum"] != sum(g[2] for c in runes for g in dork.GEMATRIA if g[0] == c): return f"rune prime sum: {runes}"
+        if "error" not in r and dork.runes_info(dork.latin_to_runes(r["direct"]))["direct"] != r["direct"]: return f"rune round trip: {runes}"
     elif k == 5:
         data = bytes(rnd.randrange(256) for _ in range(rnd.randint(0, 64)))
         h = dork.mmh3_32(data)
-        if not -2 ** 31 <= h < 2 ** 31 or h != dork.mmh3_32(data): return f"mmh3 tartomány: {data!r}"
+        if not -2 ** 31 <= h < 2 ** 31 or h != dork.mmh3_32(data): return f"mmh3 range: {data!r}"
     elif k == 6:
         text = "".join(rnd.choice(LETTERS + " ") for _ in range(rnd.randint(30, 200)))
         x = rnd.randrange(1, 256)
@@ -89,7 +89,7 @@ def prop(rnd):
         data = bytes(rnd.randrange(256) for _ in range(rnd.randint(0, 3000)))
         if rnd.random() < 0.5: data = rnd.choice((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF89a", b"%PDF-1.4")) + data
         r = dork.stego_scan(data)
-        if r["size"] != len(data): return "stego méret"
+        if r["size"] != len(data): return "stego size"
     return None
 
 
@@ -111,29 +111,29 @@ def main():
             if st not in (200, 400, 404, 413, 429, 502): raise AssertionError(f"HTTP {st}")
         except Exception as e:
             crashes += 1
-            if crashes < 10: print("ÚTVONAL", repr(path), type(e).__name__, e)
+            if crashes < 10: print("ROUTE", repr(path), type(e).__name__, e)
         f = rnd.choice(FUNCS)
         if f in heavy and rnd.random() < 0.7: f = rnd.choice(("defang", "refang", "decode_id", "normalize_domain", "text_score"))
         try:
             getattr(dork, f)(v)
         except TypeError as e:
             if "argument" not in str(e):
-                crashes += 1; print("FÜGGVÉNY", f, repr(v), e)
+                crashes += 1; print("FUNCTION", f, repr(v), e)
         except Exception as e:
             crashes += 1
-            if crashes < 20: print("FÜGGVÉNY", f, repr(v), type(e).__name__, e)
+            if crashes < 20: print("FUNCTION", f, repr(v), type(e).__name__, e)
         if i % 4 == 0:
             try:
                 msg = prop(rnd)
             except Exception as e:
-                msg = f"kivétel: {type(e).__name__}: {e}"
+                msg = f"exception: {type(e).__name__}: {e}"
             if msg:
                 broken += 1
-                if broken < 10: print("TULAJDONSÁG", msg)
+                if broken < 10: print("PROPERTY", msg)
         if n >= 50000 and (i + 1) % 50000 == 0:
-            print(f"  {i + 1:>7} eset · {time.time() - t0:5.0f} s · összeomlás {crashes} · hibás tulajdonság {broken}", flush=True)
-    print(f"{n} eset ({n} útvonal + {n} függvényhívás + {n // 4} tulajdonság), {time.time() - t0:.0f} s: "
-          f"összeomlás {crashes}, hibás tulajdonság {broken}")
+            print(f"  {i + 1:>7} cases · {time.time() - t0:5.0f} s · crashes {crashes} · broken properties {broken}", flush=True)
+    print(f"{n} cases ({n} routes + {n} function calls + {n // 4} properties), {time.time() - t0:.0f} s: "
+          f"crashes {crashes}, broken properties {broken}")
     return 1 if crashes or broken else 0
 
 
