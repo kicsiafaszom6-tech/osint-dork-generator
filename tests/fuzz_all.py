@@ -9,6 +9,8 @@ Each case:
 No network: every outside request is answered "offline", so the run is fast and repeatable.
 Exit code 0 = no crash and no broken property.
 """
+import datetime
+import json
 import os
 import random
 import socket
@@ -26,8 +28,8 @@ socket.getaddrinfo = lambda *a, **k: (_ for _ in ()).throw(socket.gaierror("offl
 
 ROUTES = ("dns mailsec whois subdomains wayback robots version build decode dorks emails encode hash iocs ip lint meta phone "
           "recon reference time typo url username webcheck report idtime textinspect pwned mailheaders geo crypto iban imgsearch "
-          "archivelinks useragent health takeover tls favicon emailcheck puzzle runes pgp tzcountries regions").split()
-KEYS = "domain name q target u mode type kind text op prefix key to net fix offset at iso3 cached".split()
+          "archivelinks useragent health takeover tls favicon emailcheck puzzle runes pgp tzcountries regions quake-history").split()
+KEYS = "domain name q target u mode type kind text op prefix key to net fix offset at iso3 cached start end minmag lat lon radius".split()
 PIECES = list("[]{}()<>\"'`%:/\\?#&=@.-_ \t\n\x00\x01é€😀0aZᚠᛝ•") + [
     "http://", "https://[", "::", "1.2.3.4", "999999999999999999999", "-1", "1e309", "nan", "site:", "example.com", "%ff", "%zz",
     "..", "/..", "\ud800", "a" * 300, "0x", "ftp://", "+36", "Received: from a ([1.2.3.4]) by b; Mon, 2 Dec 2024 10:00:00 +0000\n",
@@ -35,13 +37,15 @@ PIECES = list("[]{}()<>\"'`%:/\\?#&=@.-_ \t\n\x00\x01é€😀0aZᚠᛝ•") + [
     "bc1q", "1A1zP1", "HU42", "DE89370400440532013000", "Mozilla/5.0 (", "Android 13; ", "5BAA6", "175928847299117063",
     "https://x.com/a/status/1585341984679469056", "​", "‮", "\U000e0041", "xn--", "а", "2026-13-45T25:61",
     "1700000000000000000", "-----BEGIN PGP SIGNATURE-----\n", "-----END PGP SIGNATURE-----", "-----BEGIN PGP SIGNED MESSAGE-----\n",
-    "=AAAA\n", "+02:00", "UTC-3:30", "+5.75", "HUN", "1", "mQ", "SGVsbG8=", "... --- ...", "01001000", "<~87cURD]i~>", "Uryyb", "a@b.com", "info@", "+tag@gmail.com", "@@"]
+    "=AAAA\n", "2011-03-09T00:00Z", "2011-03-19", "38.3", "700", "+02:00", "UTC-3:30", "+5.75", "HUN", "1", "mQ", "SGVsbG8=", "... --- ...", "01001000", "<~87cURD]i~>", "Uryyb", "a@b.com", "info@", "+tag@gmail.com", "@@"]
 FUNCS = ("defang refang extract_iocs lint_dork analyze_url parse_time phone_info typo_domains username_variants email_permutations "
          "parse_email_headers parse_coords crypto_address iban_check reverse_image_links archive_links parse_user_agent "
          "password_strength plus_decode decode_id inspect_text cipher_lab runes_info latin_to_runes pgp_parse email_check "
          "text_score _decoders find_secrets normalize_domain parse_utc_offset").split()
 FUNCS = [f for f in FUNCS if hasattr(dork, f)]
 LETTERS = "abcdefghijklmnopqrstuvwxyz"
+NOW = datetime.datetime(2026, 12, 18, 12, 0, tzinfo=datetime.timezone.utc)
+ODD = (None, True, False, "5", 4.5, 6, -3, 0, 9.9, 12, 1e300, 10 ** 400, float("nan"), float("inf"), 1299822384120, -1, [], {}, "x")
 
 
 def iban_with_check(country, bban):
@@ -51,7 +55,7 @@ def iban_with_check(country, bban):
 
 def prop(rnd):
     """One random property that must always hold. Returns None or a failure message."""
-    k = rnd.randrange(8)
+    k = rnd.randrange(9)
     if k == 0:
         t = "".join(rnd.choice(LETTERS + LETTERS.upper() + " .,!0123") for _ in range(rnd.randint(0, 60)))
         key = "".join(rnd.choice(LETTERS) for _ in range(rnd.randint(1, 12)))
@@ -85,6 +89,29 @@ def prop(rnd):
         hexed = bytes(ord(c) ^ x for c in text).hex()
         if not any(c["text"] == text for c in dork.cipher_lab(hexed)["candidates"]) and all(32 <= (ord(c) ^ x) < 127 for c in text):
             pass   # only the printable-XOR keys are tried; the property is that it never crashes on hex input
+    elif k == 7:
+        # the earthquake catalog parser: random, partly broken answers never crash it, and what it keeps is always well-formed
+        odd = lambda: rnd.choice(ODD)
+        feats = []
+        for _ in range(rnd.randint(0, 30)):
+            if rnd.random() < 0.1:
+                feats.append(odd()); continue
+            coords = [rnd.choice((odd(), rnd.uniform(-200, 200))) for _ in range(rnd.randint(0, 4))]
+            feats.append({"id": rnd.choice(("us1", "BAD ID", None, 5, "a" * 50, "nc7351")),
+                          "properties": rnd.choice((None, {"time": rnd.choice((odd(), rnd.randint(1299500000000, 1300600000000), rnd.randint(-10 ** 13, 10 ** 13))),
+                                                           "mag": rnd.choice((odd(), rnd.uniform(-3, 11))), "place": rnd.choice((odd(), "Honshu")),
+                                                           "tsunami": odd()})),
+                          "geometry": rnd.choice((None, {}, {"coordinates": coords}, {"coordinates": odd()}))})
+        body = json.dumps({"features": feats}).encode()
+        dork._QH_CACHE.clear()
+        r = dork.usgs_history("2011-03-09", "2011-03-19", 4.5, _get=lambda url, **kw: (body, None), _now=NOW)
+        rows = r["q"]
+        if r["count"] != len(rows) or [x[0] for x in rows] != sorted(x[0] for x in rows): return "catalog: count or order"
+        for x in rows:
+            if not (1299542400000 <= x[0] <= 1300579200000 and -90 <= x[1] <= 90 and -180 <= x[2] <= 180 and -2 < x[4] < 10.5
+                    and x[7] in (0, 1) and len(x[5]) <= 120 and (x[3] is None or -20 <= x[3] <= 1000)): return f"catalog row: {x}"
+        if rows and rows[r["largest"]][4] != max(x[4] for x in rows): return "catalog: largest"
+        json.dumps(r, allow_nan=False)                 # the page must be able to read it
     else:
         data = bytes(rnd.randrange(256) for _ in range(rnd.randint(0, 3000)))
         if rnd.random() < 0.5: data = rnd.choice((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF89a", b"%PDF-1.4")) + data

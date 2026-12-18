@@ -7183,6 +7183,89 @@ def usgs_quakes(feed: str = "2.5_day", _get=None) -> dict:
             "count": len(out), "quakes": out[:800]}
 
 
+USGS_HISTORY_LIMIT = 5000
+_QH_CACHE: dict = {}                    # catalog search URL -> (time, result): a replay is often played again
+_QH_LOCK = _threading.Lock()            # up to four searches run at once
+
+
+def _utc_arg(text):
+    """'YYYY-MM-DD[THH:MM[:SS]][Z]', always UTC -> an aware datetime, or None."""
+    import datetime
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?)?Z?", str(text or "").strip(), re.ASCII)
+    if not m: return None
+    try: return datetime.datetime(*(int(g or 0) for g in m.groups()), tzinfo=datetime.timezone.utc)
+    except ValueError: return None
+
+
+def usgs_history(start, end, min_mag=4.5, lat=None, lon=None, radius_km=None, _get=None, _now=None) -> dict:
+    """Earthquakes of a past time window from the USGS ComCat catalog (FDSN event service; public domain, no key),
+    worldwide or within radius_km of a point, sorted by time for a replay. Only these search settings are sent.
+    When more than USGS_HISTORY_LIMIT match, the strongest are kept and the catalog's total is reported."""
+    import datetime, math, time
+    utc = datetime.timezone.utc
+    now = _now or datetime.datetime.now(utc)
+    t0, t1 = _utc_arg(start), _utc_arg(end)
+    if not t0 or not t1: return {"error": "Give the start and the end as UTC times, such as 2011-03-09T00:00Z.", "bad": True}
+    if not datetime.datetime(1900, 1, 1, tzinfo=utc) <= t0 < t1:
+        return {"error": "The window must start in 1900 or later, and end after it starts.", "bad": True}
+    if t0 >= now: return {"error": "That window has not happened yet.", "bad": True}
+    t1 = min(t1, now)
+    if t1 - t0 > datetime.timedelta(days=3660): return {"error": "Choose a window of ten years at most.", "bad": True}
+    try: mm = float(min_mag)
+    except (TypeError, ValueError): mm = float("nan")
+    if not (math.isfinite(mm) and -1 <= mm <= 9.5): return {"error": "Choose a minimum magnitude from -1 to 9.5.", "bad": True}
+    area = None
+    if not (lat is None and lon is None and radius_km is None):
+        try: la, lo, rk = float(lat), float(lon), float(radius_km)
+        except (TypeError, ValueError): la = lo = rk = float("nan")
+        if not (all(map(math.isfinite, (la, lo, rk))) and abs(la) <= 90 and abs(lo) <= 180 and 1 <= rk <= 20001):
+            return {"error": "An area needs a latitude (±90), a longitude (±180) and a radius from 1 to 20,001 km.", "bad": True}
+        area = {"lat": round(la, 4), "lon": round(lo, 4), "radius_km": round(rk, 1)}
+    q = {"format": "geojson", "starttime": t0.strftime("%Y-%m-%dT%H:%M:%S"), "endtime": t1.strftime("%Y-%m-%dT%H:%M:%S"),
+         "minmagnitude": f"{mm:g}", "eventtype": "earthquake"}
+    if area: q.update(latitude=f"{area['lat']:g}", longitude=f"{area['lon']:g}", maxradiuskm=f"{area['radius_km']:g}")
+    base = "https://earthquake.usgs.gov/fdsnws/event/1/"
+    url = base + "query?" + urllib.parse.urlencode(dict(q, orderby="magnitude", limit=USGS_HISTORY_LIMIT))
+    hit = _QH_CACHE.get(url)
+    if hit and time.time() - hit[0] < 1800: return hit[1]
+    get = _get or _http_get
+    body, e = get(url, timeout=45, limit=16000000, cache=False)
+    if e: return {"error": e}
+    try: feats = json.loads(body.decode("utf-8")).get("features")
+    except (ValueError, UnicodeDecodeError, AttributeError): feats = None
+    if not isinstance(feats, list): return {"error": "USGS sent an unreadable answer."}
+    rows, lo_ms, hi_ms = [], (t0.timestamp() - 86400) * 1000, (t1.timestamp() + 86400) * 1000
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    for f in feats[:USGS_HISTORY_LIMIT]:
+        try:
+            pr, g = f.get("properties") or {}, (f.get("geometry") or {}).get("coordinates") or []
+            t, mag, lo, la = pr.get("time"), pr.get("mag"), g[0], g[1]
+            if not all(map(num, (t, mag, lo, la))): continue
+            # comparisons also turn away NaN, infinities and huge integers; only quakes of the window asked for are kept
+            if not (-180 <= lo <= 180 and -90 <= la <= 90 and -2 < mag < 10.5 and lo_ms <= t <= hi_ms): continue
+            dep = g[2] if len(g) > 2 and num(g[2]) and -20 <= g[2] <= 1000 else None
+            eid = str(f.get("id") or "")
+            rows.append([int(t), round(la, 3), round(lo, 3), round(dep, 1) if dep is not None else None, round(mag, 1),
+                         str(pr.get("place") or "")[:120], eid if re.fullmatch(r"[0-9a-z_]{2,40}", eid) else "", 1 if pr.get("tsunami") else 0])
+        except (AttributeError, IndexError, TypeError, ValueError, OverflowError):
+            continue
+    total = len(rows)
+    if len(feats) >= USGS_HISTORY_LIMIT:              # more match: ask the catalog how many (the strongest are kept)
+        cb, ce = get(base + "count?" + urllib.parse.urlencode(q), timeout=30, limit=10000, cache=False)
+        try: total = int(json.loads(cb.decode("utf-8"))["count"]) if not ce else None
+        except (ValueError, UnicodeDecodeError, AttributeError, KeyError, TypeError): total = None
+    rows.sort(key=lambda r: r[0])
+    big = max(range(len(rows)), key=lambda i: rows[i][4]) if rows else None
+    out = {"source": "USGS ComCat earthquake catalog (FDSN event service)", "start": t0.strftime("%Y-%m-%dT%H:%M:%SZ"),
+           "end": t1.strftime("%Y-%m-%dT%H:%M:%SZ"), "minmag": mm, "area": area, "count": len(rows), "total": total,
+           "truncated": len(feats) >= USGS_HISTORY_LIMIT, "largest": big,
+           "fields": ["time_ms", "lat", "lon", "depth_km", "mag", "place", "usgs_id", "tsunami"], "q": rows}
+    with _QH_LOCK:
+        while len(_QH_CACHE) >= 12: _QH_CACHE.pop(next(iter(_QH_CACHE)))
+        _QH_CACHE[url] = (time.time(), out)
+    return out
+
+
 def ioda_outages(hours: int = 24, _get=None, _now=None) -> dict:
     """Country-level Internet connectivity drops detected by IODA (Georgia Tech), no key."""
     import time
@@ -10722,6 +10805,45 @@ html[data-theme=light] .globe-stage::before,html[data-theme=sepia] .globe-stage:
 .gbtn:hover{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,transparent)}
 .gbtn[aria-pressed=true]{color:var(--accent)}.gbtn .i{width:17px;height:17px}
 .globe-hud-bl{left:14px;bottom:12px;font-size:12px;color:var(--mute);padding:6px 11px;border-radius:99px}
+.globe-tm{position:absolute;z-index:3;left:14px;right:14px;bottom:12px;padding:8px 10px 8px 8px;display:flex;flex-direction:column;gap:7px;
+  animation:tmIn .3s cubic-bezier(.2,.7,.2,1)}
+@keyframes tmIn{from{opacity:0;transform:translateY(10px)}}
+.tm-row{display:flex;align-items:center;gap:10px;min-width:0}
+.tm-play{flex:none;width:40px;height:40px;display:grid;place-items:center;padding:0;cursor:pointer;border-radius:11px;color:var(--accent);
+  border:1px solid color-mix(in srgb,var(--accent) 50%,transparent);background:color-mix(in srgb,var(--accent) 16%,transparent);transition:background .15s,transform .15s}
+.tm-play:hover{background:color-mix(in srgb,var(--accent) 26%,transparent)}.tm-play:active{transform:scale(.94)}
+.tm-play .i{width:19px;height:19px;stroke-width:2.1}
+.tm-when{flex:none;width:172px;line-height:1.25}
+.tm-when b{display:block;font:650 13.5px/1.3 var(--mono);color:var(--text);letter-spacing:.01em;white-space:nowrap}
+.tm-when small{display:block;color:var(--mute);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tm-track{position:relative;flex:1;min-width:120px;height:40px;border-radius:9px;overflow:hidden;border:1px solid var(--line);
+  background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 12%,transparent) var(--p,100%),transparent var(--p,100%)),color-mix(in srgb,var(--bg) 50%,transparent)}
+.tm-track canvas{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
+.tm-track input[type=range]{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;cursor:ew-resize;animation:none}
+.tm-track input[type=range]:hover,.tm-track input[type=range]:focus{box-shadow:none;border:0}
+.tm-track input[type=range]::-webkit-slider-runnable-track{height:100%;background:transparent}
+.tm-track input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:3px;height:40px;border-radius:2px;background:var(--accent);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent),0 0 14px var(--accent);transform:none}
+.tm-track input[type=range]::-moz-range-track{height:100%;background:transparent;border:0}
+.tm-track input[type=range]::-moz-range-thumb{width:3px;height:40px;border:0;border-radius:2px;background:var(--accent);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent),0 0 14px var(--accent);transform:none}
+.tm-track:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.globe-tm .tm-sel{width:auto;max-width:200px;height:32px;padding:0 26px 0 9px;font-size:12.5px;border-radius:8px;transform:none}
+.globe-tm .tm-sel:hover{transform:none;box-shadow:none}
+.tm-nowbtn{flex:none}
+.globe-tm .tm-x{position:static;flex:none}
+.tm-opts{flex-wrap:wrap;gap:6px 14px;padding-left:2px}
+.tm-f{display:inline-flex;align-items:center;gap:6px;margin:0;font-size:12px;color:var(--mute);font-weight:500;white-space:nowrap}
+.globe-tm .tm-f input{width:auto;height:32px;padding:0 8px;font:500 12.5px var(--mono);border-radius:8px;animation:none;color-scheme:dark}
+html[data-theme=light] .globe-tm .tm-f input,html[data-theme=sepia] .globe-tm .tm-f input{color-scheme:light}
+.tm-z{font:600 10.5px var(--mono);letter-spacing:.06em;color:var(--faint)}
+.tm-info{padding:0 4px;font-size:12px;color:var(--text);line-height:1.45}.tm-info:empty{display:none}
+.tm-more{margin:0}.tm-more > summary{display:none}
+.tm-info.err{color:var(--bad,#f87171)}.tm-info.busy{color:var(--mute)}
+.tm-info button{all:unset;cursor:pointer;color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.tm-info button:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}
+.globe-stage.tm-on .globe-hud-bl{display:none}
+.globe-stage.tm-on .globe-panel{max-height:calc(100% - 42px - var(--tmh,104px))}
 .globe-tip{position:absolute;z-index:4;pointer-events:none;padding:7px 11px;font-size:12.5px;line-height:1.4;max-width:280px;color:var(--text)}
 .globe-tip b{display:block;font-weight:600}.globe-tip span{color:var(--mute);font-size:11.5px}
 .globe-panel{position:absolute;z-index:3;top:14px;right:64px;width:min(350px,calc(100% - 92px));max-height:calc(100% - 28px);overflow:auto;padding:16px 18px 14px;
@@ -10756,6 +10878,23 @@ html[data-theme=light] .globe-stage::before,html[data-theme=sepia] .globe-stage:
   .globe-hud-tl{top:10px;left:10px}.globe-hud-tr{top:10px;right:10px}
   .glayer small{display:none}.globe-hud-bl{display:none}
   .globe-panel{top:auto;left:10px;right:10px;bottom:10px;width:auto;max-height:58%}
+  .globe-tm{left:8px;right:8px;bottom:8px;padding:6px;gap:5px}
+  .tm-main{flex-wrap:wrap;gap:6px 7px}
+  .tm-play{order:1;width:36px;height:36px}
+  .tm-track{order:2;flex:1 1 calc(100% - 92px);min-width:0;height:36px}
+  .tm-track input[type=range]::-webkit-slider-thumb{height:36px}.tm-track input[type=range]::-moz-range-thumb{height:36px}
+  .globe-tm .tm-x{order:3}
+  .tm-when{order:4;flex:1 1 calc(100% - 124px);width:auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:2px}
+  .tm-when b{display:inline;font-size:12px}.tm-when small{display:inline;margin-left:7px}
+  .globe-tm #tm-speed{order:5;max-width:96px;height:30px}.tm-nowbtn{display:none}
+  .tm-more > summary{display:inline-flex;align-items:center;gap:7px;list-style:none;cursor:pointer;padding:2px 4px;
+    font:600 10.5px/1.5 var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--mute)}
+  .tm-more > summary::-webkit-details-marker{display:none}
+  .tm-more > summary::before{content:"";width:5px;height:5px;border-right:1.6px solid currentColor;border-bottom:1.6px solid currentColor;transform:rotate(-45deg);transition:transform .2s}
+  .tm-more[open] > summary::before{transform:rotate(45deg)}
+  .tm-opts{gap:6px 10px;margin-top:5px}
+  .globe-stage.tm-on #globe-clock{display:none}
+  .globe-stage.tm-on .globe-panel{bottom:calc(var(--tmh,150px) + 16px);max-height:calc(100% - var(--tmh,150px) - 80px)}
 }
 
 .foot-links a{color:var(--mute)}.foot-links a:hover{color:var(--accent)}
@@ -10875,6 +11014,8 @@ nav.side button:hover{padding-left:16px}
   <symbol id="i-typo" viewBox="0 0 24 24"><path d="M4 18 9 5l5 13M6 13h6"/><path d="M15 15c1.5-2 3-2 4.5 0s3 2 4.5 0" transform="translate(-3 2)"/></symbol>
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 17-5-5-9 8"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5.5v13M15 5.5v13"/></symbol>
   <symbol id="i-note" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5z"/><path d="M14 3v5h5M8 12h8M8 16h6"/></symbol>
   <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 11 9-7 9 7"/><path d="M5 10v10h14V10M10 20v-6h4v6"/></symbol>
 <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
@@ -11403,12 +11544,32 @@ nav.side button:hover{padding-left:16px}
       <button type="button" class="gbtn globe-glass" id="globe-zout" aria-label="Zoom out" title="Zoom out (−)">−</button>
       <button type="button" class="gbtn globe-glass" id="globe-spin" aria-pressed="true" aria-label="Auto-rotate" title="Auto-rotate"><svg class="i"><use href="#i-arrow"/></svg></button>
       <button type="button" class="gbtn globe-glass" id="globe-home" aria-label="Reset view" title="Reset view"><svg class="i"><use href="#i-home"/></svg></button>
+      <button type="button" class="gbtn globe-glass" id="globe-tm-btn" aria-pressed="false" aria-label="Time machine" title="Time machine: the globe at any moment, and earthquake sequences replayed from the USGS catalog"><svg class="i"><use href="#i-clock"/></svg></button>
       <button type="button" class="gbtn globe-glass" id="globe-full" aria-pressed="false" aria-label="Full screen" title="Full screen"><svg class="i"><use href="#i-expand"/></svg></button>
       <button type="button" class="gbtn globe-glass" id="globe-shot" aria-label="Save this view as a PNG image" title="Save this view as a PNG image"><svg class="i"><use href="#i-camera"/></svg></button>
       <button type="button" class="gbtn globe-glass" id="globe-photo" aria-label="Place a photo: read in your browser, never uploaded" title="Place a photo (or drop it on the globe): its GPS, or the countries its time zone fits. Read in your browser, never uploaded."><svg class="i"><use href="#i-image"/></svg></button>
       <input type="file" id="globe-photo-file" accept="image/jpeg,image/tiff,.jpg,.jpeg,.tif,.tiff" hidden>
     </div>
     <div class="globe-hud globe-hud-bl globe-glass" id="globe-status">Drag to rotate · scroll or pinch to zoom · click a pin, a city or a country · drop a photo here</div>
+    <div class="globe-tm globe-glass" id="globe-tm" hidden>
+      <div class="tm-row tm-main">
+        <button type="button" class="tm-play" id="tm-play" aria-label="Play" title="Play or pause (space)"><svg class="i"><use href="#i-play"/></svg></button>
+        <div class="tm-when"><b id="tm-time">–</b><small id="tm-sub"></small></div>
+        <div class="tm-track" id="tm-track"><canvas id="tm-hist" aria-hidden="true"></canvas><input type="range" id="tm-range" min="0" max="10000" step="1" value="10000" aria-label="Moment within the window"></div>
+        <select id="tm-speed" class="tm-sel" aria-label="Playback speed" title="Playback speed: how much time passes each second"></select>
+        <button type="button" class="btn small tm-nowbtn" id="tm-now" title="Back to the present">Now</button>
+        <button type="button" class="gp-close tm-x" id="tm-close" aria-label="Close the time machine" title="Close: back to the present">×</button>
+      </div>
+      <details class="tm-more" id="tm-more" open><summary>Window, earthquakes and replays</summary>
+      <div class="tm-row tm-opts">
+        <label class="tm-f">From <input type="datetime-local" id="tm-from" step="60" aria-label="Start of the window (UTC)"> <span class="tm-z">UTC</span></label>
+        <label class="tm-f">for <select id="tm-span" class="tm-sel" aria-label="Length of the window"></select></label>
+        <label class="tm-f" title="Earthquakes in this window from the USGS catalog, in the area in view (or worldwide when zoomed out)">Earthquakes <select id="tm-mag" class="tm-sel" aria-label="Earthquakes from the USGS catalog"><option value="">off</option><option value="2.5">M2.5+</option><option value="3.5">M3.5+</option><option value="4">M4+</option><option value="4.5">M4.5+</option><option value="5">M5+</option><option value="6">M6+</option><option value="7">M7+</option></select></label>
+        <label class="tm-f">Replay <select id="tm-replay" class="tm-sel" aria-label="Replay a well-known earthquake sequence"><option value="">a known sequence…</option></select></label>
+      </div>
+      </details>
+      <div class="tm-info" id="tm-info" role="status"></div>
+    </div>
     <aside class="globe-panel globe-glass" id="globe-panel" hidden></aside>
   </div>
   <p class="msg" id="globe-msg"></p>
@@ -11429,6 +11590,7 @@ nav.side button:hover{padding-left:16px}
         <li style="--c:#fcd34d"><i class="soft"></i><span><b>City lights</b> on the night side: the 7,000+ populated places of Natural Earth, brighter where more people live. Drawn from that list, not a satellite photo. Zoom in for the names of large cities and capitals.</span></li>
         <li style="--c:#a5b4fc"><i class="hollow"></i><span><b>Regions</b> of a country you asked for (counties, states, provinces): click a country, then <b>Regions of …</b>. Only that country's map is downloaded, once, from geoBoundaries (open licences, shown with it), and kept on this computer.</span></li>
         <li style="--c:#fbbf24"><i></i><span><b>Earthquake</b>, sized by magnitude. Measured by seismic networks; USGS marks each one <i class="tag">reviewed</i> or <i class="tag">automatic</i>.</span></li>
+        <li style="--c:#f87171"><i class="hollow"></i><span><b>Time machine</b> (the clock button): the globe at any moment you pick, with the night side and the sun as they were or will be. With earthquakes switched on, the USGS catalog for that window plays out: each quake appears when it happened, sized by magnitude, older ones dimmer. The bar shows how many came in each slice of the window, ▼ marks M7+, and the gold line is daylight in the middle of the view.</span></li>
         <li style="--c:#f87171"><i></i><span><b>Internet outage</b> in a country: a drop in measured connectivity. It can be a shutdown, a power or cable cut, or a measurement artefact.</span></li>
         <li style="--c:#fb923c"><i class="hollow"></i><span><b>Claimed</b> ransomware victim: posted by the attackers, <b>unverified</b>. Placed only from what the post itself says: a Country or Location field, a country-code domain (.de → Germany), or words like “a Swiss company”. Each placed claim shows which one; the rest are listed, not placed.</span></li>
       </ul>
@@ -11671,7 +11833,7 @@ nav.side button:hover{padding-left:16px}
   <div id="np-out"></div>
 
   <div class="cat np-head"><svg class="i"><use href="#i-globe"/></svg>Tools that go online, and what they send</div>
-  <div class="card"><div class="dtable-wrap"><table class="dtable np-online"><thead><tr><th>Tool</th><th>Contacts</th><th>Sends</th></tr></thead><tbody><tr><td>DNS records, Email security, Email address check</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>the domain name</td></tr><tr><td>WHOIS / RDAP</td><td>rdap.org</td><td>the domain or IP address</td></tr><tr><td>Subdomains</td><td>crt.sh (fallback: api.certspotter.com)</td><td>the domain name</td></tr><tr><td>Archive</td><td>web.archive.org</td><td>the domain or URL</td></tr><tr><td>Password checker</td><td>api.pwnedpasswords.com</td><td>only the first 5 characters of the password's SHA-1 hash (k-anonymity), never the password</td></tr><tr><td>Username</td><td>raw.githubusercontent.com (WhatsMyName site list), then each listed site</td><td>the username, to each site</td></tr><tr><td>Website scanner, robots.txt, Favicon fingerprint, TLS certificate</td><td>the site you enter, directly</td><td>ordinary requests, like a browser would</td></tr><tr><td>Website scanner screenshot</td><td>s.wordpress.com (mShots), fallback image.thum.io</td><td>the page URL</td></tr><tr><td>Subdomain takeover</td><td>certificate logs and DNS (as above), then each subdomain directly</td><td>the domain; ordinary requests to its subdomains</td></tr><tr><td>Full domain report</td><td>all of the services above for one domain, plus the site itself</td><td>the domain name</td></tr><tr><td>Globe: Earthquakes layer (only when switched on)</td><td>earthquake.usgs.gov</td><td>nothing; it downloads the public feed</td></tr><tr><td>Globe: Internet outages layer (only when switched on)</td><td>api.ioda.inetintel.cc.gatech.edu</td><td>only the time window (last 24 hours)</td></tr><tr><td>Globe: Ransomware claims layer (only when switched on)</td><td>www.ransomlook.io</td><td>nothing; it downloads the public list of recent posts</td></tr><tr><td>Globe: a country's regions (only when you ask for that country)</td><td>media.githubusercontent.com (geoBoundaries files)</td><td>only the country's three-letter code, in the file name; the map is then kept on this computer (~/.osint-vault/maps) and not downloaded again</td></tr><tr><td>System status (only when you press Check)</td><td>the services above, archive.org, raw.githubusercontent.com</td><td>fixed test queries about example.com</td></tr><tr><td>Crypto balance (command line only: --crypto)</td><td>blockchain.info (Bitcoin), eth.blockscout.com (Ethereum)</td><td>the address</td></tr><tr><td>Self-update (command line only: --check-update / --update)</td><td>raw.githubusercontent.com (this repository)</td><td>nothing; it downloads dork.py</td></tr></tbody></table></div>
+  <div class="card"><div class="dtable-wrap"><table class="dtable np-online"><thead><tr><th>Tool</th><th>Contacts</th><th>Sends</th></tr></thead><tbody><tr><td>DNS records, Email security, Email address check</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>the domain name</td></tr><tr><td>WHOIS / RDAP</td><td>rdap.org</td><td>the domain or IP address</td></tr><tr><td>Subdomains</td><td>crt.sh (fallback: api.certspotter.com)</td><td>the domain name</td></tr><tr><td>Archive</td><td>web.archive.org</td><td>the domain or URL</td></tr><tr><td>Password checker</td><td>api.pwnedpasswords.com</td><td>only the first 5 characters of the password's SHA-1 hash (k-anonymity), never the password</td></tr><tr><td>Username</td><td>raw.githubusercontent.com (WhatsMyName site list), then each listed site</td><td>the username, to each site</td></tr><tr><td>Website scanner, robots.txt, Favicon fingerprint, TLS certificate</td><td>the site you enter, directly</td><td>ordinary requests, like a browser would</td></tr><tr><td>Website scanner screenshot</td><td>s.wordpress.com (mShots), fallback image.thum.io</td><td>the page URL</td></tr><tr><td>Subdomain takeover</td><td>certificate logs and DNS (as above), then each subdomain directly</td><td>the domain; ordinary requests to its subdomains</td></tr><tr><td>Full domain report</td><td>all of the services above for one domain, plus the site itself</td><td>the domain name</td></tr><tr><td>Globe: Earthquakes layer (only when switched on)</td><td>earthquake.usgs.gov</td><td>nothing; it downloads the public feed</td></tr><tr><td>Globe: Internet outages layer (only when switched on)</td><td>api.ioda.inetintel.cc.gatech.edu</td><td>only the time window (last 24 hours)</td></tr><tr><td>Globe: Ransomware claims layer (only when switched on)</td><td>www.ransomlook.io</td><td>nothing; it downloads the public list of recent posts</td></tr><tr><td>Globe: Time machine earthquake replay (only when you load one)</td><td>earthquake.usgs.gov (catalog search)</td><td>the time window, the minimum magnitude and, for an area, its centre and radius</td></tr><tr><td>Globe: a country's regions (only when you ask for that country)</td><td>media.githubusercontent.com (geoBoundaries files)</td><td>only the country's three-letter code, in the file name; the map is then kept on this computer (~/.osint-vault/maps) and not downloaded again</td></tr><tr><td>System status (only when you press Check)</td><td>the services above, archive.org, raw.githubusercontent.com</td><td>fixed test queries about example.com</td></tr><tr><td>Crypto balance (command line only: --crypto)</td><td>blockchain.info (Bitcoin), eth.blockscout.com (Ethereum)</td><td>the address</td></tr><tr><td>Self-update (command line only: --check-update / --update)</td><td>raw.githubusercontent.com (this repository)</td><td>nothing; it downloads dork.py</td></tr></tbody></table></div>
     <p class="desc">Nothing is sent anywhere else. The connection log above shows each of these as it happens.</p></div>
 
   <div class="cat np-head"><svg class="i"><use href="#i-lock"/></svg>Tools that never touch the network</div>
@@ -13005,7 +13167,8 @@ const GL = {countries: [], byIso: {}, ids: null, W: 0, H: 0, loading: null, read
   spin: true, drag: null, ptrs: new Map(), pinch: null, fly: null, raf: 0, last: 0, tick: 0,
   pins: [], quakes: null, outages: null, claims: null, claimsBy: {}, show: {night: true, lights: true, pins: true, regions: true, quakes: false, outages: false, claims: false},
   towns: null, lights: null, LW: 2048, LH: 1024, when: null, clue: null, clueMask: null, regions: {}, hoverReg: null, det: null,
-  sel: null, hoverId: 0, hits: [], focus: null, r: null, ctx2d: null, cv: null, ov: null, pal: null, R: 1, cx: 0, cy: 0, dpr: 1, cpuAt: 0, cpuKey: ""};
+  sel: null, hoverId: 0, hits: [], focus: null, r: null, ctx2d: null, cv: null, ov: null, pal: null, R: 1, cx: 0, cy: 0, dpr: 1, cpuAt: 0, cpuKey: "",
+  tm: {on: false, t0: 0, t1: 0, cur: 0, playing: false, speed: 3600, last: 0, data: null, label: "", pmax: null, ui: 0, hll: ""}};
 const gbReduced = () => document.documentElement.dataset.motion === "reduce" || matchMedia("(prefers-reduced-motion: reduce)").matches;
 const gbMix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
 const gbCss = (c, a) => `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a === undefined ? 1 : a})`;
@@ -13080,7 +13243,7 @@ function gbSunText(e) {
   return e >= 0 ? `sun ${Math.round(e)}° above the horizon` : e > -6 ? "civil twilight" : e > -12 ? "nautical twilight" : e > -18 ? "astronomical twilight" : "night";
 }
 const gbPop = (n) => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + " million" : n.toLocaleString("en");
-const gbWhenTxt = () => GL.when === null ? "now" : "at photo time";
+const gbWhenTxt = () => GL.when === null ? "now" : GL.tm.on ? "then" : "at photo time";
 const gbUtc = (ms) => new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC";
 const gbDur = (m) => m >= 2880 ? Math.round(m / 1440) + " days" : m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min` : m + " min";
 const gbKm = (a, b, c, d) => { const x = Math.sin((c - a) * D2R / 2) ** 2 + Math.cos(a * D2R) * Math.cos(c * D2R) * Math.sin((d - b) * D2R / 2) ** 2; return 12742 * Math.asin(Math.min(1, Math.sqrt(x))); };
@@ -13294,6 +13457,8 @@ function gbFree() {
   if (s.width) {
     const pn = $("globe-panel"), r = pn && !pn.hidden ? pn.getBoundingClientRect() : null;
     if (r && r.width) { if (r.top - s.top > s.height * .25) y1 = Math.max(H * .3, (r.top - s.top) * d); else x1 = Math.max(W * .3, (r.left - s.left) * d); }
+    const tm = $("globe-tm"), tr = tm && !tm.hidden ? tm.getBoundingClientRect() : null;
+    if (tr && tr.height) y1 = Math.min(y1, Math.max(H * .3, (tr.top - s.top) * d));
     for (const e of [$("globe-clock"), $("globe-layers")]) {                 // the clock and the layers chip run across the top
       const q = e && e.getBoundingClientRect();
       if (q && q.width > s.width * .5 && q.bottom > s.top) y0 = Math.max(y0, Math.min(y1 * .5, (q.bottom - s.top) * d));
@@ -13541,8 +13706,10 @@ function gbDrawGL() {
 }
 // no WebGL: the same picture at lower resolution on a 2D canvas, redrawn only when the view changes
 function gbDrawCPU(now) {
-  const key = [GL.lon.toFixed(2), GL.lat.toFixed(2), GL.zoom.toFixed(3), GL.hoverId, gbSelId(), GL.show.night, GL.show.lights, GL.cv.width, GL.cv.height, GL.det ? GL.det.stamp : 0].join();
+  const base = [GL.lon.toFixed(2), GL.lat.toFixed(2), GL.zoom.toFixed(3), GL.hoverId, gbSelId(), GL.show.night, GL.show.lights, GL.cv.width, GL.cv.height, GL.det ? GL.det.stamp : 0].join();
+  const key = base + "|" + (GL.when === null ? 0 : Math.round(GL.when / 6e5));
   if (key === GL.cpuKey && now - GL.cpuAt < 30000) return;
+  if (GL.cpuKey.split("|")[0] === base && now - GL.cpuAt < 200) return;      // only the time moved: not every frame
   GL.cpuKey = key; GL.cpuAt = now;
   const c = GL.ctx2d, cw = GL.cv.width, ch = GL.cv.height, k = Math.max(1, Math.ceil(Math.max(cw, ch) / 480)), w = Math.ceil(cw / k), h = Math.ceil(ch / k);
   const img = c.createImageData(w, h), D = img.data, P = GL.pal, M = gbRot(GL.lon, GL.lat), S = gbSunVec(), R = GL.R / k, cx = GL.cx / k, cy = GL.cy / k, lut = GL.lut || new Uint8Array(1024);
@@ -13703,6 +13870,7 @@ function gbDrawOv(now) {
     gbMarker(c, p[0], p[1], r, col, p[2], {fill: .42, ring: col, pulse: fresh ? ph(1800, (q.lat + 90) / 180) : undefined});
     hits.push({x: p[0], y: p[1], r: r + 4 * d, kind: "quake", ref: q, label: `M${m.toFixed(1)} · ${q.place || "earthquake"}`});
   });
+  if (GL.tm.on && GL.tm.data) tmDraw(c, at, hits, P, still);
   if (GL.clue) GL.clue.countries.forEach((k) => {
     if (k.all && k.drawn) return;
     k.zones.forEach((z) => {
@@ -13726,7 +13894,7 @@ function gbDrawOv(now) {
   if (sel) {
     const h = hits.find((x) => x.kind === sel.kind && (sel.ref ? x.ref === sel.ref : x.iso === sel.iso));
     if (h) {
-      const col = {pin: P.ac, quake: P.quake, outage: P.out, claims: P.claim, city: P.city, zone: P.clue}[h.kind];
+      const col = {pin: P.ac, quake: P.quake, tmq: gbQuakeColor(h.ref[4], P), outage: P.out, claims: P.claim, city: P.city, zone: P.clue}[h.kind];
       c.beginPath(); c.arc(h.x, h.y, h.r + 5 * d, 0, 7); c.strokeStyle = gbCss(col, .95); c.lineWidth = 2 * d; c.stroke();
       gbLabel(c, h.x, h.y, h.label.length > 46 ? h.label.slice(0, 45) + "…" : h.label, col);
     }
@@ -13753,11 +13921,12 @@ function gbFrame(now) {
   } else if (!GL.drag && !GL.pinch) {
     if (Math.abs(GL.vlon) > .5 || Math.abs(GL.vlat) > .5) {
       GL.lon += GL.vlon * dt; GL.lat += GL.vlat * dt; const dec = Math.exp(-dt * 3.2); GL.vlon *= dec; GL.vlat *= dec;
-    } else if (GL.spin && !GL.sel && GL.zoom < 2.5 && !gbReduced()) GL.lon += 5 * dt / Math.sqrt(GL.zoom);
+    } else if (GL.spin && !GL.sel && !(GL.tm.on && GL.tm.data) && GL.zoom < 2.5 && !gbReduced()) GL.lon += 5 * dt / Math.sqrt(GL.zoom);
   }
   GL.lat = Math.max(-80, Math.min(80, GL.lat)); GL.lon = ((GL.lon + 540) % 360) - 180;
   GL.R = Math.min(GL.cv.width, GL.cv.height) / 2 * .84 * GL.zoom;
   if (!GL.pal) { GL.pal = gbPalette(); gbLut(); }
+  if (GL.tm.on) tmStep(now);
   gbDetail(now);
   if (GL.r) gbDrawGL(); else gbDrawCPU(now);
   gbDrawOv(now);
@@ -13772,6 +13941,10 @@ function gbClock() {
 // show the sun and the night side at another moment (a photo's capture time); null = now
 function gbSetWhen(ms) {
   GL.when = ms === null || ms === undefined || !isFinite(ms) ? null : ms;
+  if (GL.tm.on) {                                    // the time machine shows that moment instead
+    if (GL.when !== null) return tmFollow(GL.when);
+    const n = Date.now(); return tmNewWindow(n - tmSpan(), n, n);
+  }
   $("globe-when").hidden = GL.when === null;
   if (GL.when !== null) $("globe-when-t").textContent = gbUtc(GL.when);
   $("globe-clock").classList.toggle("past", GL.when !== null);
@@ -13802,9 +13975,10 @@ function gbHover(ev) {
   if (!h && !id) { tip.hidden = true; return; }
   const cty = id ? GL.countries[id - 1] : null;
   let sub;
-  const at = GL.when === null ? "" : " (photo time)";
+  const at = GL.when === null ? "" : GL.tm.on ? " (then)" : " (photo time)";
   if (h && h.kind === "city") { const [, i, pop, cap] = h.ref; sub = `${cap ? "Capital · " : ""}${gbPop(pop)} people · ${gbSunText(gbSunEl(GL.towns.lat[i], GL.towns.lon[i]))}${at}`; }
   else if (h && h.kind === "zone") sub = `On UTC${GL.clue.offset} when the photo was taken · ${gbSunText(gbSunEl(h.ref.lat, h.ref.lon))}`;
+  else if (h && h.kind === "tmq") sub = `Earthquake · ${tmFmt(h.ref[0])} · USGS catalog`;
   else if (h) sub = {pin: "Your pin", quake: "Earthquake · USGS", outage: "Internet outage · IODA", claims: "Claimed, unverified · RansomLook"}[h.kind];
   else sub = (cty.iso || "") + (ll ? ` · ${gbFmtLL(ll[0], ll[1])} · ${gbSunText(gbSunEl(ll[0], ll[1]))}${at}` : "");
   if (!h && rg) sub = `${rg.R.kind || "Region"} · ${cty ? cty.name : rg.R.country}` + (ll ? ` · ${gbSunText(gbSunEl(ll[0], ll[1]))}${at}` : "");
@@ -13864,6 +14038,7 @@ function gbBind() {
     else if (ev.key === "+" || ev.key === "=") { ev.preventDefault(); ev.stopPropagation(); gbZoom(1.25); }
     else if (ev.key === "-" || ev.key === "_") { ev.preventDefault(); ev.stopPropagation(); gbZoom(.8); }
     else if (ev.key === "Escape" && GL.sel) { ev.stopPropagation(); GL.sel = null; gbPanel(); }
+    else if (ev.key === " " && GL.tm.on) { ev.preventDefault(); ev.stopPropagation(); tmPlay(!GL.tm.playing); }
   });
   $("globe-zin").addEventListener("click", () => gbZoom(1.35));
   $("globe-zout").addEventListener("click", () => gbZoom(1 / 1.35));
@@ -13885,6 +14060,7 @@ function gbBind() {
   stage.addEventListener("dragleave", (ev) => { if (!stage.contains(ev.relatedTarget)) stage.classList.remove("drop"); });
   stage.addEventListener("drop", (ev) => { if (!hasFiles(ev)) return; ev.preventDefault(); stage.classList.remove("drop"); const f = ev.dataTransfer.files[0]; if (f) gbPhotoFile(f); });
   $("globe-when-now").addEventListener("click", () => gbSetWhen(null));
+  tmWire();
   document.addEventListener("fullscreenchange", fsChange); document.addEventListener("webkitfullscreenchange", fsChange);
   $("globe-shot").addEventListener("click", gbShot);
   new ResizeObserver(() => { gbResize(); gbKick(); }).observe($("globe-stage"));
@@ -13898,6 +14074,247 @@ function gbBind() {
     if (!GL.pins.length || !confirm(`Remove all ${GL.pins.length} pins from this browser?`)) return;
     GL.pins = []; gbPinsSave(); if (GL.sel && GL.sel.kind === "pin") GL.sel = null; gbAfter();
   });
+}
+
+// ── time machine: the globe at any moment, and earthquake sequences replayed from the USGS catalog ──
+const TM_DAY = 864e5;
+const TM_SPEEDS = [[60, "1 min/s"], [600, "10 min/s"], [3600, "1 h/s"], [21600, "6 h/s"], [86400, "1 day/s"], [604800, "1 week/s"], [2592000, "30 days/s"]];
+const TM_SPANS = [[1, "1 day"], [3, "3 days"], [7, "1 week"], [10, "10 days"], [14, "2 weeks"], [21, "3 weeks"], [30, "30 days"], [91, "3 months"], [365, "1 year"]];
+// search settings only (start UTC, days, centre, radius in km, minimum magnitude): what is shown is whatever the USGS catalog returns
+const TM_REPLAYS = [
+  ["Sumatra–Andaman, December 2004 (M9.1)", "2004-12-25T12:00Z", 14, 6.0, 94.5, 1500, 4.5],
+  ["Maule, Chile, February 2010 (M8.8)", "2010-02-26T18:00Z", 10, -36.1, -72.9, 600, 4.5],
+  ["Tōhoku, Japan, March 2011 (M9.1)", "2011-03-09T00:00Z", 10, 38.3, 142.4, 700, 4.5],
+  ["Gorkha, Nepal, April–May 2015 (M7.8)", "2015-04-24T18:00Z", 21, 28.0, 85.0, 400, 4],
+  ["Ridgecrest, California, July 2019 (M7.1)", "2019-07-04T12:00Z", 7, 35.75, -117.55, 60, 2.5],
+  ["Kahramanmaraş, Türkiye–Syria, February 2023 (M7.8)", "2023-02-05T18:00Z", 10, 37.5, 37.5, 400, 3.5],
+  ["Kamchatka, Russia, July 2025 (M8.8)", "2025-07-29T12:00Z", 10, 52.5, 160.0, 700, 4.5]];
+const tmFmt = (ms, sec) => new Date(ms).toISOString().slice(0, sec ? 19 : 16).replace("T", " ") + " UTC";
+const tmIso = (ms) => new Date(ms).toISOString().slice(0, 19) + "Z";
+function tmRel(ms) {
+  const d = Date.now() - ms, a = Math.abs(d), w = d >= 0 ? " ago" : " from now";
+  if (a < 9e4) return "now";
+  if (a < 2 * TM_DAY) return Math.round(a / 36e5) + " h" + w;
+  if (a < 400 * TM_DAY) return Math.round(a / TM_DAY) + " days" + w;
+  return (a / (365.25 * TM_DAY)).toFixed(a < 3650 * TM_DAY ? 1 : 0) + " years" + w;
+}
+function tmWire() {
+  TM_SPEEDS.forEach(([v, t]) => { const o = el("option", "", t); o.value = String(v); $("tm-speed").appendChild(o); });
+  TM_SPANS.forEach(([v, t]) => { const o = el("option", "", t); o.value = String(v); $("tm-span").appendChild(o); });
+  TM_REPLAYS.forEach((r, i) => { const o = el("option", "", r[0]); o.value = String(i); $("tm-replay").appendChild(o); });
+  $("globe-tm-btn").addEventListener("click", () => tmOpen(!GL.tm.on));
+  $("tm-close").addEventListener("click", () => tmOpen(false));
+  $("tm-play").addEventListener("click", () => tmPlay(!GL.tm.playing));
+  $("tm-speed").addEventListener("change", (ev) => { GL.tm.speed = +ev.target.value; });
+  $("tm-range").addEventListener("input", (ev) => { const T = GL.tm; if (T.playing) tmPlay(false); T.cur = T.t0 + (T.t1 - T.t0) * ev.target.value / 10000; tmShow(); gbKick(); });
+  $("tm-range").addEventListener("change", () => tmShow(true, true));
+  $("tm-now").addEventListener("click", () => { tmPlay(false); const n = Date.now(); tmNewWindow(n - tmSpan(), n, n); });
+  $("tm-from").addEventListener("change", (ev) => {
+    const t = Date.parse(ev.target.value + "Z"); if (!isFinite(t)) return;
+    tmPlay(false); tmNewWindow(t, t + tmSpan(), t);
+  });
+  $("tm-span").addEventListener("change", () => { const T = GL.tm; tmPlay(false); tmNewWindow(T.t0, T.t0 + tmSpan(), T.cur); });
+  $("tm-mag").addEventListener("change", (ev) => { $("tm-replay").value = ""; GL.tm.label = ""; if (ev.target.value) tmLoad(); else tmData(null); });
+  $("tm-replay").addEventListener("change", (ev) => { if (ev.target.value !== "") tmReplay(+ev.target.value); });
+  new ResizeObserver(() => { tmSize(); tmHist(); }).observe($("globe-tm"));
+  matchMedia("(max-width: 700px)").addEventListener("change", (e) => { if (!e.matches) $("tm-more").open = true; });
+}
+const tmSpan = () => (+$("tm-span").value || 1) * TM_DAY;
+function tmOpen(on) {
+  const T = GL.tm;
+  if (on === T.on) return;
+  if (!on) { T.playing = false; T.on = false; tmData(null); }
+  T.on = on;
+  $("globe-tm").hidden = !on; $("globe-tm-btn").setAttribute("aria-pressed", String(on)); $("globe-stage").classList.toggle("tm-on", on);
+  if (on) {
+    $("globe-when").hidden = true; $("globe-clock").classList.add("past");
+    const phone = matchMedia("(max-width: 700px)").matches;
+    $("tm-more").open = !phone; if (phone) $("globe-layers").open = false;
+    const t = GL.when === null ? Date.now() : GL.when, sp = tmSpan();
+    if (GL.when === null) tmWindow(t - sp, t, t); else tmWindow(t - sp / 2, t + sp / 2, t);
+    tmPlay(false); tmInfo(); tmSize();
+  } else { gbSetWhen(null); gbLists(); }
+  gbKick();
+}
+function tmSize() { const b = $("globe-tm"); if (!b.hidden) $("globe-stage").style.setProperty("--tmh", b.offsetHeight + "px"); }
+// a new window: the old catalog search no longer fits, so search again if earthquakes are switched on
+function tmNewWindow(t0, t1, cur) {
+  $("tm-replay").value = ""; GL.tm.label = "";
+  tmData(null); tmWindow(t0, t1, cur);
+  if ($("tm-mag").value) tmLoad();
+}
+function tmWindow(t0, t1, cur) {
+  const T = GL.tm;
+  T.t0 = t0; T.t1 = Math.max(t0 + 6e4, t1); T.cur = Math.max(T.t0, Math.min(T.t1, cur === undefined ? T.t0 : cur));
+  $("tm-from").value = new Date(T.t0).toISOString().slice(0, 16);
+  const want = (T.t1 - T.t0) / 3e4;            // the whole window in about half a minute
+  T.speed = TM_SPEEDS.reduce((b, [v]) => Math.abs(Math.log(v / want)) < Math.abs(Math.log(b / want)) ? v : b, TM_SPEEDS[0][0]);
+  $("tm-speed").value = String(T.speed);
+  tmHist(); tmShow(true, true);
+}
+// the photo time (or "Back to now") while the time machine is open: go there, inside the window or around it
+function tmFollow(t) {
+  const T = GL.tm;
+  if (t < T.t0 || t > T.t1) { const sp = T.t1 - T.t0; tmNewWindow(t - sp / 2, t + sp / 2, t); }
+  else { T.cur = t; tmShow(true, true); }
+}
+function tmSeek(t) { const T = GL.tm; T.cur = Math.max(T.t0, Math.min(T.t1, t)); tmShow(true, true); gbKick(); }
+function tmPlay(on) {
+  const T = GL.tm;
+  if (on && T.cur >= T.t1 - 1) T.cur = T.t0;          // at the end: from the start again
+  T.playing = !!on && T.on; T.last = 0;
+  const b = $("tm-play"); b.replaceChildren(icon(T.playing ? "#i-pause" : "#i-play")); b.setAttribute("aria-label", T.playing ? "Pause" : "Play");
+  if (T.on) tmShow(true, !T.playing);
+  gbKick();
+}
+function tmStep(now) {
+  const T = GL.tm;
+  if (!T.playing) { T.last = 0; return; }
+  const dt = T.last ? Math.min(250, now - T.last) : 0; T.last = now;
+  T.cur = Math.min(T.t1, T.cur + dt * T.speed);
+  if (T.cur >= T.t1) tmPlay(false); else tmShow();
+}
+// the moment on the globe and in the bar; "full" also refreshes the panel and the list (not every frame)
+function tmShow(force, full) {
+  const T = GL.tm, now = performance.now(), p = (T.cur - T.t0) / (T.t1 - T.t0 || 1);
+  GL.when = T.cur;
+  $("tm-range").value = String(Math.round(p * 10000));
+  $("tm-track").style.setProperty("--p", (p * 100).toFixed(2) + "%");
+  $("tm-time").textContent = tmFmt(T.cur);
+  let sub = new Date(T.cur).toLocaleDateString("en-GB", {weekday: "long", timeZone: "UTC"}) + " · " + tmRel(T.cur);
+  if (T.data && T.data.q.length) { const n = tmIndex(T.cur); sub = n ? `${n.toLocaleString("en")} so far · strongest M${T.pmax[n - 1].toFixed(1)}` : "no earthquakes yet"; }
+  $("tm-sub").textContent = sub;
+  const ll = GL.lat.toFixed(0) + "," + GL.lon.toFixed(0);
+  if (force || now - T.ui > 250) {
+    T.ui = now; gbClock();
+    if (ll !== T.hll) tmHist();                // the day/night strip is for the middle of the view
+    if (full || (GL.sel && now - (T.pui || 0) > 600)) { T.pui = now; if (GL.sel) gbPanel(); }
+    if (full) gbLists();
+  }
+}
+function tmIndex(t) {           // how many of the (time-sorted) earthquakes have happened by t
+  const Q = GL.tm.data.q; let lo = 0, hi = Q.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (Q[m][0] <= t) lo = m + 1; else hi = m; }
+  return lo;
+}
+function tmViewArea() {         // the area in view; most of a hemisphere means the whole world
+  if (GL.zoom < 1.5) return null;
+  const vr = Math.asin(Math.min(1, Math.hypot(GL.cv.width, GL.cv.height) / 2 / GL.R)) / D2R;
+  return {lat: +GL.lat.toFixed(3), lon: +(((GL.lon + 540) % 360) - 180).toFixed(3), radius: Math.round(Math.max(20, Math.min(20000, vr * 111.2)))};
+}
+async function tmLoad(area, label) {
+  const T = GL.tm, mm = $("tm-mag").value, info = $("tm-info");
+  if (!mm) return;
+  if (T.t0 >= Date.now()) { tmData(null); info.className = "tm-info err"; info.textContent = "That window has not happened yet, so there are no earthquakes to show."; return; }
+  if (area === undefined) area = tmViewArea();
+  const t = ticket("tm");
+  info.className = "tm-info busy"; info.textContent = "Searching the USGS earthquake catalog…"; $("tm-mag").disabled = true;
+  try {
+    const d = await api(`/api/quake-history?start=${enc(tmIso(T.t0))}&end=${enc(tmIso(T.t1))}&minmag=${enc(mm)}` +
+                        (area ? `&lat=${area.lat}&lon=${area.lon}&radius=${area.radius}` : ""));
+    if (stale("tm", t) || !T.on) return;
+    T.label = label || ""; tmData(d);
+  } catch (e) {
+    if (stale("tm", t)) return;
+    tmData(null); info.className = "tm-info err"; info.textContent = e.message;
+  } finally { $("tm-mag").disabled = false; }
+}
+function tmData(d) {
+  const T = GL.tm;
+  if (!d) ticket("tm");
+  T.data = d; T.pmax = null; $("globe-tip").hidden = true;
+  if (d) {
+    let mx = -9; T.pmax = new Float32Array(d.q.length);
+    d.q.forEach((r, i) => { r.lab = `M${r[4].toFixed(1)} · ${r[5] || gbFmtLL(r[1], r[2])}`; mx = Math.max(mx, r[4]); T.pmax[i] = mx; });
+  }
+  if (GL.sel && GL.sel.kind === "tmq") GL.sel = null;
+  tmInfo(); tmHist();
+  if (T.on) tmShow(true, true); else gbLists();
+  if (GL.sel === null) gbPanel();
+}
+function tmInfo() {
+  const T = GL.tm, D = T.data, info = $("tm-info");
+  info.className = "tm-info"; info.replaceChildren();
+  if (!D) { info.textContent = $("tm-mag").value ? "" : "Pick a moment, or switch earthquakes on to see the catalog for this window."; return; }
+  const where = D.area ? `within ${D.area.radius_km.toLocaleString("en")} km of ${gbFmtLL(D.area.lat, D.area.lon)}` : "worldwide";
+  if (!D.count) { info.textContent = `No earthquakes of M${D.minmag}+ ${where} in the USGS catalog for this window.`; return; }
+  info.append(`${D.count.toLocaleString("en")} earthquake${D.count === 1 ? "" : "s"} of M${D.minmag}+ ${where}` +
+              (D.truncated ? ` (the strongest of ${D.total ? D.total.toLocaleString("en") : "more"})` : "") + " · USGS · largest: ");
+  const r = D.q[D.largest], b = el("button", "", `M${r[4].toFixed(1)} ${r[5] || ""}`.trim()); b.type = "button";
+  b.title = tmFmt(r[0]);
+  b.addEventListener("click", () => { tmPlay(false); tmSeek(r[0] + 1); GL.sel = {kind: "tmq", ref: r}; gbPanel(); gbFly(r[1], r[2], Math.max(GL.zoom, 2.4)); });
+  info.append(b);
+}
+function tmSourceText() {
+  const D = GL.tm.data, where = D.area ? `within ${D.area.radius_km.toLocaleString("en")} km of ${gbFmtLL(D.area.lat, D.area.lon)}` : "worldwide";
+  return `Source: ${D.source} (public domain). ${D.count.toLocaleString("en")} earthquakes of M${D.minmag}+ ${where}, ` +
+    `${D.start.slice(0, 16).replace("T", " ")} to ${D.end.slice(0, 16).replace("T", " ")} UTC` +
+    (D.truncated ? `; the catalog has ${D.total ? D.total.toLocaleString("en") : "more"} for this search and the strongest ${D.count.toLocaleString("en")} are shown` : "") +
+    ". The catalog misses more small earthquakes in remote areas and in earlier decades, so compare like with like.";
+}
+function tmReplay(i) {
+  const [label, start, days, la, lo, rk, mm] = TM_REPLAYS[i], t0 = Date.parse(start), T = GL.tm;
+  tmPlay(false); tmData(null);
+  $("tm-span").value = String(days); $("tm-mag").value = String(mm);
+  tmWindow(t0, t0 + days * TM_DAY, t0);
+  $("tm-replay").value = String(i);
+  GL.sel = null; gbPanel(); $("globe-layers").open = false;           // the area needs the room
+  const k = rk / 111.2, c = Math.max(.2, Math.cos(la * D2R));
+  gbFitPoints([[la + k, lo], [la - k, lo], [la, lo + k / c], [la, lo - k / c]], 9, -.06);
+  tmLoad({lat: la, lon: lo, radius: rk}, label).then(() => { if (T.on && T.data && $("tm-replay").value === String(i) && !gbReduced()) tmPlay(true); });
+}
+// the bar: earthquakes per slice of the window (coloured by the strongest in it), and the sun in the middle of the view along the bottom
+function tmHist() {
+  const T = GL.tm, cv = $("tm-hist");
+  if (!T.on || !cv) return;
+  const d = Math.min(2, window.devicePixelRatio || 1), w = Math.round(cv.clientWidth * d), h = Math.round(cv.clientHeight * d);
+  if (!w || !h) return;
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const c = cv.getContext("2d"), P = GL.pal || gbPalette(), span = T.t1 - T.t0, sh = 4 * d;
+  c.clearRect(0, 0, w, h);
+  T.hll = GL.lat.toFixed(0) + "," + GL.lon.toFixed(0);
+  const N = Math.max(24, Math.min(480, Math.floor(w / (2 * d))));
+  for (let i = 0; i < N; i++) {
+    const e = gbSunEl(GL.lat, GL.lon, T.t0 + span * (i + .5) / N), a = Math.max(0, Math.min(1, (e + 12) / 18));
+    if (a > 0) { c.fillStyle = gbCss(P.city, a * .75); c.fillRect(i * w / N, h - sh, w / N + .5, sh); }
+  }
+  if (!T.data || !T.data.q.length) return;
+  const Q = T.data.q, B = Math.max(20, Math.min(240, Math.floor(w / (4 * d)))), cnt = new Uint32Array(B), mx = new Float32Array(B).fill(-9);
+  for (const r of Q) { const b = Math.max(0, Math.min(B - 1, Math.floor((r[0] - T.t0) / span * B))); cnt[b]++; if (r[4] > mx[b]) mx[b] = r[4]; }
+  let top = 1; for (const v of cnt) if (v > top) top = v;
+  const bw = w / B, base = h - sh - 2 * d;
+  for (let b = 0; b < B; b++) if (cnt[b]) {
+    const bh = Math.max(2 * d, Math.sqrt(cnt[b] / top) * (base - 7 * d));
+    c.fillStyle = gbCss(gbQuakeColor(mx[b], P), .8); c.fillRect(b * bw + .5 * d, base - bh, Math.max(d, bw - d), bh);
+  }
+  c.fillStyle = gbCss(P.quake2, .95);
+  for (const r of Q) if (r[4] >= 7) {
+    const x = (r[0] - T.t0) / span * w;
+    c.beginPath(); c.moveTo(x - 4 * d, 1); c.lineTo(x + 4 * d, 1); c.lineTo(x, 6 * d); c.closePath(); c.fill();
+  }
+}
+// on the globe: every earthquake up to the moment shown, older ones dimmer, the newest ringing out
+function tmDraw(c, at, hits, P, still) {
+  const T = GL.tm, Q = T.data.q, n = tmIndex(T.cur), d = GL.dpr, win = T.t1 - T.t0, rip = T.speed * 1500, fade = win * .15;
+  let tag = null;
+  for (let i = 0; i < n; i++) {
+    const q = Q[i], p = at(q[1], q[2]); if (!p) continue;
+    const age = T.cur - q[0], m = q[4], col = gbQuakeColor(m, P), r = (2 + Math.max(0, m - 2) * 2.1) * d, a = p[2] * (.32 + .68 * Math.exp(-age / fade));
+    if (!still && age < rip) {
+      const k = age / rip;
+      c.beginPath(); c.arc(p[0], p[1], r * (1.25 + (2 + m * .45) * k), 0, 7);
+      c.strokeStyle = gbCss(col, (1 - k) * .9 * p[2]); c.lineWidth = (1 + Math.max(0, m - 4) * .45) * d; c.stroke();
+      if (m >= 7) {
+        c.beginPath(); c.arc(p[0], p[1], Math.min(GL.ov.width, GL.ov.height) * (.03 + .32 * k) * (m - 6) / 3, 0, 7);
+        c.strokeStyle = gbCss(col, (1 - k) * .45 * p[2]); c.lineWidth = 2 * d; c.stroke();
+      }
+    }
+    c.beginPath(); c.arc(p[0], p[1], r, 0, 7); c.fillStyle = gbCss(col, a * .45); c.fill();
+    c.lineWidth = 1.1 * d; c.strokeStyle = gbCss(col, a); c.stroke();
+    if (m >= 6.5 && age < rip * 2.5 && (!tag || m >= tag.m)) tag = {x: p[0], y: p[1], m, col, t: q[0]};
+    hits.push({x: p[0], y: p[1], r: r + 4 * d, kind: "tmq", ref: q, label: q.lab});
+  }
+  if (tag && !(GL.sel && GL.sel.kind === "tmq")) gbLabel(c, tag.x, tag.y, `M${tag.m.toFixed(1)} · ${tmFmt(tag.t)}`, tag.col);
 }
 
 // ── pins (kept in this browser) ──
@@ -13963,8 +14380,8 @@ function gbShot() {
   const W = GL.cv.width, H = GL.cv.height, d = GL.dpr, P = GL.pal, c = document.createElement("canvas"); c.width = W; c.height = H;
   const x = c.getContext("2d");
   x.fillStyle = gbCss(P.bg); x.fillRect(0, 0, W, H); x.drawImage(GL.cv, 0, 0); x.drawImage(GL.ov, 0, 0);
-  const t = new Date(gbNow()).toISOString().slice(0, 16).replace("T", " ") + " UTC" + (GL.when === null ? "" : " (photo time)");
-  const src = ["map: Natural Earth"].concat(GL.show.regions && Object.keys(GL.regions).length ? ["regions: geoBoundaries"] : [], GL.clue ? ["time zones: IANA tz " + GL.clue.tzdb] : [], GL.show.quakes && GL.quakes ? ["earthquakes: USGS"] : [], GL.show.outages && GL.outages ? ["outages: IODA"] : [],
+  const t = new Date(gbNow()).toISOString().slice(0, 16).replace("T", " ") + " UTC" + (GL.when === null || GL.tm.on ? "" : " (photo time)");
+  const src = ["map: Natural Earth"].concat(GL.show.regions && Object.keys(GL.regions).length ? ["regions: geoBoundaries"] : [], GL.clue ? ["time zones: IANA tz " + GL.clue.tzdb] : [], GL.show.quakes && GL.quakes ? ["earthquakes: USGS"] : [], GL.tm.on && GL.tm.data ? ["earthquake replay: USGS ComCat"] : [], GL.show.outages && GL.outages ? ["outages: IODA"] : [],
                                            GL.show.claims && GL.claims ? ["claims (unverified): RansomLook"] : []);
   x.font = `500 ${12 * d}px system-ui,-apple-system,Segoe UI,sans-serif`; x.textBaseline = "bottom";
   const line = `The OSINT Vault · ${t} · ${src.join(" · ")}`, tw = x.measureText(line).width;
@@ -14110,6 +14527,16 @@ function gbPanel() {
     parts.push(gbKv([["Time", q.time ? q.time.replace("T", " ").replace("Z", " UTC") + ` (${gbAgo(q.time)})` : ""], ["Depth", q.depth_km !== null ? q.depth_km + " km" : ""],
                     ["Epicentre", gbFmtLL(q.lat, q.lon)], ["Tsunami flag", q.tsunami ? "yes (check official warnings)" : ""], ["PAGER alert", q.alert || ""]]));
     if (q.url) acts.appendChild(gbLinkBtn("USGS event page", q.url));
+  } else if (s.kind === "tmq") {
+    const r = s.ref, m = r[4];
+    set("Earthquake · USGS catalog", `M${m.toFixed(1)} · ${r[5] || "unnamed location"}`, gbCss(gbQuakeColor(m, P)));
+    parts.push(gbKv([["Time", tmFmt(r[0], true)], ["Depth", r[3] !== null ? r[3] + " km" : ""], ["Epicentre", gbFmtLL(r[1], r[2])],
+                    ["Nearest town", gbNearText(gbNearest(r[1], r[2]))], ["Tsunami flag", r[7] ? "yes" : ""], ["Sun there then", gbSunText(gbSunEl(r[1], r[2], r[0]))]]));
+    if (GL.tm.cur < r[0] || GL.tm.cur - r[0] > 36e5) {
+      const b = el("button", "btn small", "Go to this moment"); b.type = "button";
+      b.addEventListener("click", () => { tmPlay(false); tmSeek(r[0] + 1); }); acts.appendChild(b);
+    }
+    if (r[6]) acts.appendChild(gbLinkBtn("USGS event page", "https://earthquake.usgs.gov/earthquakes/eventpage/" + r[6]));
   } else if (s.kind === "outage") {
     const o = s.ref;
     set("Internet outage · IODA", o.name, gbCss(P.out));
@@ -14227,6 +14654,17 @@ function gbLists() {
       return [m, q.place || gbFmtLL(q.lat, q.lon), (q.time || "").slice(0, 16).replace("T", " "), q.depth_km !== null ? q.depth_km + " km" : "–", q.status || "–"];
     }), (i) => focus({kind: "quake", ref: top[i]}, top[i].lat, top[i].lon)));
     c.appendChild(el("p", "desc", `Source: ${GL.quakes.source} (public domain). Feed generated ${(GL.quakes.generated || "").replace("T", " ").replace("Z", " UTC")}.`));
+    out.appendChild(c);
+  }
+  if (GL.tm.on && GL.tm.data && GL.tm.data.q.length) {
+    const D = GL.tm.data, top = D.q.slice().sort((a, b) => b[4] - a[4] || a[0] - b[0]).slice(0, 12);
+    out.appendChild(el("div", "cat", `Time machine · ${GL.tm.label || "earthquakes in this window"} · the strongest ${top.length}`));
+    const c = el("div", "card");
+    c.appendChild(gbTable(["Mag", "Where", "When (UTC)", "Depth"], top.map((r) => {
+      const m = el("span", "gl-mag", r[4].toFixed(1)); m.style.setProperty("--c", gbCss(gbQuakeColor(r[4], P)));
+      return [m, r[5] || gbFmtLL(r[1], r[2]), new Date(r[0]).toISOString().slice(0, 16).replace("T", " "), r[3] !== null ? r[3] + " km" : "–"];
+    }), (i) => { tmPlay(false); tmSeek(top[i][0] + 1); focus({kind: "tmq", ref: top[i]}, top[i][1], top[i][2]); }));
+    c.appendChild(el("p", "desc", tmSourceText()));
     out.appendChild(c);
   }
   if (GL.outages && GL.show.outages) {
@@ -16414,6 +16852,16 @@ def web_route(path: str):
         finally:
             _EXT_SLOTS.release()
         if "error" in r: return bad(r["error"], 400 if r["error"].startswith("Unknown feed") else 502)
+        return js(r)
+    if route == "/api/quake-history":
+        area = [arg(k) for k in ("lat", "lon", "radius")]
+        if not _EXT_SLOTS.acquire(blocking=False):
+            return bad("Too many lookups are running at once; wait a few seconds.", 429)
+        try:
+            r = usgs_history(arg("start"), arg("end"), arg("minmag") or 4.5, *(area if any(area) else (None, None, None)))
+        finally:
+            _EXT_SLOTS.release()
+        if "error" in r: return bad(r["error"], 400 if r.get("bad") else 502)
         return js(r)
     if route == "/api/regions":
         cached = arg("cached") == "1"

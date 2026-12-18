@@ -4967,6 +4967,193 @@ class TestGlobe(unittest.TestCase):
             self.assertIn(hook, page)
 
 
+class TestTimeMachine(unittest.TestCase):
+    """The globe's time machine: a USGS catalog search for a past window (answers are recorded shapes; no network)."""
+
+    def setUp(self):
+        import datetime
+        dork._QH_CACHE.clear()
+        self.now = datetime.datetime(2026, 12, 18, 12, 0, tzinfo=datetime.timezone.utc)
+
+    def tearDown(self):
+        dork._QH_CACHE.clear()
+
+    @staticmethod
+    def quake(t, lon, lat, mag, depth=10.0, eid="us1", place="x", tsunami=0):
+        return {"id": eid, "properties": {"time": t, "mag": mag, "place": place, "tsunami": tsunami},
+                "geometry": {"type": "Point", "coordinates": [lon, lat] + ([] if depth is None else [depth])}}
+
+    def test_utc_times(self):
+        import datetime
+        utc = datetime.timezone.utc
+        self.assertEqual(dork._utc_arg("2011-03-11T05:46:24Z"), datetime.datetime(2011, 3, 11, 5, 46, 24, tzinfo=utc))
+        self.assertEqual(dork._utc_arg(" 2011-03-11 05:46 "), datetime.datetime(2011, 3, 11, 5, 46, tzinfo=utc))
+        self.assertEqual(dork._utc_arg("2011-03-11"), datetime.datetime(2011, 3, 11, tzinfo=utc))
+        self.assertEqual(dork._utc_arg("2011-03-11T05:46:24.123456Z").second, 24)
+        for bad in ("", None, "2011-3-11", "2011-03-11T05", "2011-03-11T25:00", "2011-02-29", "0000-01-01",
+                    "2011-03-11T05:46+02:00", "x2011-03-11", "２０１１-03-11"):
+            self.assertIsNone(dork._utc_arg(bad), bad)
+
+    def test_search_settings_and_parsing(self):
+        feats = [self.quake(1299822384120, 142.373, 38.297, 9.1, 29.0, "usp000hvnu", "near the east coast of Honshu, Japan", 1),
+                 self.quake(1299649000000, 143.28, 38.435, 7.3, 32, "us2", "off Honshu"),
+                 self.quake(1299900000000, 142.0, 37.0, 4.54, None, "BAD ID!", "p" * 300),     # no depth, odd id, long place
+                 self.quake(1299900000000, 142.0, 37.0, 5.0, 1e9, "us3"),                      # impossible depth: dropped, quake kept
+                 self.quake(True, 1, 2, 5), self.quake(1299900000000, 1, 2, "5"),             # a flag as time, text as magnitude
+                 self.quake(1299900000000, 181, 2, 5), self.quake(1299900000000, 1, 2, 11),   # off the map, impossible magnitude
+                 self.quake(1199900000000, 1, 2, 5), self.quake(10 ** 400, 1, 2, 5),          # outside the window asked for
+                 {"properties": {"time": 1299900000000, "mag": 5}, "geometry": None},
+                 {"properties": None, "geometry": {"coordinates": [1, 2, 3]}}, "junk", None]
+        seen = []
+
+        def get(url, **k):
+            seen.append((url, k))
+            return json.dumps({"type": "FeatureCollection", "features": feats}).encode(), None
+        r = dork.usgs_history("2011-03-09T00:00Z", "2011-03-19T00:00Z", "4.5", "38.3", "142.4", "700", _get=get, _now=self.now)
+        self.assertEqual(len(seen), 1)
+        url, kw = seen[0]
+        self.assertTrue(url.startswith("https://earthquake.usgs.gov/fdsnws/event/1/query?"), url)
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).items()}
+        self.assertEqual(q, {"format": "geojson", "starttime": "2011-03-09T00:00:00", "endtime": "2011-03-19T00:00:00",
+                             "minmagnitude": "4.5", "eventtype": "earthquake", "latitude": "38.3", "longitude": "142.4",
+                             "maxradiuskm": "700", "orderby": "magnitude", "limit": "5000"})
+        self.assertIs(kw.get("cache"), False, "a catalog search is not kept in the shared web cache")
+        self.assertEqual((r["count"], r["total"], r["truncated"]), (4, 4, False))
+        self.assertEqual([x[0] for x in r["q"]], sorted(x[0] for x in r["q"]), "sorted by time for the replay")
+        big = r["q"][r["largest"]]
+        self.assertEqual(big, [1299822384120, 38.297, 142.373, 29.0, 9.1, "near the east coast of Honshu, Japan", "usp000hvnu", 1])
+        odd = [x for x in r["q"] if x[4] == 4.5][0]
+        self.assertEqual((odd[3], odd[6], len(odd[5])), (None, "", 120))
+        self.assertIsNone([x for x in r["q"] if x[6] == "us3"][0][3])
+        self.assertEqual(r["area"], {"lat": 38.3, "lon": 142.4, "radius_km": 700.0})
+        self.assertEqual((r["start"], r["end"], r["minmag"]), ("2011-03-09T00:00:00Z", "2011-03-19T00:00:00Z", 4.5))
+        self.assertEqual(len(r["fields"]), len(big))
+        json.dumps(r, allow_nan=False)
+
+    def test_worldwide_window_ends_now_at_the_latest(self):
+        seen = []
+        r = dork.usgs_history("2026-12-11", "2027-01-01 00:00:00", 6, _get=lambda url, **k: (seen.append(url), (b'{"features": []}', None))[1],
+                              _now=self.now)
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(seen[0]).query)
+        for k in ("latitude", "longitude", "maxradiuskm"):
+            self.assertNotIn(k, q)
+        self.assertEqual((q["endtime"], q["minmagnitude"]), (["2026-12-18T12:00:00"], ["6"]))
+        self.assertEqual((r["count"], r["largest"], r["area"], r["end"]), (0, None, None, "2026-12-18T12:00:00Z"))
+
+    def test_more_than_the_limit_keeps_the_strongest_and_asks_for_the_total(self):
+        feats = [self.quake(1704067200000 + i * 6000, 10.0, 20.0, 4.5 + (i % 30) / 10, eid=f"us{i}") for i in range(dork.USGS_HISTORY_LIMIT)]
+        body = json.dumps({"features": feats}).encode()
+        calls = []
+
+        def get(url, **k):
+            calls.append(url)
+            return (b'{"count": 24954, "maxAllowed": 20000}', None) if "/count?" in url else (body, None)
+        r = dork.usgs_history("2024-01-01T00:00Z", "2025-01-01T00:00Z", 2.5, _get=get, _now=self.now)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[1].startswith("https://earthquake.usgs.gov/fdsnws/event/1/count?"), calls[1])
+        cq = urllib.parse.parse_qs(urllib.parse.urlsplit(calls[1]).query)
+        self.assertNotIn("limit", cq); self.assertNotIn("orderby", cq)
+        self.assertEqual(cq["minmagnitude"], ["2.5"])
+        self.assertEqual((r["count"], r["total"], r["truncated"]), (5000, 24954, True))
+        dork._QH_CACHE.clear()                         # the count failing does not lose the quakes
+        r = dork.usgs_history("2024-01-01T00:00Z", "2025-01-01T00:00Z", 2.5, _now=self.now,
+                              _get=lambda url, **k: (None, "down") if "/count?" in url else (body, None))
+        self.assertEqual((r["count"], r["total"], r["truncated"]), (5000, None, True))
+
+    def test_refuses_bad_search_settings_without_asking_usgs(self):
+        no = lambda *a, **k: self.fail("USGS must not be asked")
+        for (start, end), why in ((("", "2011-03-19"), "UTC times"), (("2011-03-09", "yesterday"), "UTC times"),
+                                  (("2011-02-30", "2011-03-19"), "UTC times"), (("1899-12-31T23:59Z", "1900-01-10"), "1900 or later"),
+                                  (("2011-03-19", "2011-03-09"), "end after it starts"), (("2011-03-09", "2011-03-09"), "end after it starts"),
+                                  (("2027-01-01", "2027-01-02"), "not happened yet"), (("2000-01-01", "2011-01-01"), "ten years")):
+            r = dork.usgs_history(start, end, _get=no, _now=self.now)
+            self.assertIn(why, r["error"], (start, end))
+            self.assertTrue(r["bad"])
+        for mag in ("x", "nan", "inf", "-1.5", "9.6", None, ""):
+            self.assertIn("minimum magnitude", dork.usgs_history("2011-03-09", "2011-03-19", mag, _get=no, _now=self.now)["error"], mag)
+        for area in (("38", None, "700"), ("91", "0", "100"), ("0", "181", "100"), ("0", "0", "0.5"), ("0", "0", "20002"),
+                     ("nan", "0", "100"), ("0", "x", "100"), ("0", "0", "inf")):
+            r = dork.usgs_history("2011-03-09", "2011-03-19", 4.5, *area, _get=no, _now=self.now)
+            self.assertIn("An area needs", r["error"], area)
+        self.assertNotIn("error", dork.usgs_history("2011-03-09", "2011-03-19", "-1", "-90", "180", "20001", _now=self.now,
+                                                    _get=lambda url, **k: (b'{"features": []}', None)))
+
+    def test_unreadable_answers(self):
+        for body in (b"<html>", b"[]", b'{"features": {}}', b"\xff\xfe", b'"text"', b"null"):
+            dork._QH_CACHE.clear()
+            r = dork.usgs_history("2011-03-09", "2011-03-19", _get=lambda url, **k: (body, None), _now=self.now)
+            self.assertEqual(r, {"error": "USGS sent an unreadable answer."}, body)
+        r = dork.usgs_history("2011-03-09", "2011-03-19", _get=lambda url, **k: (None, "The service is down"), _now=self.now)
+        self.assertEqual(r, {"error": "The service is down"})
+
+    def test_a_replay_played_again_is_not_downloaded_again(self):
+        calls = []
+        get = lambda url, **k: (calls.append(url), (b'{"features": []}', None))[1]
+        a = dork.usgs_history("2011-03-09", "2011-03-19", 4.5, _get=get, _now=self.now)
+        b = dork.usgs_history("2011-03-09T00:00Z", "2011-03-19T00:00:00Z", "4.5", _get=get, _now=self.now)
+        self.assertEqual(len(calls), 1)
+        self.assertIs(a, b)
+        dork._QH_CACHE.clear()
+        flaky = iter([(None, "timeout"), (b'{"features": []}', None)])    # a failure is not remembered
+        self.assertIn("error", dork.usgs_history("2011-03-09", "2011-03-19", _get=lambda url, **k: next(flaky), _now=self.now))
+        self.assertNotIn("error", dork.usgs_history("2011-03-09", "2011-03-19", _get=lambda url, **k: next(flaky), _now=self.now))
+        for m in range(20):
+            dork.usgs_history("2011-03-09", "2011-03-19", 2.5 + m / 10, _get=get, _now=self.now)
+        self.assertEqual(len(dork._QH_CACHE), 12, "the cache stays small")
+
+    def test_route(self):
+        body = json.dumps({"features": [self.quake(1299822384120, 142.4, 38.3, 9.1, 29, "usp000hvnu")]}).encode()
+        with mock.patch.object(dork, "_http_get", return_value=(body, None)) as g:
+            st, ct, b, _ = dork.web_route("/api/quake-history?start=2011-03-09T00:00Z&end=2011-03-19T00:00Z&minmag=4.5"
+                                          "&lat=38.3&lon=142.4&radius=700")
+            self.assertEqual(st, 200, b[:200])
+            d = json.loads(b)
+            self.assertEqual((d["count"], d["area"]["radius_km"], d["q"][0][6]), (1, 700.0, "usp000hvnu"))
+            self.assertIn("maxradiuskm=700", g.call_args[0][0])
+            dork._QH_CACHE.clear()
+            self.assertEqual(dork.web_route("/api/quake-history?start=2011-03-09&end=2011-03-19")[0], 200)
+            self.assertIn("minmagnitude=4.5", g.call_args[0][0], "M4.5+ when no magnitude is given")
+            self.assertNotIn("latitude", g.call_args[0][0])
+        for bad in ("", "?start=2011-03-09", "?start=2011-03-09&end=2011-03-19&lat=38", "?start=2011-03-09&end=2011-03-19&minmag=99",
+                    "?start=3000-01-01&end=3000-01-02"):
+            st, ct, b, _ = dork.web_route("/api/quake-history" + bad)
+            self.assertEqual(st, 400, bad)
+            self.assertIn("error", json.loads(b))
+        dork._QH_CACHE.clear()
+        with mock.patch.object(dork, "_http_get", return_value=(None, "The service is down")):
+            st, ct, b, _ = dork.web_route("/api/quake-history?start=2011-03-09&end=2011-03-19")
+            self.assertEqual((st, json.loads(b)["error"]), (502, "The service is down"))
+        taken = [dork._EXT_SLOTS.acquire(blocking=False) for _ in range(4)]
+        try:
+            self.assertEqual(dork.web_route("/api/quake-history?start=2011-03-09&end=2011-03-19")[0], 429)
+        finally:
+            for ok_ in taken:
+                if ok_: dork._EXT_SLOTS.release()
+
+    def test_page_has_the_time_machine_and_its_replays_fit_its_controls(self):
+        import datetime
+        page = dork.web_route("/")[2].decode()
+        for s in ('id="globe-tm-btn"', 'id="globe-tm"', 'id="tm-range"', 'id="tm-play"', 'id="tm-hist"', 'id="tm-replay"', 'id="tm-speed"',
+                  'id="i-play"', 'id="i-pause"', "/api/quake-history", "function tmLoad", "function tmDraw", "function tmReplay",
+                  "Globe: Time machine earthquake replay", "earthquake.usgs.gov (catalog search)", "<b>Time machine</b>"):
+            self.assertIn(s, page)
+        spans = [int(d) for d in re.findall(r"\[(\d+), \"", re.search(r"const TM_SPANS = (\[.*?\]);", page).group(1))]
+        mags = [float(v) for v in re.findall(r'<option value="([\d.]+)">', re.search(r'<select id="tm-mag".*?</select>', page, re.S).group(0))]
+        rows = re.findall(r'\["([^"]+)", "([^"]+)", (\d+), (-?[\d.]+), (-?[\d.]+), (\d+), ([\d.]+)\]',
+                          re.search(r"const TM_REPLAYS = \[(.*?)\];", page, re.S).group(1))
+        self.assertGreaterEqual(len(rows), 7)
+        for label, start, days, lat, lon, radius, mag in rows:
+            self.assertIn(int(days), spans, label)
+            self.assertIn(float(mag), mags, label)
+            t0 = dork._utc_arg(start)
+            end = (t0 + datetime.timedelta(days=int(days))).strftime("%Y-%m-%dT%H:%MZ")
+            seen = []
+            r = dork.usgs_history(start, end, mag, lat, lon, radius, _now=self.now,
+                                  _get=lambda url, **k: (seen.append(url), (b'{"features": []}', None))[1])
+            self.assertNotIn("error", r, label)
+            self.assertIn(f"maxradiuskm={radius}", seen[0], label)
+
+
 class TestPhotoClue(unittest.TestCase):
     """Photo -> globe: the capture time from EXIF, the countries whose clocks showed its UTC offset, image search pages."""
 
