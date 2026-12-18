@@ -9060,8 +9060,8 @@ def subdomains(domain: str, resolve: bool = False) -> dict:
     return out
 
 
-def _cdx(params: str):
-    body, e = _http_get("https://web.archive.org/cdx/search/cdx?" + params, timeout=40, limit=3000000)
+def _cdx(params: str, timeout: float = 40.0):
+    body, e = _http_get("https://web.archive.org/cdx/search/cdx?" + params, timeout=timeout, limit=3000000)
     if e: return None, e
     try:
         rows = json.loads(body.decode("utf-8", "replace") or "[]")
@@ -9076,26 +9076,30 @@ def _ts_date(ts: str) -> str:
 
 
 # Two archive queries, so a site with thousands of public documents cannot crowd out its one forgotten backup: the
-# filters run on the urlkey (the address in lower case), so .SQL and .sql both match.
-_FILES_RISKY = (r"urlkey:.*(\.(sql|bak|old|backup|orig|save|swp|env|log|conf|cfg|ini|config|ya?ml|properties|db|sqlite3?|mdb|"
-                r"key|pem|p12|pfx|ppk|kdbx|htpasswd|ovpn)|/\.(git|svn|hg)/.*|/\.ds_store|/id_(rsa|dsa|ecdsa|ed25519)|"
-                r"/[^/?]*(passw|credential|secret|dump|backup|config|settings)[^/?]*\.(txt|json|xml)|"
-                r"/([^/?]*[^a-z/?])?(backup|bak|dump|database|db|sql|site|www|htdocs|public_html|wwwroot)([^a-z/?][^/?]*)?"
-                r"\.(zip|rar|7z|tar|gz|tgz|bz2|xz))$")
+# filters run on the urlkey (the address in lower case), so .SQL and .sql both match. A name only counts when the word
+# stands on its own ("config.json", "app-settings.xml", "moin-editor-backup.txt"), not inside another word
+# ("configure.txt", "coredump.txt", "tsconfig.json"). The same patterns sort what comes back, so the two never disagree.
+_WORD = lambda words: r"/(?:[^/?]*[-_.])?(?:" + words + r")(?:[-_.0-9][^/?]*)?"
+_RISKY_PARTS = (
+    ("private key", r"\.ppk|/id_(?:rsa|dsa|ecdsa|ed25519)"),
+    ("password or secret", r"\.(?:env|htpasswd|kdbx)|" + _WORD(r"passwords?|passwd|credentials?|secrets?") + r"\.(?:txt|json|xml)"),
+    ("database", r"\.(?:sql|db|sqlite3?|mdb)(?:\.(?:gz|zip|bz2|xz|7z))?"),
+    ("source control", r"/\.(?:git|svn|hg)/.*|/\.ds_store"),
+    ("certificate or key", r"\.(?:pem|key|p12|pfx)"),
+    ("config", r"\.(?:conf|cfg|ini|config|ya?ml|properties|ovpn)|" + _WORD(r"config|settings|appsettings") + r"\.(?:txt|json|xml)"),
+    ("backup", r"\.(?:bak|old|backup|orig|save|swp)|" + _WORD("backup") + r"\.(?:txt|json|xml)|"
+               r"/(?:[^/?]*[^a-z/?])?(?:backup|bak|dump|database|db|sql|site|www|htdocs|public_html|wwwroot)(?:[^a-z/?][^/?]*)?"
+               r"\.(?:zip|rar|7z|tar|gz|tgz|bz2|xz)"),
+    ("log", r"\.log"),
+)
+_FILES_RISKY = "urlkey:.*(?:" + "|".join(p for _k, p in _RISKY_PARTS) + ")$"
 _FILES_DOCS = r"urlkey:.*\.(pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|csv)$"
 _FILES_MAX = 300
-_FILE_KINDS = (
-    ("key or password", re.compile(r"\.(env|key|pem|p12|pfx|ppk|kdbx|htpasswd|ovpn)$|/id_(rsa|dsa|ecdsa|ed25519)$|"
-                                   r"/[^/?]*(passw|credential|secret)[^/?]*\.(txt|json|xml)$")),
-    ("database", re.compile(r"\.(sql|db|sqlite3?|mdb)(\.(gz|zip|bz2|xz|7z))?$|/[^/?]*dump[^/?]*\.(txt|json|xml)$")),
-    ("source control", re.compile(r"/\.(git|svn|hg)/|/\.ds_store$")),
-    ("backup", re.compile(r"\.(bak|old|backup|orig|save|swp|zip|rar|7z|tar|gz|tgz|bz2|xz)$|/[^/?]*backup[^/?]*\.(txt|json|xml)$")),
-    ("config", re.compile(r"\.(conf|cfg|ini|config|ya?ml|properties)$|/[^/?]*(config|settings)[^/?]*\.(txt|json|xml)$")),
-    ("log", re.compile(r"\.log$")),
+_FILE_KINDS = tuple((k, re.compile("(?:" + p + ")$")) for k, p in _RISKY_PARTS) + (
     ("spreadsheet", re.compile(r"\.(xlsx?|ods|csv)$")),
     ("document", re.compile(r"\.(pdf|docx?|pptx?|odt|odp|rtf)$")),
 )
-_RISKY_KINDS = ("key or password", "database", "source control", "backup", "config", "log")
+_RISKY_KINDS = tuple(k for k, _p in _RISKY_PARTS)
 
 
 def _file_kind(url: str) -> str:
@@ -9213,10 +9217,10 @@ def wayback(domain: str) -> dict:
     files_q = f"url={every}&output=json&fl=timestamp,original,mimetype&collapse=urlkey&limit={_FILES_MAX}&filter=statuscode:200&filter="
     r = _pool({"first": (_cdx, base + "&limit=1"), "last": (_cdx, base + "&limit=-1"),
                "years": (_cdx, base + "&collapse=timestamp:4"),
-               "files_risky": (_cdx, files_q + urllib.parse.quote(_FILES_RISKY)),
-               "files_docs": (_cdx, files_q + urllib.parse.quote(_FILES_DOCS)),
+               "files_risky": (_cdx, files_q + urllib.parse.quote(_FILES_RISKY), 60.0),    # domain-wide scans are slow
+               "files_docs": (_cdx, files_q + urllib.parse.quote(_FILES_DOCS), 60.0),
                "params": (_cdx, f"url={every}&output=json&fl=timestamp,original&collapse=urlkey&limit={_PARAM_MAX}&filter="
-                          + urllib.parse.quote(r"original:.*\?.+=.*")),
+                          + urllib.parse.quote(r"original:.*\?.+=.*"), 60.0),
                "scans": (_archive_scans, domain)})
     errs = {k: v[1] for k, v in r.items() if v[1]}
     if len(errs) == len(r): return {"error": errs["first"]}
@@ -9391,7 +9395,7 @@ def action_wayback(domain: Optional[str] = None, r: Optional[dict] = None):
         domain = normalize_domain(raw)
         if not domain: err("Invalid domain."); pause(); return
     if r is None:
-        print(f"  {C.GRAY}Looking up: web.archive.org, urlscan.io … (10–40 seconds){C.RESET}\n")
+        print(f"  {C.GRAY}Looking up: web.archive.org, urlscan.io … (10–60 seconds){C.RESET}\n")
         r = wayback(domain)
     if "error" in r: err(r["error"]); pause(); return
     if r["first"]: print(f"  {C.CYAN}First capture:{C.RESET} {r['first']['date']}  {r['first']['url']}")
@@ -10455,6 +10459,7 @@ def report_markdown(rep: dict) -> str:
             L.append(f"- Pages that took parameters: {len(a['params'])}; most common: " +
                      ", ".join(f"{esc(p['name'])} ({p['count']})" for p in a.get("param_names", [])[:15]))
         if a.get("scans"): L.append(f"- urlscan.io scans with a screenshot: {len(a['scans'])}, latest {a['scans'][0]['date']}")
+        for x in a.get("unknown") or []: L.append(f"- _Not checked: {esc(x)}_")
     L += ["", "---", "_This report was made from public sources only. Run active checks only on your own systems or with permission!_", ""]
     return "\n".join(L)
 
@@ -11987,6 +11992,7 @@ figure.shot img{display:block;width:100%;height:auto;border-radius:10px;border:1
 .grade .g.C,.grade .g.D{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
 .grade .g.F{background:color-mix(in srgb,var(--err) 18%,transparent);color:var(--err)}
 .finding{border-left:4px solid var(--mute)}
+.finding code{white-space:pre-wrap}
 .finding.high{border-left-color:var(--err)}.finding.medium{border-left-color:var(--warn)}.finding.low{border-left-color:var(--accent)}
 .lvl{display:inline-block;padding:1px 8px;border-radius:99px;font-size:11.5px;font-weight:700;letter-spacing:.04em;margin-right:6px;vertical-align:1px}
 .lvl.high{background:color-mix(in srgb,var(--err) 18%,transparent);color:var(--err)}
@@ -13908,11 +13914,12 @@ function renderSubs(d, out) {
     for (const [head, title, n] of counts) head.textContent = q ? `${title} (${rows.filter((r) => r.dataset.g === title && !r.hidden).length} of ${n})` : `${title} (${n})`;
   });
 }
-const ARCHIVE_RISKY = ["key or password", "database", "source control", "backup", "config", "log"];
+const ARCHIVE_RISKY = ["private key", "password or secret", "database", "source control", "certificate or key", "config", "backup", "log"];
 function renderArchive(d, out) {
   const real = d.files.filter((f) => !f.html), risky = real.filter((f) => ARCHIVE_RISKY.includes(f.kind));
   const st = el("div", "stats");
-  st.append(stat(d.first ? d.first.date : "–", "first capture"), stat(d.last ? d.last.date : "–", "last capture"),
+  const yr = (x) => (x ? x.date.slice(0, 4) : "");
+  st.append(stat(d.first || d.last ? [...new Set([yr(d.first), yr(d.last)].filter(Boolean))].join("–") : "–", "first – last capture"),
             stat(risky.length, "backup, config, key files"), stat(real.length - risky.length, "documents and other files"),
             stat(d.params.length, "pages with parameters"), stat(d.scans.length, "scans with a screenshot"));
   out.appendChild(st);
@@ -13954,8 +13961,9 @@ function renderArchive(d, out) {
       (kinds["saved as a web page"] ? ". “Saved as a web page”: the archive kept an HTML page at that address, most likely an error or login page, not the file." : "")));
     const box = el("div", "links");
     for (const f of d.files) {
-      const tags = [[f.html ? "dim" : ARCHIVE_RISKY.includes(f.kind) ? "warn" : "dim", f.html ? "saved as a web page" : f.kind],
-                    ["dim", (f.name.split("?")[0].split(".").pop() || "").toLowerCase().slice(0, 12)]];
+      const seg = f.name.split(/[?#]/)[0].split("/").pop(), dot = seg.lastIndexOf(".");
+      const tags = [[f.html ? "dim" : ARCHIVE_RISKY.includes(f.kind) ? "warn" : "dim", f.html ? "saved as a web page" : f.kind]];
+      if (dot >= 0 && dot < seg.length - 1) tags.push(["dim", seg.slice(dot + 1).toLowerCase().slice(0, 12)]);
       if (f.host && f.host !== d.domain && f.host !== "www." + d.domain) tags.push(["dim", f.host]);
       box.appendChild(row(f.url, f.name, tags, f.date));
     }

@@ -2973,7 +2973,7 @@ class TestNewSources(unittest.TestCase):
                              {"_id": "bad", "task": {"time": "2023-01-01T00:00:00Z"}, "page": {"domain": "other.org", "url": "https://other.org/"}},
                              {"_id": "x", "task": {"time": "2022-01-01T00:00:00Z"}, "page": {"domain": "example.com", "url": "javascript:alert(1)"}}]}
         calls, get = self.fake_get([("&limit=1", (json.dumps(first).encode(), None)), ("limit=-1", (json.dumps(last).encode(), None)),
-                                    ("collapse=timestamp", (json.dumps(years).encode(), None)), ("sql%7Cbak", (json.dumps(risky).encode(), None)),
+                                    ("collapse=timestamp", (json.dumps(years).encode(), None)), ("ppk", (json.dumps(risky).encode(), None)),
                                     ("pdf%7Cdocx", (json.dumps(docs).encode(), None)), ("fl=timestamp%2Coriginal&", (b"", None)),
                                     ("fl=timestamp,original&", (json.dumps(params).encode(), None)), ("urlscan.io", (json.dumps(scans).encode(), None))])
         with mock.patch.object(dork, "_http_get", get):
@@ -2982,7 +2982,7 @@ class TestNewSources(unittest.TestCase):
         self.assertEqual(r["last"]["date"], "2026-01-01")
         self.assertEqual([y["year"] for y in r["years"]], ["1999", "2010"])
         self.assertEqual([(f["name"], f["kind"], f["html"]) for f in r["files"]],         # merged, once each; risky first, error pages last
-                         [("https://dev.example.com/.env", "key or password", False), ("http://example.com/old/backup.sql", "database", False),
+                         [("https://dev.example.com/.env", "password or secret", False), ("http://example.com/old/backup.sql", "database", False),
                           ("https://example.com/files/Price-List.XLSX", "spreadsheet", False), ("https://example.com/about.pdf", "document", False),
                           ("https://www.example.com/.git/config", "source control", True)])
         self.assertEqual(r["files"][0]["host"], "dev.example.com")
@@ -3036,19 +3036,28 @@ class TestNewSources(unittest.TestCase):
 
     def test_file_kind(self):
         cases = {"https://a.example.com/backup.sql": "database", "https://example.com/db/DUMP.SQL.GZ": "database",
-                 "https://example.com/.env": "key or password", "https://example.com/keys/id_rsa": "key or password",
-                 "https://example.com/my-passwords.txt": "key or password", "https://example.com/.git/HEAD": "source control",
+                 "https://example.com/.env": "password or secret", "https://example.com/keys/id_rsa": "private key",
+                 "https://example.com/my-passwords.txt": "password or secret", "https://example.com/.git/HEAD": "source control",
                  "https://example.com/img/.DS_Store": "source control", "https://example.com/www.zip": "backup",
                  "https://example.com/index.php.bak": "backup", "https://example.com/web.config": "config",
                  "https://example.com/app/settings.json": "config", "https://example.com/logs/error.log": "log",
                  "https://example.com/a.csv": "spreadsheet", "https://example.com/Report.PDF": "document",
-                 "https://example.com/readme.txt": "other", "example.com": "other"}
+                 "https://example.com/readme.txt": "other", "example.com": "other",
+                 # live python.org answers that were sorted wrongly before: a word inside another word does not count
+                 "https://bugs.example.com/file1/unicodecoredump.txt": "other", "https://example.com/1.5/configure.1.txt": "other",
+                 "https://example.com/doc/configparser.txt": "other", "https://example.com/tsconfig.json": "other",
+                 "https://example.com/attachments/moin-editor-backup.txt": "backup", "https://example.com/appsettings.Development.json": "config",
+                 "https://bugs.example.com/file17022/chain.pem": "certificate or key", "https://example.com/talks/keynote.key": "certificate or key",
+                 "https://example.com/ftp/python-2.7.tgz": "other"}
         for u, kind in cases.items(): self.assertEqual(dork._file_kind(u), kind, u)
         rx = re.compile(dork._FILES_RISKY.split(":", 1)[1])      # what the archive query keeps, read as a full match on the urlkey
         keep = ["org,example)/backup.sql", "org,example)/.env", "org,example)/.git/config", "org,example)/site-backup.tar.gz",
                 "org,example)/wwwroot.zip", "org,example)/db_2019.zip", "org,example,dev)/config.json", "org,example)/web.config"]
         drop = ["org,example)/python-2.7.tgz", "org,example)/sitemap.xml.gz", "org,example)/download.php?file=x.pdf",
-                "org,example)/readme.txt", "org,example)/feed.xml", "org,example)/dbus-1.2.zip"]
+                "org,example)/readme.txt", "org,example)/feed.xml", "org,example)/dbus-1.2.zip", "org,example)/1.5/configure.1.txt",
+                "org,example,bugs)/file11601/unicodecoredump.txt", "org,example)/tsconfig.json"]
+        for k in keep + drop:                                 # the query and the sorting agree
+            self.assertEqual(bool(rx.fullmatch(k)), dork._file_kind("https://x/" + k.split(")/", 1)[1]) in dork._RISKY_KINDS, k)
         for k in keep: self.assertTrue(rx.fullmatch(k), k)
         for k in drop: self.assertFalse(rx.fullmatch(k), k)
 
@@ -3674,7 +3683,7 @@ class TestMaxTools(unittest.TestCase):
                         "files": [{"name": "https://example.com/db.sql", "date": "2014-01-01", "type": "text/plain", "url": "https://web.archive.org/web/2014/x",
                                    "host": "example.com", "kind": "database", "html": False},
                                   {"name": "https://example.com/.env", "date": "2014-01-01", "type": "text/html", "url": "https://web.archive.org/web/2014/y",
-                                   "host": "example.com", "kind": "key or password", "html": True},
+                                   "host": "example.com", "kind": "password or secret", "html": True},
                                   {"name": "https://example.com/staff.xlsx", "date": "2014-01-01", "type": "application/x", "url": "https://web.archive.org/web/2014/z",
                                    "host": "example.com", "kind": "spreadsheet", "html": False}], "unknown": [], "links": {},
                         "leaks": [{"host": "app.example.com", "path": "/login", "param": "token", "date": "2019-01-01", "url": "https://web.archive.org/web/2019/x",
@@ -3721,6 +3730,8 @@ class TestMaxTools(unittest.TestCase):
                      "urlscan.io scans with a screenshot: 1, latest 2024-05-05"):
             self.assertIn(part, md)
         self.assertNotIn("<b>", md); self.assertIn("\\<b\\>", md)                   # target data cannot inject markup
+        rep["parts"]["wayback"]["unknown"] = ["archived documents: timed out"]     # a part that did not answer is named
+        self.assertIn("- _Not checked: archived documents: timed out_", dork.report_markdown(rep))
         st, d = self.api("/api/report?q=example.com")
         self.assertEqual(st, 200); self.assertEqual(d["markdown"].splitlines()[0], "# Domain report: example.com")
         self.assertEqual(d["parts_total"], 7)
