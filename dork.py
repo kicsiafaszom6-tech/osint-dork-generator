@@ -8924,28 +8924,6 @@ def _subs_rapiddns(domain: str):
     return _hosts_text(text, domain), None, None
 
 
-def _subs_digitorus(domain: str):
-    text, e = _src_page(f"https://certificatedetails.com/{urllib.parse.quote(domain)}", domain)
-    if e: return None, e, None
-    return _hosts_text(text, domain), None, None
-
-
-def _subs_sitedossier(domain: str):
-    text, e = _src_page(f"https://www.sitedossier.com/parentdomain/{urllib.parse.quote(domain)}", domain)
-    if e: return None, e, None
-    more = f"/parentdomain/{domain}/101" in text
-    return _hosts_text(text, domain), None, ("the first page (100 names) only" if more else None)
-
-
-def _subs_columbus(domain: str):
-    d, e = _src_json(f"https://columbus.elmasy.com/api/lookup/{urllib.parse.quote(domain)}?days=-1", timeout=25)
-    if e: return None, e, None
-    if not isinstance(d, list): return None, "unexpected answer", None
-    full = [x if not isinstance(x, str) or x == domain or x.endswith("." + domain) else (x + "." + domain if x else "")
-            for x in d]
-    return _names(full, domain), None, None
-
-
 def _hosts_in(obj, domain: str, out: list, depth: int = 0):
     """Every string in a JSON answer that is, or is a URL on, a name under the domain."""
     if depth > 8 or len(out) > 50000: return
@@ -8975,24 +8953,21 @@ def _subs_hudsonrock(domain: str):
     return out, None, None
 
 
-# name, what kind of data, function, a page where the user can see the same data. Checked live; sources that wanted
-# a key (AlienVault OTX, LeakIX), had shut down or refused (ThreatMiner, ShrewdEye, Anubis), were too slow for what they
-# gave (the Wayback Machine: the Archive tool covers it) or mixed generated guesses in with observed names
-# (subdomain.center) were left out.
+# name, what kind of data, function, a page where the user can see the same data. Each one was checked live; sources
+# that wanted a key (AlienVault OTX, LeakIX), did not answer (ThreatMiner, ShrewdEye, Anubis, Columbus, SiteDossier,
+# Digitorus), were too slow for what they gave (the Wayback Machine: the Archive tool covers it) or mixed generated
+# guesses in with observed names (subdomain.center) were left out.
 _SUB_SOURCES = (
     ("crt.sh", "certificate logs", _subs_crtsh, lambda d: f"https://crt.sh/?q=%25.{d}"),
     ("Cert Spotter", "certificate logs", _subs_certspotter,
      lambda d: f"https://api.certspotter.com/v1/issuances?domain={d}&include_subdomains=true&expand=dns_names"),
     ("HackerTarget", "DNS host records", _subs_hackertarget, lambda d: f"https://api.hackertarget.com/hostsearch/?q={d}"),
-    ("urlscan.io", "web page scans", _subs_urlscan, lambda d: f"https://urlscan.io/search/#domain%3A{d}"),
     ("RapidDNS", "DNS records", _subs_rapiddns, lambda d: f"https://rapiddns.io/subdomain/{d}?full=1"),
-    ("Digitorus", "certificate logs", _subs_digitorus, lambda d: f"https://certificatedetails.com/{d}"),
-    ("Columbus", "DNS records", _subs_columbus, lambda d: f"https://columbus.elmasy.com/api/lookup/{d}?days=-1"),
-    ("SiteDossier", "web crawl", _subs_sitedossier, lambda d: f"https://www.sitedossier.com/parentdomain/{d}"),
+    ("urlscan.io", "web page scans", _subs_urlscan, lambda d: f"https://urlscan.io/search/#domain%3A{d}"),
     ("Hudson Rock", "infostealer logs, URLs only", _subs_hudsonrock,
      lambda d: f"https://cavalier.hudsonrock.com/api/json/v2/osint-tools/urls-by-domain?domain={d}"),
 )
-_SUB_DNS_SOURCES = ("HackerTarget", "RapidDNS", "Columbus")     # names seen in DNS, not only in a certificate
+_SUB_DNS_SOURCES = ("HackerTarget", "RapidDNS")     # names seen in DNS, not only in a certificate
 _RESOLVE_MAX = 300
 
 
@@ -9102,30 +9077,132 @@ def _ts_date(ts: str) -> str:
 _ARCHIVE_FILES = r"original:.*\.(pdf|docx?|xlsx?|pptx?|csv|txt|sql|bak|zip|rar|7z|tar|gz|env|log|conf|cfg|ini|xml|json|old|backup)$"
 
 
+_PARAM_MAX = 3000
+_PARAM_KIND = (
+    ("redirect", re.compile(r"(?i)^(url|uri|redirect|redirect_?ur[il]|redir|return|return_?url|returnto|next|goto|dest|"
+                            r"destination|continue|callback|target|forward|out|view)$")),
+    ("file", re.compile(r"(?i)^(file|filename|path|filepath|dir|folder|template|include|inc|doc|document|load|read|"
+                        r"download|attachment)$")),
+    ("secret", re.compile(r"(?i)^(token|access_?token|auth_?token|id_?token|api_?key|apikey|secret|client_?secret|password|"
+                          r"passwd|pwd|pass|session|session_?id|sessionid|sid|phpsessid|jsessionid|auth|x-amz-signature|"
+                          r"signature|sig)$")),
+    ("debug", re.compile(r"(?i)^(debug|cmd|exec|command|shell|eval|query|sql|admin|test)$")),
+)
+_SECRET_VALUE = re.compile(r"[A-Za-z0-9_\-.%+/=]{8,}")
+
+
+def _param_kind(name: str) -> Optional[str]:
+    for kind, rx in _PARAM_KIND:
+        if rx.match(name): return kind
+    return None
+
+
+def _param_pages(rows, domain: str):
+    """Archived URLs that took query parameters -> (pages grouped by host + path + parameter names, the most
+    common parameter names, archived URLs whose address carries a token or password)."""
+    snap = lambda ts, url: f"https://web.archive.org/web/{ts}/{url}"
+    groups, names, leaks = {}, {}, []
+    for r in rows:
+        if len(r) < 2: continue
+        ts, u = r[0], r[1]
+        if len(u) > 2000 or re.search(r'%(?:22|3[cCeE]|20|0[aAdD]|27)|["<>\s\\\']', u): continue   # an HTML fragment
+        try:
+            sp = urllib.parse.urlsplit(u)
+            host = (sp.hostname or "").lower().rstrip(".")
+            pairs = urllib.parse.parse_qsl(sp.query, keep_blank_values=True)
+        except ValueError:
+            continue
+        if not (host == domain or host.endswith("." + domain)): continue
+        keys = sorted({k for k, _v in pairs if re.fullmatch(r"[A-Za-z0-9_.\-\[\]]{1,40}", k)})
+        if not keys: continue
+        path = sp.path or "/"
+        g = groups.get((host, path, tuple(keys)))
+        if g is None:
+            g = groups[(host, path, tuple(keys))] = {
+                "host": host, "path": path, "params": keys, "kinds": sorted({k for k in map(_param_kind, keys) if k}),
+                "example": u, "date": _ts_date(ts), "url": snap(ts, u), "count": 0}
+            for k in keys: names[k] = names.get(k, 0) + 1
+        g["count"] += 1
+        for k, v in pairs:
+            if _param_kind(k) == "secret" and _SECRET_VALUE.fullmatch(v) and len(leaks) < 50 \
+                    and not any(x["host"] == host and x["path"] == path and x["param"] == k for x in leaks):
+                leaks.append({"host": host, "path": path, "param": k, "date": _ts_date(ts), "url": snap(ts, u),
+                              "shown": f"{host}{path}?{k}={v[:3]}…"})
+    pages = sorted(groups.values(), key=lambda g: (g["host"], g["path"], g["params"]))
+    top = [{"name": k, "count": c, "kind": _param_kind(k)} for k, c in sorted(names.items(), key=lambda kv: (-kv[1], kv[0]))[:40]]
+    return pages, top, leaks
+
+
+def _archive_scans(domain: str):
+    """urlscan.io page scans of the domain: each one kept a screenshot and a copy of the page."""
+    d, e = _src_json(f"https://urlscan.io/api/v1/search/?q={urllib.parse.quote('domain:' + domain)}&size=100", timeout=25)
+    if e: return None, e
+    if not isinstance(d, dict) or not isinstance(d.get("results"), list): return None, "unexpected answer"
+    out = []
+    for r in d["results"]:
+        if not isinstance(r, dict): continue
+        task = r.get("task") if isinstance(r.get("task"), dict) else {}
+        page = r.get("page") if isinstance(r.get("page"), dict) else {}
+        host, _w = _sub_clean(page.get("domain"), domain)
+        url = page.get("url") or task.get("url")
+        if not host or not isinstance(url, str) or not _http_url_ok(url): continue
+        uid = str(r.get("_id") or task.get("uuid") or "")
+        out.append({"date": _day(task.get("time")), "url": url[:500],
+                    "result": f"https://urlscan.io/result/{uid}/" if re.fullmatch(r"[0-9a-f-]{36}", uid) else None,
+                    "title": str(page.get("title") or "")[:200], "status": str(page.get("status") or ""),
+                    "ip": str(page.get("ip") or "") if _ip_ok(page.get("ip")) else ""})
+    out.sort(key=lambda x: x["date"], reverse=True)
+    return out, None
+
+
 def wayback(domain: str) -> dict:
-    """What the Internet Archive kept of a domain: first/last capture, one capture per year, archived files."""
+    """What the archives kept of a domain: first/last capture and one capture per year (Wayback Machine), archived
+    documents, backups and config files on the domain and its subdomains, pages that took parameters (and the ones
+    whose address kept a token), and urlscan.io scans with a screenshot."""
     q = urllib.parse.quote(domain)
+    every = urllib.parse.quote("*." + domain + "/*")
     snap = lambda ts, url: f"https://web.archive.org/web/{ts}/{url}"
     base = f"url={q}&output=json&fl=timestamp,original,statuscode"
-    first, e1 = _cdx(base + "&limit=1")
-    last, e2 = _cdx(base + "&limit=-1")
-    years, e3 = _cdx(base + "&collapse=timestamp:4")
-    files, e4 = _cdx(f"url={q}/*&matchType=prefix&output=json&fl=timestamp,original,mimetype&collapse=urlkey&limit=300"
-                     f"&filter=statuscode:200&filter={urllib.parse.quote(_ARCHIVE_FILES)}")
-    if e1 and e2 and e3 and e4: return {"error": e1}
-    out = {"domain": domain, "first": None, "last": None, "years": [], "files": [], "unknown": [],
+    files_q = (f"&output=json&fl=timestamp,original,mimetype&collapse=urlkey&limit=300"
+               f"&filter=statuscode:200&filter={urllib.parse.quote(_ARCHIVE_FILES)}")
+    r = _pool({"first": (_cdx, base + "&limit=1"), "last": (_cdx, base + "&limit=-1"),
+               "years": (_cdx, base + "&collapse=timestamp:4"),
+               "files": (_cdx, f"url={q}/*&matchType=prefix" + files_q),
+               "files_sub": (_cdx, f"url={every}" + files_q),
+               "params": (_cdx, f"url={every}&output=json&fl=timestamp,original&collapse=urlkey&limit={_PARAM_MAX}&filter="
+                          + urllib.parse.quote(r"original:.*\?.+=.*")),
+               "scans": (_archive_scans, domain)})
+    errs = {k: v[1] for k, v in r.items() if v[1]}
+    if len(errs) == len(r): return {"error": errs["first"]}
+    first, last, years = r["first"][0], r["last"][0], r["years"][0]
+    out = {"domain": domain, "first": None, "last": None, "years": [], "files": [], "params": [], "param_names": [],
+           "leaks": [], "scans": r["scans"][0] or [], "unknown": [], "params_partial": False,
            "links": {"Calendar (archive.org)": f"https://web.archive.org/web/*/{domain}",
                      "All archived URLs": f"https://web.archive.org/web/*/{domain}/*",
-                     "archive.today": f"https://archive.ph/{domain}"}}
+                     "Subdomains' archived URLs": f"https://web.archive.org/web/*/*.{domain}*",
+                     "archive.today": f"https://archive.ph/{domain}",
+                     "urlscan.io scans": f"https://urlscan.io/search/#domain%3A{domain}"}}
     if first: out["first"] = {"date": _ts_date(first[0][0]), "url": snap(first[0][0], first[0][1])}
     if last: out["last"] = {"date": _ts_date(last[-1][0]), "url": snap(last[-1][0], last[-1][1])}
-    for r in years or []:
-        if len(r) >= 2: out["years"].append({"year": r[0][:4], "date": _ts_date(r[0]), "url": snap(r[0], r[1])})
-    for r in files or []:
-        if len(r) >= 3:
-            out["files"].append({"name": r[1], "date": _ts_date(r[0]), "type": r[2], "url": snap(r[0], r[1])})
-    for e, what in ((e1 or e2, "first/last capture"), (e3, "captures per year"), (e4, "archived files")):
-        if e: out["unknown"].append(f"{what}: {e}")
+    for row in years or []:
+        if len(row) >= 2: out["years"].append({"year": row[0][:4], "date": _ts_date(row[0]), "url": snap(row[0], row[1])})
+    seen = set()
+    for row in (r["files"][0] or []) + (r["files_sub"][0] or []):
+        if len(row) < 3 or row[1] in seen: continue
+        seen.add(row[1])
+        try:
+            host = (urllib.parse.urlsplit(row[1]).hostname or "").lower()
+        except ValueError:
+            host = ""
+        out["files"].append({"name": row[1], "date": _ts_date(row[0]), "type": row[2], "url": snap(row[0], row[1]),
+                             "host": host})
+    if r["params"][0] is not None:
+        out["params"], out["param_names"], out["leaks"] = _param_pages(r["params"][0], domain)
+        out["params_partial"] = len(r["params"][0]) >= _PARAM_MAX
+    for key, what in (("first", "first capture"), ("last", "last capture"), ("years", "captures per year"),
+                      ("files", "archived files on the domain"), ("files_sub", "archived files on the subdomains"),
+                      ("params", "pages with parameters"), ("scans", "urlscan.io scans")):
+        if key in errs: out["unknown"].append(f"{what}: {errs[key]}")
     return out
 
 
@@ -9253,16 +9330,18 @@ def action_subdomains(domain: Optional[str] = None, resolve: bool = False, r: Op
         pause()
 
 
-def action_wayback(domain: Optional[str] = None):
+def action_wayback(domain: Optional[str] = None, r: Optional[dict] = None):
     header()
-    print(f"{C.BOLD}  ARCHIVE{C.RESET} {C.GRAY}— Wayback Machine: old versions, forgotten files{C.RESET}\n")
+    print(f"{C.BOLD}  ARCHIVE{C.RESET} {C.GRAY}— Wayback Machine and urlscan.io: old versions, forgotten files, "
+          f"pages with parameters{C.RESET}\n")
     if domain is None:
         raw = prompt("Domain (e.g. example.com, 0 = back):")
         if raw in ("0", ""): return
         domain = normalize_domain(raw)
         if not domain: err("Invalid domain."); pause(); return
-    print(f"  {C.GRAY}Looking up: web.archive.org …{C.RESET}\n")
-    r = wayback(domain)
+    if r is None:
+        print(f"  {C.GRAY}Looking up: web.archive.org, urlscan.io … (10–40 seconds){C.RESET}\n")
+        r = wayback(domain)
     if "error" in r: err(r["error"]); pause(); return
     if r["first"]: print(f"  {C.CYAN}First capture:{C.RESET} {r['first']['date']}  {r['first']['url']}")
     if r["last"]: print(f"  {C.CYAN}Last capture:{C.RESET} {r['last']['date']}  {r['last']['url']}")
@@ -9270,13 +9349,25 @@ def action_wayback(domain: Optional[str] = None):
     if r["years"]:
         print(f"\n  {C.BOLD}Per year{C.RESET}")
         for y in r["years"]: print(f"    {y['year']}  {y['url']}")
+    if r["leaks"]:
+        print()
+        warn(f"{len(r['leaks'])} archived address(es) carry a token, session or password in the URL:")
+        for x in r["leaks"][:10]: print(f"    {x['date']}  {x['shown']}  {C.GRAY}({x['param']}) {x['url']}{C.RESET}")
     print(f"\n  {C.BOLD}Archived files ({len(r['files'])}){C.RESET}")
     for f in r["files"][:100]: print(f"    {f['date']}  {f['name']}  {C.GRAY}{f['url']}{C.RESET}")
+    if r["params"]:
+        print(f"\n  {C.BOLD}Pages that took parameters ({len(r['params'])}){C.RESET}"
+              f"{C.GRAY}{' – the first ' + str(_PARAM_MAX) + ' archived addresses read' if r['params_partial'] else ''}{C.RESET}")
+        print("    " + ", ".join(f"{p['name']} ({p['count']}){' ★' if p['kind'] else ''}" for p in r["param_names"][:25]))
+        for p in r["params"][:40]:
+            kinds = f" {C.YELLOW}★ {', '.join(p['kinds'])}{C.RESET}" if p["kinds"] else ""
+            print(f"    {p['date']}  {p['host']}{p['path']}  {C.GRAY}?{'&'.join(p['params'][:8])}{C.RESET}{kinds}")
+    if r["scans"]:
+        print(f"\n  {C.BOLD}Scans with a screenshot – urlscan.io ({len(r['scans'])}){C.RESET}")
+        for x in r["scans"][:20]: print(f"    {x['date']}  {x['url'][:80]}  {C.GRAY}{x['result'] or ''}{C.RESET}")
     for x in r["unknown"]: info("Failed: " + x)
     print()
-    links = list(r["links"].items()) + [(f["name"], f["url"]) for f in r["files"][:20]]
-    if not CLI_MODE:
-        print_links(links); print(); pick_links(links)
+    if not CLI_MODE: pause()
 
 
 def action_robots(raw: Optional[str] = None):
@@ -10167,10 +10258,15 @@ def action_archive(url: Optional[str] = None):
 
 
 # ── full domain report: every passive check at once, one Markdown document ──
+_TLS_WEB_OVERLAP = ("The certificate is not trusted", "The certificate has expired", "The certificate expires soon",
+                    "The certificate expires within a month")     # the website check reports these already
+
+
 def domain_report(domain: str, allow_private: bool = False) -> dict:
     import datetime
     r = _pool({"dns": (dns_records, domain), "mail": (mail_security, domain), "whois": (rdap_lookup, domain),
-               "subs": (subdomains, domain), "wayback": (wayback, domain), "web": (web_check, "https://" + domain, allow_private)})
+               "subs": (subdomains, domain), "wayback": (wayback, domain), "web": (web_check, "https://" + domain, allow_private),
+               "tls": (tls_info, domain, 443, 8.0, allow_private, True)})
     sev = {"high": 0, "medium": 1, "low": 2}
     key = []
     for part in ("web", "mail"):
@@ -10191,6 +10287,16 @@ def domain_report(domain: str, allow_private: bool = False) -> dict:
         key.append({"level": "medium", "title": (f"{len(wb['files'])} archived documents / backups / config files" if len(wb["files"]) != 1 else
                     "1 archived document / backup / config file") + " in the Wayback Machine",
                     "source": "archive"})
+    if "error" not in wb and wb.get("leaks"):
+        n = len(wb["leaks"])
+        key.append({"level": "medium", "source": "archive",
+                    "title": f"{n} archived address{'' if n == 1 else 'es'} carr{'ies' if n == 1 else 'y'} a token, session or password "
+                             f"in the URL: " + ", ".join(f"{x['host']}{x['path']} ({x['param']})" for x in wb["leaks"][:4])})
+    t = r["tls"]
+    if "error" not in t:
+        for f in t.get("findings") or []:
+            if f["title"] in _TLS_WEB_OVERLAP or any(k["title"] == f["title"] for k in key): continue
+            key.append({"level": f["level"], "title": f["title"], "source": "TLS"})
     key.sort(key=lambda f: sev.get(f["level"], 3))
     return {"domain": domain, "generated_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
             "tool": f"The OSINT Vault v{VERSION}", "key_findings": key, "parts": r,
@@ -10238,21 +10344,43 @@ def report_markdown(rep: dict) -> str:
             L.append(f"- **{f['level'].upper()}**: {esc(f['title'])}")
             L.append(f"  - evidence: `{esc(f['evidence'])[:300]}`"); L.append(f"  - fix: {esc(f['fix'])}")
         for p in wc["passed"]: L.append(f"- passed: {esc(p)}")
+    t = P.get("tls") or {"error": "not checked"}
+    L += ["", "## TLS", ""]
+    if "error" in t: L.append(f"_Failed: {esc(t['error'])}_")
+    else:
+        L.append(f"- Certificate: {esc(t.get('subject') or '?')}, issued by {esc(t.get('issuer') or '?')}, "
+                 f"{'trusted' if t.get('verified') else 'NOT trusted'}, until {esc(t.get('not_after') or '?')}")
+        acc = [x["version"] for x in t.get("protocols") or [] if x.get("accepted")]
+        if t.get("protocols"): L.append("- Accepted versions: " + (", ".join(acc) or "none of the probed ones"))
+        weak = [x["title"] for x in t.get("weak") or [] if x.get("accepted")]
+        if t.get("weak"): L.append("- Weak cipher families accepted: " + (esc("; ".join(weak)) if weak else "none"))
+        if t.get("jarm"): L.append(f"- JARM: `{esc(t['jarm'])}`")
+        for f in t.get("findings") or []: L.append(f"- **{f['level'].upper()}**: {esc(f['title'])} — {esc(f['evidence'])[:300]}")
     s = P["subs"]
-    L += ["", "## Subdomains (certificate logs)", ""]
+    L += ["", "## Subdomains", ""]
     if "error" in s: L.append(f"_Failed: {esc(s['error'])}_")
     else:
         L.append(f"- Total {s['total']}, with a valid certificate {s['active']}, interesting {s['interesting']}")
+        if s.get("sources"):
+            L.append("- Sources: " + "; ".join(f"{esc(x['name'])} {x['count']}" if not x["error"] else f"{esc(x['name'])} (no answer)"
+                                             for x in s["sources"]))
         for x in s["subdomains"][:60]:
-            L.append(f"- {'★ ' if x['interesting'] else ''}{esc(x['name'])}{'' if x['active'] else ' (expired)'}")
+            tag = ("" if x.get("active") else " (certificate expired)" if x.get("certs") else
+                   " (seen by: " + esc(", ".join(x["sources"])) + ")" if x.get("sources") else "")
+            L.append(f"- {'★ ' if x['interesting'] else ''}{esc(x['name'])}{tag}")
         if s["total"] > 60: L.append(f"- … and {s['total'] - 60} more")
     a = P["wayback"]
-    L += ["", "## Archive (Wayback Machine)", ""]
+    L += ["", "## Archive", ""]
     if "error" in a: L.append(f"_Failed: {esc(a['error'])}_")
     else:
         if a.get("first"): L.append(f"- First capture: {a['first']['date']} – <{a['first']['url']}>")
         if a.get("last"): L.append(f"- Last capture: {a['last']['date']} – <{a['last']['url']}>")
+        for x in a.get("leaks") or []: L.append(f"- **Token in an archived URL**: {esc(x['shown'])} ({esc(x['param'])}, {x['date']}) – <{x['url']}>")
         for f in a["files"][:40]: L.append(f"- {esc(f['date'])}: {esc(f['name'])} – <{f['url']}>")
+        if a.get("params"):
+            L.append(f"- Pages that took parameters: {len(a['params'])}; most common: " +
+                     ", ".join(f"{esc(p['name'])} ({p['count']})" for p in a.get("param_names", [])[:15]))
+        if a.get("scans"): L.append(f"- urlscan.io scans with a screenshot: {len(a['scans'])}, latest {a['scans'][0]['date']}")
     L += ["", "---", "_This report was made from public sources only. Run active checks only on your own systems or with permission!_", ""]
     return "\n".join(L)
 
@@ -10260,7 +10388,7 @@ def report_markdown(rep: dict) -> str:
 def action_report(domain: Optional[str] = None, out: Optional[str] = None):
     import datetime
     header()
-    print(f"{C.BOLD}  FULL DOMAIN REPORT{C.RESET} {C.GRAY}— WHOIS, DNS, email, website, subdomains, archive at once{C.RESET}\n")
+    print(f"{C.BOLD}  FULL DOMAIN REPORT{C.RESET} {C.GRAY}— WHOIS, DNS, email, website, TLS, subdomains, archive at once{C.RESET}\n")
     if domain is None:
         v = prompt("Domain (0 = back):")
         if v in ("0", ""): return
@@ -12474,8 +12602,8 @@ nav.side button:hover{padding-left:16px}
 </section>
 
 <section id="tab-archive" hidden>
-  <div class="sec-head"><h2>Archive (Wayback Machine)</h2>
-    <p>When it was first and last saved, one snapshot per year, and the archived documents, backups and config files – ones already removed from the site but kept by the archive.</p></div>
+  <div class="sec-head"><h2>Archive</h2>
+    <p>What the archives kept: when the site was first and last saved, one snapshot per year, archived documents, backups and config files on the domain and its subdomains (often already removed from the site), the pages that took parameters – and addresses that kept a token or password – from the Wayback Machine, plus urlscan.io scans with a screenshot.</p></div>
   <form class="panel" id="arch-form"><label for="arch-q">Domain</label>
     <div class="inline"><input id="arch-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
       <button type="submit" class="btn primary" id="arch-go">Search</button></div></form>
@@ -13704,11 +13832,26 @@ function renderSubs(d, out) {
 }
 function renderArchive(d, out) {
   const st = el("div", "stats");
-  st.append(stat(d.first ? d.first.date : "–", "first capture"), stat(d.last ? d.last.date : "–", "last capture"), stat(d.files.length, "archived files"));
+  st.append(stat(d.first ? d.first.date : "–", "first capture"), stat(d.last ? d.last.date : "–", "last capture"),
+            stat(d.files.length, "archived files"), stat(d.params.length, "pages with parameters"), stat(d.scans.length, "scans with a screenshot"));
   out.appendChild(st);
   const a = el("div", "acts");
   for (const [k, v] of Object.entries(d.links)) a.appendChild(extLink(v, k, "btn small"));
+  const all = [...new Set([...d.files.map((f) => f.name), ...d.params.map((p) => p.example), ...d.scans.map((x) => x.url)])];
+  if (all.length) {
+    const dl = el("a", "btn small", `Download ${all.length} URLs (.txt)`);
+    dl.href = URL.createObjectURL(new Blob([all.join("\n") + "\n"], {type: "text/plain"})); dl.download = `archive-${d.domain}.txt`;
+    a.appendChild(dl);
+  }
   out.appendChild(a);
+  if (d.leaks.length) {
+    const n = d.leaks.length;
+    out.appendChild(el("div", "cat", "Findings (1)"));
+    out.appendChild(findingCard({level: "medium", url: d.leaks[0].url,
+      title: `${n} archived address${n === 1 ? "" : "es"} carr${n === 1 ? "ies" : "y"} a token, session or password in the URL`,
+      evidence: d.leaks.slice(0, 6).map((x) => `${x.date}  ${x.shown}  (${x.param})`).join("\n"),
+      fix: "Treat these values as leaked: revoke or rotate them. Keep secrets out of URLs (use a header or a POST body); the archive keeps every address it saw."}));
+  }
   if (d.first || d.last) {
     const box = el("div", "links");
     if (d.first) box.appendChild(row(d.first.url, "First capture", [], d.first.date));
@@ -13720,10 +13863,39 @@ function renderArchive(d, out) {
   if (d.files.length) {
     out.appendChild(el("div", "cat", `Archived files (${d.files.length})`));
     const box = el("div", "links");
-    for (const f of d.files) box.appendChild(row(f.url, f.name, [["dim", (f.name.split(".").pop() || "").toLowerCase()]], f.date));
+    for (const f of d.files) {
+      const tags = [["dim", (f.name.split("?")[0].split(".").pop() || "").toLowerCase()]];
+      if (f.host && f.host !== d.domain && f.host !== "www." + d.domain) tags.push(["dim", f.host]);
+      box.appendChild(row(f.url, f.name, tags, f.date));
+    }
     const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
   }
-  if (!d.first && !d.last && !d.files.length) out.appendChild(el("p", "note", "The archive has not saved this address."));
+  if (d.params.length) {
+    out.appendChild(el("div", "cat", `Pages that took parameters (${d.params.length})`));
+    const chips = el("div", "chips"), KIND = {redirect: "redirect / SSRF", file: "file path", secret: "secret", debug: "debug / command"};
+    for (const p of d.param_names) {
+      const c = el("span", "chip", `${p.name} · ${p.count}`);
+      if (p.kind) { c.title = "Often worth a look: " + KIND[p.kind]; c.appendChild(el("span", "tag warn", KIND[p.kind])); }
+      chips.appendChild(c);
+    }
+    out.appendChild(chips);
+    const box = el("div", "links");
+    for (const p of d.params.slice(0, 400)) {
+      const tags = p.kinds.map((k) => ["warn", KIND[k]]).concat(p.params.slice(0, 6).map((x) => ["dim", x]));
+      if (p.params.length > 6) tags.push(["dim", `+${p.params.length - 6}`]);
+      box.appendChild(row(p.url, p.host + p.path, tags, p.date + (p.count > 1 ? ` · ${p.count} addresses` : "")));
+    }
+    const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
+    if (d.params.length > 400) out.appendChild(el("p", "note", `Showing 400 of ${d.params.length}; the download has every address.`));
+    if (d.params_partial) out.appendChild(el("p", "note", "The archive holds more addresses with parameters than were read (the first 3000, in address order)."));
+  }
+  if (d.scans.length) {
+    out.appendChild(el("div", "cat", `Scans with a screenshot (urlscan.io, ${d.scans.length})`));
+    const box = el("div", "links");
+    for (const x of d.scans) box.appendChild(row(x.result || x.url, x.url, x.status ? [["dim", "HTTP " + x.status]] : [], [x.date, x.title].filter(Boolean).join(" · ")));
+    const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
+  }
+  if (!d.first && !d.last && !d.files.length && !d.params.length && !d.scans.length) out.appendChild(el("p", "note", "The archives have not saved this address."));
   for (const x of d.unknown) out.appendChild(el("p", "note", "Failed: " + x));
 }
 function renderRobots(d, out) {
@@ -14049,7 +14221,7 @@ const renderLinks = (title) => (d, out) => links(out, title, d.links);
 function renderReport(d, out) {
   const k = d.key_findings, st = el("div", "stats");
   st.append(stat(k.filter((f) => f.level === "high").length, "high"), stat(k.filter((f) => f.level === "medium").length, "medium"),
-            stat(k.filter((f) => f.level === "low").length, "low"), stat(6 - Object.keys(d.errors).length + "/6", "sources answered"));
+            stat(k.filter((f) => f.level === "low").length, "low"), stat(`${(d.parts_total || 7) - Object.keys(d.errors).length}/${d.parts_total || 7}`, "parts answered"));
   out.appendChild(st);
   const a = el("div", "acts"), dl = el("a", "btn primary", "Download report (.md)");
   dl.href = URL.createObjectURL(new Blob([d.markdown], {type: "text/markdown"}));
@@ -18307,9 +18479,9 @@ def web_route(path: str):
             rep = domain_report(d, allow_private=os.environ.get("OSINT_VAULT_WEBCHECK_PRIVATE") == "1")
         finally:
             _EXT_SLOTS.release()
-        if len(rep["errors"]) == 6: return bad("No source could be reached: " + next(iter(rep["errors"].values())), 502)
+        if len(rep["errors"]) == len(rep["parts"]): return bad("No source could be reached: " + next(iter(rep["errors"].values())), 502)
         return js({"domain": d, "generated_utc": rep["generated_utc"], "key_findings": rep["key_findings"],
-                   "errors": rep["errors"], "markdown": report_markdown(rep)})
+                   "errors": rep["errors"], "parts_total": len(rep["parts"]), "markdown": report_markdown(rep)})
     if route == "/api/idtime":
         r = decode_id(arg("q"))
         if not r: return bad("No time-based ID found (a number, or an X / TikTok / Discord / Instagram link).")
@@ -19533,7 +19705,7 @@ def cli_main():
             action_subdomains(d, r=r); return 0
         r = wayback(d)
         if "error" in r: err(r["error"]); return 1
-        action_wayback(d); return 0
+        action_wayback(d, r=r); return 0
     if cmd == "--password":
         action_password(); return 0 if sys.stdin.isatty() else (2 if _LAST_PW.get("pwned") else 0)
     if cmd == "--mailheaders":

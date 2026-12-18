@@ -2955,21 +2955,64 @@ class TestNewSources(unittest.TestCase):
         last = [["timestamp", "original", "statuscode"], ["20260101000000", "https://example.com/", "200"]]
         years = first + [["20100505000000", "http://example.com/", "200"]]
         files = [["timestamp", "original", "mimetype"], ["20150101000000", "http://example.com/old/backup.sql", "text/plain"], ["bad"]]
+        files_sub = [["timestamp", "original", "mimetype"], ["20150101000000", "http://example.com/old/backup.sql", "text/plain"],
+                     ["20160101000000", "https://dev.example.com/.env", "text/plain"]]
+        params = [["timestamp", "original"],
+                  ["20180101000000", "https://app.example.com/login?next=/home&token=abcdef123456"],
+                  ["20180102000000", "https://app.example.com/login?token=zzzzzzzzzz&next=/x"],
+                  ["20180103000000", "https://www.example.com/search?q=a"], ["20180104000000", "https://www.example.com/search?q=b"],
+                  ["20180105000000", 'https://www.example.com/%22%20rel=%22x?s=1'], ["20180106000000", "https://evil.org/?a=1"],
+                  ["20180107000000", "https://www.example.com/dl?file=report.pdf&id=7"], ["20180108000000", "https://www.example.com/p?=x&%%%=1"]]
+        scans = {"results": [{"_id": "0b1c2d3e-0000-4000-8000-000000000001", "task": {"time": "2024-05-05T10:00:00Z", "url": "https://example.com/"},
+                              "page": {"domain": "www.example.com", "url": "https://www.example.com/", "title": "Example", "status": 200, "ip": "93.184.216.34"}},
+                             {"_id": "bad", "task": {"time": "2023-01-01T00:00:00Z"}, "page": {"domain": "other.org", "url": "https://other.org/"}},
+                             {"_id": "x", "task": {"time": "2022-01-01T00:00:00Z"}, "page": {"domain": "example.com", "url": "javascript:alert(1)"}}]}
         calls, get = self.fake_get([("&limit=1", (json.dumps(first).encode(), None)), ("limit=-1", (json.dumps(last).encode(), None)),
-                                    ("collapse=timestamp", (json.dumps(years).encode(), None)), ("matchType=prefix", (json.dumps(files).encode(), None))])
+                                    ("collapse=timestamp", (json.dumps(years).encode(), None)), ("matchType=prefix", (json.dumps(files).encode(), None)),
+                                    ("filter=statuscode", (json.dumps(files_sub).encode(), None)), ("fl=timestamp%2Coriginal&", (b"", None)),
+                                    ("fl=timestamp,original&", (json.dumps(params).encode(), None)), ("urlscan.io", (json.dumps(scans).encode(), None))])
         with mock.patch.object(dork, "_http_get", get):
             r = dork.wayback("example.com")
         self.assertEqual(r["first"], {"date": "1999-01-01", "url": "https://web.archive.org/web/19990101000000/http://example.com/"})
         self.assertEqual(r["last"]["date"], "2026-01-01")
         self.assertEqual([y["year"] for y in r["years"]], ["1999", "2010"])
-        self.assertEqual(r["files"][0]["name"], "http://example.com/old/backup.sql")
+        self.assertEqual([f["name"] for f in r["files"]], ["http://example.com/old/backup.sql", "https://dev.example.com/.env"])  # merged, once each
+        self.assertEqual(r["files"][1]["host"], "dev.example.com")
         self.assertEqual(r["unknown"], [])
+        pages = {(p["host"], p["path"]): p for p in r["params"]}
+        self.assertEqual(sorted(pages), [("app.example.com", "/login"), ("www.example.com", "/dl"), ("www.example.com", "/search")])
+        self.assertEqual(pages[("app.example.com", "/login")]["params"], ["next", "token"])
+        self.assertEqual(pages[("app.example.com", "/login")]["kinds"], ["redirect", "secret"])
+        self.assertEqual(pages[("app.example.com", "/login")]["count"], 2)
+        self.assertEqual(pages[("www.example.com", "/dl")]["kinds"], ["file"])
+        self.assertEqual(pages[("www.example.com", "/search")]["count"], 2)
+        self.assertEqual(r["param_names"][0], {"name": "file", "count": 1, "kind": "file"})     # counted per page, ties by name
+        self.assertEqual({p["name"]: p["count"] for p in r["param_names"]}, {"file": 1, "id": 1, "next": 1, "q": 1, "token": 1})
+        self.assertEqual(len(r["leaks"]), 1)                                       # one per page and parameter
+        self.assertEqual(r["leaks"][0]["shown"], "app.example.com/login?token=abc…")   # the value is not repeated in full
+        self.assertEqual(r["scans"], [{"date": "2024-05-05", "url": "https://www.example.com/",
+                                       "result": "https://urlscan.io/result/0b1c2d3e-0000-4000-8000-000000000001/", "title": "Example",
+                                       "status": "200", "ip": "93.184.216.34"}])
+        self.assertFalse(r["params_partial"])
+        json.dumps(r)
         calls, get = self.fake_get([("&limit=1", (json.dumps(first).encode(), None))])
         with mock.patch.object(dork, "_http_get", get):
             r = dork.wayback("example.com")
         self.assertTrue(r["first"] and r["unknown"])            # partial answer, failures named
+        self.assertTrue(any(x.startswith("archived files on the subdomains:") for x in r["unknown"]))
         with mock.patch.object(dork, "_http_get", lambda *a, **k: (None, "le")):
             self.assertEqual(dork.wayback("example.com"), {"error": "le"})
+
+    def test_param_pages_edge_cases(self):
+        rows = [["20200101000000", "https://a.example.com/x?" + "&".join(f"p{i}=1" for i in range(50))],
+                ["2020", "https://a.example.com/y?password=hunter2hunter2"], ["20200101000000"], [],
+                ["20200101000000", "https://a.example.com/z?sid=short"], ["20200101000000", "http://[bad/?a=1"],
+                ["20200101000000", "https://A.EXAMPLE.COM./q?Token=AbCdEfGh1234"]]
+        pages, top, leaks = dork._param_pages(rows, "example.com")
+        self.assertEqual(len(pages), 4)
+        self.assertEqual([x["param"] for x in leaks], ["password", "Token"])      # "short" is too short to be a secret
+        self.assertEqual(leaks[1]["host"], "a.example.com")
+        self.assertLessEqual(len(top), 40)
 
     def test_robots_and_sitemap(self):
         base = TestWebCheck.site("robots")
@@ -3584,10 +3627,24 @@ class TestMaxTools(unittest.TestCase):
             "rdap_lookup": {"kind": "domain", "query": "example.com", "registrar": "RESERVED-IANA", "registrant": None, "abuse": None,
                             "events": {"registration": "1995-08-14"}, "nameservers": ["a.iana-servers.net"], "status": [], "age_days": 11000,
                             "notes": [("warn", "Very new domain (3 days old)")], "source": "x"},
-            "subdomains": {"domain": "example.com", "total": 2, "active": 1, "interesting": 1, "source": "x",
-                           "subdomains": [{"name": "admin.example.com", "active": True, "interesting": True}, {"name": "www.example.com", "active": False, "interesting": False}]},
+            "subdomains": {"domain": "example.com", "total": 3, "active": 1, "interesting": 1, "source": "x",
+                           "sources": [{"name": "crt.sh", "count": 2, "error": None}, {"name": "HackerTarget", "count": 0, "error": "HTTP 429"}],
+                           "subdomains": [{"name": "admin.example.com", "active": True, "interesting": True, "certs": 1, "sources": ["crt.sh"]},
+                                          {"name": "www.example.com", "active": False, "interesting": False, "certs": 2, "sources": ["crt.sh"]},
+                                          {"name": "old.example.com", "active": False, "interesting": False, "certs": 0, "sources": ["RapidDNS"]}]},
             "wayback": {"domain": "example.com", "first": {"date": "2002-01-01", "url": "https://web.archive.org/web/2002/x"}, "last": None, "years": [],
-                        "files": [{"name": "https://example.com/db.sql", "date": "2014-01-01", "type": "sql", "url": "https://web.archive.org/web/2014/x"}], "unknown": [], "links": {}},
+                        "files": [{"name": "https://example.com/db.sql", "date": "2014-01-01", "type": "sql", "url": "https://web.archive.org/web/2014/x"}], "unknown": [], "links": {},
+                        "leaks": [{"host": "app.example.com", "path": "/login", "param": "token", "date": "2019-01-01", "url": "https://web.archive.org/web/2019/x",
+                                   "shown": "app.example.com/login?token=abc…"}],
+                        "params": [{"host": "example.com", "path": "/s", "params": ["q"], "kinds": [], "example": "https://example.com/s?q=1",
+                                    "date": "2015-01-01", "url": "https://web.archive.org/web/2015/x", "count": 2}],
+                        "param_names": [{"name": "q", "count": 1, "kind": None}],
+                        "scans": [{"date": "2024-05-05", "url": "https://example.com/", "result": None, "title": "", "status": "200", "ip": ""}]},
+            "tls_info": {"host": "example.com", "verified": False, "subject": "CN=example.com", "issuer": "CN=Some CA", "not_after": "2099-01-01 00:00:00 UTC",
+                         "protocols": [{"version": "TLS 1.0", "accepted": True, "detail": "x"}, {"version": "TLS 1.2", "accepted": True, "detail": "y"}],
+                         "weak": [{"title": "RC4 cipher suites", "accepted": False}], "jarm": "2ad2ad0002ad2ad0002ad2ad2ad2ad" + "a" * 32,
+                         "findings": [{"level": "high", "title": "The certificate is not trusted", "evidence": "self-signed", "fix": "-", "url": ""},
+                                      {"level": "medium", "title": "TLS 1.0 is accepted", "evidence": "TLS 1.0: x", "fix": "-", "url": ""}]},
             "web_check": {"input": "https://example.com", "final_url": "https://example.com/", "status": 200, "chain": [], "grade": "C", "score": 60,
                           "findings": [{"level": "high", "title": "No DMARC", "evidence": "-", "fix": "-", "url": ""},
                                        {"level": "medium", "title": "Missing Content-Security-Policy", "evidence": "Content-Security-Policy: (none)", "fix": "Set a CSP", "url": "https://example.com/"}],
@@ -3602,16 +3659,24 @@ class TestMaxTools(unittest.TestCase):
         self.assertEqual(rep["errors"], {})
         self.assertEqual(rep["key_findings"][0]["level"], "high")                 # most severe first
         titles = " ".join(f["title"] for f in rep["key_findings"])
-        for part in ("No DMARC", "Missing Content-Security-Policy", "Very new", "admin.example.com", "archived"):
+        for part in ("No DMARC", "Missing Content-Security-Policy", "Very new", "admin.example.com", "archived", "TLS 1.0 is accepted",
+                     "app.example.com/login (token)"):
             self.assertIn(part, titles)
+        self.assertNotIn("The certificate is not trusted", titles)                # the website check covers trust and expiry
+        self.assertEqual({f["source"] for f in rep["key_findings"] if "TLS 1.0" in f["title"]}, {"TLS"})
         self.assertEqual(len(titles.split("No DMARC")), 2)                       # reported once, not per source
         md = dork.report_markdown(rep)
         self.assertTrue(md.startswith("# Domain report: example.com"))
-        for part in ("## Registration", "RESERVED-IANA", "DNSSEC: yes", "★ admin.example.com", "www.example.com (expired)", "db.sql", "HSTS enabled"):
+        for part in ("## Registration", "RESERVED-IANA", "DNSSEC: yes", "★ admin.example.com", "www.example.com (certificate expired)",
+                     "old.example.com (seen by: RapidDNS)", "Sources: crt.sh 2; HackerTarget (no answer)", "db.sql", "HSTS enabled", "## TLS",
+                     "NOT trusted", "Accepted versions: TLS 1.0, TLS 1.2", "Weak cipher families accepted: none", "JARM: `2ad2ad",
+                     "Token in an archived URL", "app.example.com/login?token=abc…", "Pages that took parameters: 1; most common: q (1)",
+                     "urlscan.io scans with a screenshot: 1, latest 2024-05-05"):
             self.assertIn(part, md)
         self.assertNotIn("<b>", md); self.assertIn("\\<b\\>", md)                   # target data cannot inject markup
         st, d = self.api("/api/report?q=example.com")
         self.assertEqual(st, 200); self.assertEqual(d["markdown"].splitlines()[0], "# Domain report: example.com")
+        self.assertEqual(d["parts_total"], 7)
         self.assertEqual(self.api("/api/report?q=not%20a%20domain")[0], 400)
 
     def test_domain_report_partial_and_total_failure(self):
@@ -3621,6 +3686,9 @@ class TestMaxTools(unittest.TestCase):
         self.assertIn("Failed: offline", dork.report_markdown(rep))
         self.doCleanups()
         self.fake_parts(broken=("dns_records", "mail_security", "rdap_lookup", "subdomains", "wayback", "web_check"))
+        self.assertEqual(self.api("/api/report?q=example.com")[0], 200)                   # TLS still answered
+        self.doCleanups()
+        self.fake_parts(broken=("dns_records", "mail_security", "rdap_lookup", "subdomains", "wayback", "web_check", "tls_info"))
         self.assertEqual(self.api("/api/report?q=example.com")[0], 502)
 
     def test_report_cli_writes_file(self):
@@ -3827,10 +3895,6 @@ class TestSubdomainSources(unittest.TestCase):
         "rapiddns": "<html><title>rapiddns.io</title><table><tr><td>www.example.com</td><td>93.184.216.34</td><td>A</td></tr>"
                     "<tr><td><a href='https://Dev.Example.com/'>dev.example.com</a></td></tr><tr><td>cdn.example.com.evil.org</td></tr>"
                     "<tr><td>xexample.com</td></tr></table></html>",
-        "certificatedetails": "<a href='/api.example.com'>api.example.com</a> <b>*.wild.example.com</b> mailto:a@ops.example.com",
-        "sitedossier": "<ol><li><a href='/site/blog.example.com'>http://blog.example.com/</a></li></ol>"
-                       "<a href='/parentdomain/example.com/101'>Show next 100</a>",
-        "columbus": json.dumps(["www", "mail", "", "api.example.com", 5, "bad name"]),
         "hudsonrock": json.dumps({"message": "URLs identified based on Infostealers infections",
                                   "data": {"employees_urls": [{"url": "https://sso.example.com/login", "occurrence": 3}],
                                            "clients_urls": [{"url": "portal.example.com/x"}, {"url": "https://evil.org/"}]}}),
@@ -3857,9 +3921,6 @@ class TestSubdomainSources(unittest.TestCase):
             "_subs_hackertarget": ["www.example.com", "mail.example.com", "noip.example.com"],
             "_subs_urlscan": ["shop.example.com", "shop.example.com", "cdn.example.com"],
             "_subs_rapiddns": ["www.example.com", "dev.example.com"],
-            "_subs_digitorus": ["api.example.com", "wild.example.com", "ops.example.com"],
-            "_subs_sitedossier": ["blog.example.com"],
-            "_subs_columbus": ["www.example.com", "mail.example.com", "api.example.com"],
             "_subs_hudsonrock": ["sso.example.com", "portal.example.com"],
         }
         self.assertEqual(sorted(expect), sorted(s[2].__name__ for s in dork._SUB_SOURCES))
@@ -3875,20 +3936,16 @@ class TestSubdomainSources(unittest.TestCase):
             self.assertEqual((us[0]["seen"], us[0]["ip"], "ip" in us[2]), (("2024-02-03", "2024-02-03"), "192.0.2.7", False))
             crt = dork._subs_crtsh("example.com")[0]
             self.assertEqual((crt[1]["wildcard"], crt[0]["cert"]), (True, ("2020-01-01", "2099-01-01")))
-            self.assertIn("first page", dork._subs_sitedossier("example.com")[2])
-        self.assertTrue(any("columbus.elmasy.com/api/lookup/example.com?days=-1" in u for u in calls))
+        self.assertTrue(any("rapiddns.io/subdomain/example.com?full=1" in u for u in calls))
 
     def test_source_errors_and_odd_answers(self):
-        odd = {"hackertarget": "API count exceeded - Increase Quota with Membership", "sitedossier": "<html>Please solve this CAPTCHA</html>",
-               "rapiddns": "<html><title>Just a moment...</title></html>", "hudsonrock": json.dumps({"message": "x"}),
-               "columbus": json.dumps({"error": "not found"})}
+        odd = {"hackertarget": "API count exceeded - Increase Quota with Membership",
+               "rapiddns": "<html><title>Just a moment...</title></html>", "hudsonrock": json.dumps({"message": "x"})}
         calls, get = self.fake(odd)
         with mock.patch.object(dork, "_http_get", get):
             self.assertIn("daily limit", dork._subs_hackertarget("example.com")[1])
-            self.assertIn("bot check", dork._subs_sitedossier("example.com")[1])
             self.assertIn("bot check", dork._subs_rapiddns("example.com")[1])
             self.assertEqual(dork._subs_hudsonrock("example.com")[1], "unexpected answer")
-            self.assertEqual(dork._subs_columbus("example.com")[1], "unexpected answer")
         calls, get = self.fake({"hackertarget": "error check your search parameter"})
         with mock.patch.object(dork, "_http_get", get):
             self.assertIn("unexpected answer", dork._subs_hackertarget("example.com")[1])
@@ -3920,7 +3977,7 @@ class TestSubdomainSources(unittest.TestCase):
                          ["a.example.com", "w.example.com", "enc.example.com", "x-y.example.com", "a_b.example.com"])
 
     def test_merge(self):
-        calls, get = self.fake(broken=("columbus",))
+        calls, get = self.fake(broken=("hudsonrock",))
         with mock.patch.object(dork, "_http_get", get):
             r = dork.subdomains("example.com")
         by = {d["name"]: d for d in r["subdomains"]}
@@ -3935,7 +3992,8 @@ class TestSubdomainSources(unittest.TestCase):
         self.assertEqual(by["cdn.example.com"]["sources"], ["urlscan.io"])     # not RapidDNS: that was cdn.example.com.evil.org
         self.assertNotIn("example.com", by)
         st = {s["name"]: s for s in r["sources"]}
-        self.assertIn("HTTP 503", st["Columbus"]["error"]); self.assertEqual(st["Columbus"]["count"], 0)
+        self.assertIn("HTTP 503", st["Hudson Rock"]["error"]); self.assertEqual(st["Hudson Rock"]["count"], 0)
+        self.assertNotIn("sso.example.com", by)
         self.assertEqual((st["crt.sh"]["count"], st["HackerTarget"]["count"], st["urlscan.io"]["count"]), (2, 3, 2))
         self.assertEqual(r["answered"], len(dork._SUB_SOURCES) - 1)
         self.assertEqual(r["total"], len(by)); self.assertEqual(r["active"], 3)       # www, pay and the *.dev certificate
@@ -3967,7 +4025,7 @@ class TestSubdomainSources(unittest.TestCase):
         by = {d["name"]: d for d in r["subdomains"]}
         self.assertEqual((by["www.example.com"]["resolves"], by["www.example.com"]["dns"]), (True, ["93.184.216.34"]))
         self.assertIsNone(by["mail.example.com"]["resolves"])                     # a failed lookup is not "does not exist"
-        self.assertFalse(by["api.example.com"]["resolves"])
+        self.assertFalse(by["noip.example.com"]["resolves"])
         self.assertFalse(by["pay.example.com"]["resolves"])
         self.assertIn(("pay.example.com", "AAAA", False), asked)
         self.assertTrue(all(c is False for _n, _t, c in asked))                   # mass lookups do not flood the answer cache
@@ -3980,7 +4038,10 @@ class TestSubdomainSources(unittest.TestCase):
         self.assertEqual(r["resolved"]["skipped"], r["total"] - 3)
         first = {n for n, t, _c in asked if t == "A"}
         self.assertEqual(len(first), 3)
-        self.assertTrue(all(by[n]["interesting"] for n in first), first)            # the often-sensitive names go first
+        interesting = {n for n, d in by.items() if d["interesting"]}
+        self.assertEqual(len(interesting), 2)
+        self.assertTrue(interesting <= first, first)                               # the often-sensitive names go first,
+        self.assertTrue(all(by[n]["active"] for n in first - interesting))          # then names with a valid certificate
 
     def test_takeover_uses_dns_and_recently_expired_names(self):
         import datetime

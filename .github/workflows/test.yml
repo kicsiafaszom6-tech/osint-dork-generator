@@ -113,30 +113,28 @@ jobs:
               print(s["name"], s["count"], s["error"], s["note"])
           PY
           echo "::endgroup::"
-          echo "::group::archive sources: what each one answered (python.org)"
+          echo "::group::crt.sh: which request form answers"
           python - <<'PY'
-          import dork, json, time, urllib.parse
-          def show(label, url, timeout=60):
+          import dork, time, urllib.request, urllib.error
+          for label, url in (("json wildcard", "https://crt.sh/?q=%25.python.org&output=json"),
+                             ("json plain", "https://crt.sh/?q=python.org&output=json"),
+                             ("json exclude=expired", "https://crt.sh/?q=%25.python.org&output=json&exclude=expired"),
+                             ("json deduplicate", "https://crt.sh/?q=%25.python.org&output=json&deduplicate=Y"),
+                             ("json Identity=", "https://crt.sh/?Identity=%25.python.org&output=json"),
+                             ("html", "https://crt.sh/?q=%25.python.org"),
+                             ("json example.com", "https://crt.sh/?q=%25.example.com&output=json")):
               t = time.time()
-              b, e = dork._http_get(url, timeout=timeout, limit=30000000, cache=False)
-              print(f"{label} | {time.time() - t:.1f} s |", e or f"{len(b)} bytes", "|", (b or b"")[:500])
-              return b
-          b = show("cc collinfo", "https://index.commoncrawl.org/collinfo.json")
-          if b:
-              api = json.loads(b)[0]["cdx-api"]
-              print("latest index:", api)
-              show("cc all", api + "?url=" + urllib.parse.quote("*.python.org") + "&output=json&fl=url,timestamp,mime,status&limit=50")
-              show("cc files", api + "?url=" + urllib.parse.quote("*.python.org") + "&output=json&fl=url,timestamp,mime,status&limit=200&filter="
-                   + urllib.parse.quote(r"url:.*\.(pdf|docx?|xlsx?|sql|bak|zip|env|log|conf|txt|json|xml)$"))
-          show("wb params", "https://web.archive.org/cdx/search/cdx?url=" + urllib.parse.quote("*.python.org/*")
-               + "&fl=timestamp,original&collapse=urlkey&limit=3000&filter=" + urllib.parse.quote(r"original:.*\?.+=.*"))
-          show("wb files (domain)", "https://web.archive.org/cdx/search/cdx?url=" + urllib.parse.quote("*.python.org/*")
-               + "&output=json&fl=timestamp,original,mimetype&collapse=urlkey&limit=300&filter=statuscode:200&filter="
-               + urllib.parse.quote(dork._ARCHIVE_FILES))
-          show("otx urls", "https://otx.alienvault.com/api/v1/indicators/domain/python.org/url_list?limit=100&page=1")
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": f"OSINT-Vault/{dork.VERSION}"}), timeout=45) as r:
+                      b = r.read(30000000)
+                      print(label, f"{time.time() - t:.1f} s", r.status, len(b), b[:100])
+              except urllib.error.HTTPError as e:
+                  print(label, f"{time.time() - t:.1f} s", "HTTP", e.code, dict(e.headers), e.read()[:300])
+              except Exception as e:
+                  print(label, f"{time.time() - t:.1f} s", type(e).__name__, e)
           PY
           echo "::endgroup::"
-          echo "::group::wayback"; python dork.py --wayback python.org | head -40; echo "::endgroup::"
+          echo "::group::wayback"; python dork.py --wayback python.org | head -90; echo "::endgroup::"
           echo "::group::robots"; python dork.py --robots https://www.python.org | head -40; echo "::endgroup::"
           echo "::group::dns"; python dork.py --dns python.org; echo "::endgroup::"
           echo "::group::mailsec"; python dork.py --mailsec python.org || [ $? -eq 2 ]; echo "::endgroup::"
