@@ -119,6 +119,26 @@ a hash is one-way and cannot be reversed.
 Option mode does not clear the screen and does not wait for Enter, so the output can be redirected to a file or a pipe
 (e.g. `python3 dork.py --list > dorks.txt`). Colors are turned off with the `NO_COLOR=1` environment variable.
 
+## Open source & privacy
+
+- **Open source, MIT licence.** The whole tool is one readable Python file, `dork.py`. The web interface and every tool in it use only the Python standard library: there are no packages to install, no binaries and no minified code. Two optional command-line extras use extra packages if you have them: OCR (Tesseract/Pillow) and clipboard copy (pyperclip).
+- **No telemetry.** There are no analytics, no accounts, no tracking and no "phone home". The server listens on `127.0.0.1` unless you choose otherwise, and your settings, notes, favourites and globe pins stay in your browser. It checks for updates only when you run `--check-update` or `--update`.
+- **Locked down.** The page loads nothing from other sites: no CDN scripts, fonts, images or map tiles. A strict Content-Security-Policy (`connect-src 'self'`) makes the browser enforce that.
+- **Every connection is logged.** A Python audit hook (PEP 578) on `socket.connect` records every outbound connection the server makes, with the tool that made it. You can see the log on **Workspace → Privacy & network**, which also lists each online tool, the service it contacts and what it sends. The log is kept in memory only.
+- **Proven offline.** The test suite runs 35 tools (hashes, decoders, all the file-forensics analyzers, the globe's map …) with real input and checks that each opens zero network connections.
+
+## Globe
+
+**Investigation → Globe** is an interactive 3D globe drawn in your browser with WebGL, and on a 2D canvas when WebGL is not available. No map service or API key is needed: the country borders (Natural Earth 1:50m, public domain) are built into `dork.py`. To rebuild them, run `tools/build_globe_data.py`.
+
+- **Day and night:** the real day/night line for the current minute, and the point where the sun is overhead.
+- **Your pins:** add them from Coordinates, EXIF GPS, Sun & shadow, Phone number and IBAN with **Show on globe**, or add them by hand. You can export them as GeoJSON.
+- **Live layers:** off until you switch them on, and each one is a single request made by the server:
+  - **Earthquakes** from USGS (M2.5+ in the last 24 hours, M4.5+ in the last 7 days, or significant ones in the last 30 days);
+  - **Internet outages** by country from IODA (Georgia Tech);
+  - **Ransomware claims** from RansomLook. These are clearly marked as **unverified** claims, and they are placed on the map only when the victim's domain ends in a country code (`.de` → Germany).
+- **Interaction:** drag, scroll or pinch to zoom, use the keyboard, hover over a country, and click anything for its details.
+
 ## Web interface (v3.4)
 
 **Appearance (v3.4):** **dark mode** by default, so it does not dazzle you. The moon/sun button in the header (or the **T** key) switches between dark and light with one click. The ⚙ button (Workspace → Appearance) has further settings:

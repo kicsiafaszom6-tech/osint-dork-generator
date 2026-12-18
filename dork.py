@@ -6850,7 +6850,7 @@ _NET_LOCK = _threading.Lock()
 _NET_CTX = _threading.local()
 _NET_RECENT = None              # collections.deque of the latest connections
 _NET_HOSTS: dict = {}           # host -> aggregate
-_NET_STATE = {"started": None, "total": 0, "last_tool": None, "installed": False, "proxies": frozenset()}
+_NET_STATE = {"started": None, "total": 0, "evicted": 0, "last_tool": None, "installed": False, "proxies": frozenset()}
 _NET_MAX_HOSTS = 400
 
 
@@ -6886,7 +6886,8 @@ def _net_audit(event, args):
             u = getattr(_NET_CTX, "url", None)
             target = u[0] if u and u[0] and now - u[1] < 60 else None
             via = None
-            if target and (looked is None or looked == target or looked in _NET_STATE["proxies"]):
+            proxy = looked is not None and any(h == looked and (pp is None or pp == port) for h, pp in _NET_STATE["proxies"])
+            if target and (looked == target or proxy):
                 host = target                       # the service the request is for ...
                 if looked and looked != target: via = looked   # ... reached through a proxy
             else:
@@ -6897,7 +6898,9 @@ def _net_audit(event, args):
                 _NET_RECENT.append({"time": now, "host": host, "ip": ip, "port": port, "tool": tool, "via": via})
                 h = _NET_HOSTS.get(host)
                 if h is None:
-                    if len(_NET_HOSTS) >= _NET_MAX_HOSTS: return
+                    if len(_NET_HOSTS) >= _NET_MAX_HOSTS:      # full: forget the host seen longest ago
+                        del _NET_HOSTS[min(_NET_HOSTS, key=lambda k: _NET_HOSTS[k]["last"])]
+                        _NET_STATE["evicted"] += 1
                     h = _NET_HOSTS[host] = {"host": host, "ips": set(), "ports": set(), "tools": set(),
                                             "via": set(), "count": 0, "first": now, "last": now}
                 h["count"] += 1
@@ -6921,9 +6924,11 @@ def _net_install() -> bool:
         for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
             v = os.environ.get(k)
             if v:
-                try: proxies.add(urllib.parse.urlsplit(v if "://" in v else "http://" + v).hostname or "")
+                try:
+                    u = urllib.parse.urlsplit(v if "://" in v else "http://" + v)
+                    if u.hostname: proxies.add((u.hostname, u.port))          # (host, port); port None = any
                 except ValueError: pass
-        _NET_STATE.update(installed=True, started=time.time(), proxies=frozenset(p for p in proxies if p))
+        _NET_STATE.update(installed=True, started=time.time(), proxies=frozenset(proxies))
     sys.addaudithook(_net_audit)
     return True
 
@@ -6933,7 +6938,7 @@ def _net_clear():
     with _NET_LOCK:
         if _NET_RECENT is not None: _NET_RECENT.clear()
         _NET_HOSTS.clear()
-        _NET_STATE.update(total=0, started=time.time())
+        _NET_STATE.update(total=0, evicted=0, started=time.time())
 
 
 def net_log(limit: int = 150) -> dict:
@@ -6947,6 +6952,7 @@ def net_log(limit: int = 150) -> dict:
             "logging": _NET_STATE["installed"],
             "since": iso(_NET_STATE["started"]) if _NET_STATE["started"] else None,
             "total": _NET_STATE["total"],
+            "evicted_hosts": _NET_STATE["evicted"],
             "hosts": [{"host": h["host"], "ips": sorted(h["ips"]), "ports": sorted(h["ports"]),
                        "tools": sorted(h["tools"]), "via": sorted(h["via"]),
                        "count": h["count"], "first": iso(h["first"]),
@@ -12489,6 +12495,7 @@ function npRender(d) {
   }
   out.appendChild(el("div", "cat", "Hosts contacted"));
   const hc = el("div", "card");
+  if (d.evicted_hosts) hc.appendChild(el("p", "desc", `The table keeps the ${d.hosts.length} most recent hosts; ${d.evicted_hosts} older ones were dropped from it (the connection count above still includes them).`));
   hc.appendChild(npTable(["Host", "IP addresses", "Port", "Via proxy", "Count", "Last", "Tool"],
     d.hosts.map((h) => [h.host, h.ips.join(", "), h.ports.join(", "), h.via.join(", ") || "–", h.count, h.last.slice(11, 19), h.tools.join(", ")])));
   out.appendChild(hc);
@@ -12544,7 +12551,7 @@ function gbPalette() {
   const bg = v("--bg", "#0b1017"), sf = v("--surface-2", "#16202c"), ac = v("--accent", "#38bdf8"), tx = v("--text", "#e6edf5");
   const light = bg[0] * .3 + bg[1] * .59 + bg[2] * .11 > .5;
   const P = light
-    ? {ocean: gbMix(bg, ac, .22), ocean2: gbMix(bg, ac, .38), land: gbMix([1, 1, 1], bg, .35), border: gbMix(tx, bg, .5), grid: gbMix(ac, tx, .2), dark: .62}
+    ? {ocean: gbMix(bg, ac, .42), ocean2: gbMix(gbMix(bg, ac, .6), tx, .1), land: gbMix([1, 1, 1], bg, .12), border: gbMix(tx, bg, .42), grid: gbMix(ac, tx, .35), dark: .66}
     : {ocean: gbMix(bg, ac, .08), ocean2: gbMix(bg, [0, 0, 0], .45), land: gbMix(gbMix(sf, ac, .26), [1, 1, 1], .06), border: gbMix(ac, tx, .45), grid: ac, dark: .36};
   return Object.assign(P, {light, glow: ac, ac, tx, bg, quake: [.984, .749, .141], quake2: [.973, .443, .443], out: [.973, .443, .443], claim: [.984, .573, .235]});
 }

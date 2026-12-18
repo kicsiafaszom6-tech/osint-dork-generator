@@ -4590,6 +4590,38 @@ class TestNetLog(unittest.TestCase):
             dork._net_tool(None)
             srv.close()
 
+    def test_proxy_attribution_needs_matching_port(self):
+        import time
+        with mock.patch.dict(dork._NET_STATE, proxies=frozenset({("127.0.0.1", 3128)})):
+            now = time.time()
+            dork._NET_CTX.url = ("api.example.org", now)
+            dork._NET_CTX.host = ("127.0.0.1", now)
+            dork._net_audit("socket.connect", (None, ("127.0.0.1", 3128)))     # the proxied request
+            r = dork.net_log()["recent"][0]
+            self.assertEqual((r["host"], r["via"]), ("api.example.org", "127.0.0.1"))
+            dork._NET_CTX.host = ("127.0.0.1", now)
+            dork._net_audit("socket.connect", (None, ("127.0.0.1", 9999)))     # a direct local connection
+            r = dork.net_log()["recent"][0]
+            self.assertEqual((r["host"], r["via"]), ("127.0.0.1", None))
+            dork._NET_CTX.host = None
+            dork._net_audit("socket.connect", (None, ("192.0.2.9", 80)))       # raw connect, no lookup
+            self.assertEqual(dork.net_log()["recent"][0]["host"], "192.0.2.9")
+        dork._NET_CTX.url = dork._NET_CTX.host = None
+
+    def test_host_table_keeps_newest_when_full(self):
+        import time
+        with mock.patch.dict(dork._NET_HOSTS, clear=True), mock.patch.object(dork, "_NET_MAX_HOSTS", 3):
+            dork._NET_HOSTS.update({f"old{i}.example": {"host": f"old{i}.example", "ips": set(), "ports": set(), "tools": set(),
+                                    "via": set(), "count": 1, "first": i, "last": i} for i in range(3)})
+            ev = dork._NET_STATE["evicted"]
+            dork._NET_CTX.host = ("new.example", time.time())
+            dork._net_audit("socket.connect", (None, ("192.0.2.7", 443)))
+            self.assertIn("new.example", dork._NET_HOSTS)
+            self.assertNotIn("old0.example", dork._NET_HOSTS, "the host seen longest ago goes")
+            self.assertEqual(len(dork._NET_HOSTS), 3)
+            self.assertEqual(dork._NET_STATE["evicted"], ev + 1)
+        dork._NET_CTX.host = None
+
     def test_routes_and_clear(self):
         import json as _json
         st, ct, body, _ = dork.web_route("/api/netlog")
