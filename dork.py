@@ -2213,7 +2213,9 @@ _LOG_RE = re.compile(
     r'(?:\s+"(?P<referer>[^"]*)"\s+"(?P<ua>[^"]*)")?')
 
 _WEBLOG_SIGS = [
-    ("high", "SQL injection", re.compile(r"(?i)union\s+select|\bor\s+1=1\b|'\s*or\s*'|sleep\(\d|benchmark\(|information_schema|concat\(0x|xp_cmdshell|pg_sleep\(")),
+    ("high", "SQL injection", re.compile(r"(?i)union(?:\s|/\*[^*]{0,40}\*/)+(?:all(?:\s|/\*[^*]{0,40}\*/)+)?select|\bor\s+1=1\b|'\s*or\s*'"
+                                         r"|sleep\(\d|benchmark\(|information_schema|concat\(0x|xp_cmdshell|pg_sleep\(|waitfor\s+delay"
+                                         r"|extractvalue\(|updatexml\(|load_file\(|into\s+outfile|@@version")),
     ("high", "Path traversal / LFI", re.compile(r"(?i)\.\./|\.\.%2f|%2e%2e|/etc/passwd|boot\.ini|php://|file://|/proc/self|win\.ini")),
     ("high", "Cross-site scripting (XSS)", re.compile(r"(?i)<script|onerror=|onload=|javascript:|%3cscript|document\.cookie")),
     ("high", "Command injection", re.compile(r"(?i);\s*(?:id|whoami|cat|wget|curl|uname)\b|\|\s*(?:id|whoami|nc|bash)\b|%0a(?:id|whoami)|\$\((?:id|whoami)")),
@@ -2223,6 +2225,16 @@ _WEBLOG_SIGS = [
     ("medium", "Admin / login probing", re.compile(r"(?i)/wp-login|/wp-admin|/administrator|/manager/html|/phpmyadmin|/admin[/?]|/\.well-known/.*admin")),
     ("low", "Scanner / tool user-agent", re.compile(r"(?i)sqlmap|nikto|nmap|masscan|acunetix|nessus|dirbuster|gobuster|wpscan|hydra|zgrab|nuclei|python-requests|go-http-client|curl/|libwww")),
 ]
+
+
+def _log_decoded(s: str) -> str:
+    """The request as logged plus its URL-decoded forms: attacks are nearly always encoded, sometimes twice."""
+    out = [s]
+    for _ in range(3):
+        nxt = urllib.parse.unquote_plus(out[-1], errors="replace")
+        if nxt == out[-1]: break
+        out.append(nxt)
+    return "\n".join(out)
 
 
 def parse_web_log(text: str, max_lines: int = 50000) -> dict:
@@ -2259,7 +2271,7 @@ def parse_web_log(text: str, max_lines: int = 50000) -> dict:
         cls[c if c in cls else "other"] += 1
         if st == "404":
             notfound_by_ip[ip] = notfound_by_ip.get(ip, 0) + 1
-        hay = f"{path} {m.group('referer') or ''} {ua}"
+        hay = _log_decoded(f"{path} {m.group('referer') or ''} {ua}")
         for level, name, rx in _WEBLOG_SIGS:
             if rx.search(hay):
                 f = findings.setdefault(name, {"level": level, "type": name, "count": 0, "sample": raw.strip()[:300], "ips": {}})
@@ -4357,6 +4369,7 @@ class _YaraCond:
             kw = self.next()
             if self.next() != "of": raise YaraError("expected 'of' after number")
             return self._count(self._set_ids()) >= int(kw)
+        if t is None: raise YaraError("the condition is incomplete: it ends where a value or a string such as $a is expected")
         raise YaraError(f"unexpected token in condition: {t!r}")
 
     def _num(self, t):
@@ -4597,13 +4610,13 @@ def analyze_url(raw: str) -> Optional[dict]:
     if not is_ip and not re.fullmatch(r"[A-Za-z0-9.-]+", host):
         try:
             puny = host.encode("idna").decode("ascii")
-        except UnicodeError:
+        except (UnicodeError, ValueError, OverflowError):
             puny = host
         flags.append(("warn", f"Non-ASCII characters in the domain (IDN), possible look-alike-character spoofing: {puny}"))
     if "xn--" in host:
         try:
             shown = host.encode("ascii").decode("idna")
-        except UnicodeError:
+        except (UnicodeError, ValueError, OverflowError):      # broken punycode can overflow inside the codec
             shown = host
         flags.append(("warn", f"Punycode domain; it displays as: {shown}"))
     if p.username or p.password or "@" in p.netloc:
@@ -7242,10 +7255,12 @@ def usgs_history(start, end, min_mag=4.5, lat=None, lon=None, radius_km=None, _g
             t, mag, lo, la = pr.get("time"), pr.get("mag"), g[0], g[1]
             if not all(map(num, (t, mag, lo, la))): continue
             # comparisons also turn away NaN, infinities and huge integers; only quakes of the window asked for are kept
-            if not (-180 <= lo <= 180 and -90 <= la <= 90 and -2 < mag < 10.5 and lo_ms <= t <= hi_ms): continue
+            if not (-180 <= lo <= 180 and -90 <= la <= 90 and lo_ms <= t <= hi_ms): continue
+            mag = round(mag, 1)
+            if not -2 < mag < 10.5: continue
             dep = g[2] if len(g) > 2 and num(g[2]) and -20 <= g[2] <= 1000 else None
             eid = str(f.get("id") or "")
-            rows.append([int(t), round(la, 3), round(lo, 3), round(dep, 1) if dep is not None else None, round(mag, 1),
+            rows.append([int(t), round(la, 3), round(lo, 3), round(dep, 1) if dep is not None else None, mag,
                          str(pr.get("place") or "")[:120], eid if re.fullmatch(r"[0-9a-z_]{2,40}", eid) else "", 1 if pr.get("tsunami") else 0])
         except (AttributeError, IndexError, TypeError, ValueError, OverflowError):
             continue
@@ -8272,24 +8287,61 @@ COMMON_PASSWORDS = (
     "qwertz qwertzuiop jelszo jelszó titok szeretlek asdasd asd123 aaaaaa 112233 159753 987654321 changeme secret "
     "default root toor administrator guest summer winter spring autumn liverpool chelsea arsenal barcelona google "
     "computer internet samsung pokemon minecraft killer hunter2 cheese test test123 temp temp123 1qazxsw2 a1b2c3 "
-    "budapest magyar magyarorszag ferencvaros szerelem kutya cica macska elefant").split()
+    "budapest magyar magyarorszag ferencvaros szerelem kutya cica macska elefant").split() + [
+    # famous examples: in every cracking list, however long they are
+    "correct horse battery staple", "correcthorsebatterystaple", "tr0ub4dor&3", "the quick brown fox jumps over the lazy dog",
+    "thequickbrownfoxjumpsoverthelazydog", "to be or not to be", "may the force be with you", "árvíztűrő tükörfúrógép"]
+_PW_VOWELS = "aeiouyáéíóöőúüűäàâèêëîïôùûåæøœ"
 _KEYBOARD_ROWS = ("qwertyuiop", "qwertzuiop", "asdfghjkl", "yxcvbnm", "zxcvbnm", "1234567890", "azertyuiop")
 
 
+def _pw_token_bits(pw: str):
+    """Bits if the password is guessed the way cracking rules build guesses: as runs of letters, digits and symbols.
+    A word-like run counts as one word of a 20,000-word vocabulary, a year as one of 150, a repeated separator as free.
+    Returns (bits, word-like runs, guessable runs: words, common passwords, years). The same rules run in the web page (JS)."""
+    import math
+    runs, cur, kind = [], "", None
+    for c in pw:
+        k = "L" if c.isalpha() else "D" if "0" <= c <= "9" else "S"
+        if k != kind and cur:
+            runs.append((kind, cur)); cur = ""
+        cur += c; kind = k
+    if cur: runs.append((kind, cur))
+    bits, words, hits, seen, common = 0.0, 0, 0, set(), math.log2(len(COMMON_PASSWORDS))
+    for kind, t in runs:
+        n, low = len(t), t.lower()
+        if kind == "L":
+            case = 0 if t == low else 1 if t[1:] == low[1:] or t == t.upper() else n
+            if low in COMMON_PASSWORDS: b = common; hits += 1
+            elif n >= 3 and any(c in _PW_VOWELS for c in low) and not re.search(f"[^{_PW_VOWELS}]{{5}}", low):
+                b = min(math.log2(20000), n * math.log2(26)); words += 1; hits += 1
+            else: b = n * math.log2(26)
+            bits += b + case
+        elif kind == "D":
+            guess = t in COMMON_PASSWORDS or (n == 4 and 1900 <= int(t) <= 2099)
+            hits += guess
+            bits += common if t in COMMON_PASSWORDS else math.log2(150) if guess else n * math.log2(10)
+        else:
+            if t not in seen: bits += n * math.log2(33)
+            seen.add(t)
+    return bits, words, hits
+
+
 def password_strength(pw: str) -> dict:
-    """Entropy estimate with penalties for what attackers try first. The same rules run in the web page (JS)."""
+    """Entropy estimate with penalties for what attackers try first: the lower of a per-character estimate and a
+    words-numbers-symbols estimate (cracking rules). The same rules run in the web page (JS)."""
     import math
     if not pw: return {"bits": 0.0, "score": 0, "label": "empty", "crack": "instantly", "notes": []}
     low = pw.lower()
     pool = (26 if re.search(r"[a-z]", pw) else 0) + (26 if re.search(r"[A-Z]", pw) else 0) + \
-        (10 if re.search(r"[0-9]", pw) else 0) + (33 if re.search(r"[\x20-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]", pw) else 0) + \
-        (100 if re.search(r"[^\x00-\x7f]", pw) else 0)
+        (10 if re.search(r"[0-9]", pw) else 0) + (33 if re.search(r"[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]", pw) else 0) + \
+        (1 if " " in pw else 0) + (100 if re.search(r"[^\x00-\x7f]", pw) else 0)    # a space separates words: no 33 symbols
     per = math.log2(max(pool, 2))
     bits = len(pw) * per
     notes = []
     if low in COMMON_PASSWORDS:
         return {"bits": 1.0, "score": 0, "label": "very weak", "crack": "instantly",
-                "notes": ["One of the most common passwords: attackers try these first."]}
+                "notes": ["A very common or famous password: attackers try these first."]}
     for w in sorted({w for w in COMMON_PASSWORDS if len(w) >= 4 and w in low}, key=len, reverse=True)[:1]:
         bits -= len(w) * per - math.log2(len(COMMON_PASSWORDS))
         notes.append(f"Contains a common password or word: \"{w}\".")
@@ -8306,6 +8358,14 @@ def password_strength(pw: str) -> dict:
     if re.search(r"(19|20)\d\d", pw):
         bits -= 4 * per - math.log2(150)
         notes.append("Contains a year (easy to guess, e.g. a year of birth).")
+    tok, nwords, hits = _pw_token_bits(pw)
+    if hits and tok < bits:
+        bits = tok
+        if nwords >= 3:
+            notes.append(f"Reads as a passphrase of {nwords} words, so it is rated as words, not letters: unrelated random words "
+                         "are strong; a quote, a lyric or a famous phrase is not.")
+        elif nwords and not any(n.startswith("Contains a common") for n in notes):
+            notes.append("Built around a word: cracking tools try dictionary words with digits and symbols added first.")
     if len(pw) < 12: notes.append("Shorter than 12 characters.")
     if pool <= 36 and len(pw) < 16: notes.append("Few kinds of characters: mix lower and upper case, digits and symbols, or make it longer.")
     bits = max(bits, 1.0)
@@ -8767,7 +8827,10 @@ def iban_check(s: str) -> Optional[dict]:
     out = {"iban": raw, "pretty": " ".join(raw[i:i + 4] for i in range(0, len(raw), 4)), "country": cc,
            "length_ok": expected == len(raw) if expected else None, "expected_length": expected,
            "checksum_ok": mod_ok, "bank": None, "account": None, "notes": []}
-    if cc == "HU" and len(raw) == 28:
+    if cc == "HU" and len(raw) == 28 and not raw[4:].isdigit():
+        out["giro_ok"] = False
+        out["notes"].append("A Hungarian account number has only digits after the first four characters.")
+    elif cc == "HU" and len(raw) == 28:
         acct = raw[4:]
         out["bank"] = HU_BANKS.get(acct[:3], f"bank code: {acct[:3]}")
         out["account"] = f"{acct[:8]}-{acct[8:16]}" + (f"-{acct[16:]}" if acct[16:] != "00000000" else "")
@@ -9224,7 +9287,7 @@ def inspect_text(text: str) -> dict:
                 puny.append({"ascii": host, "unicode": host.encode("ascii").decode("idna")})
             elif any(ord(c) > 127 for c in host):
                 puny.append({"ascii": host.encode("idna").decode("ascii"), "unicode": host})
-        except (UnicodeError, ValueError):
+        except (UnicodeError, ValueError, OverflowError):      # broken punycode can overflow inside the codec
             pass
         if len(puny) >= 30: break
     clean = "".join(c for c in t if not (ord(c) in _INVISIBLE or 0xE0000 <= ord(c) <= 0xE007F or
@@ -10725,6 +10788,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font:13px/1.55 va
 .cat{display:flex;align-items:center;gap:8px;color:var(--text);font-weight:600;font-size:13px;letter-spacing:.04em;
   text-transform:uppercase;margin:22px 0 10px}
 .cat::after{content:"";flex:1;height:1px;background:var(--line)}
+.cat .asis{text-transform:none;letter-spacing:0;font-weight:600}
 .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr));gap:0 12px;align-items:start}
 .list > .cat{grid-column:1/-1}
 
@@ -11112,7 +11176,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="geo" data-desc="Coordinate → 10 maps, Plus Code, distance"><svg class="i"><use href="#i-pin"/></svg>Coordinates</button>
   <button data-tab="sun" data-desc="When was the photo taken? Sun position, shadow length, sunrise"><svg class="i"><use href="#i-shadow"/></svg>Sun & shadow</button>
   <button data-tab="crypto" data-desc="BTC, ETH, TRX … address: is it valid, where to check"><svg class="i"><use href="#i-coin"/></svg>Crypto address</button>
-  <button data-tab="iban" data-desc="Bank account validation, bank identification"><svg class="i"><use href="#i-bank"/></svg>IBAN</button>
+  <button data-tab="iban" data-desc="Bank account validation; the bank, for Hungarian accounts"><svg class="i"><use href="#i-bank"/></svg>IBAN</button>
   <button data-tab="img" data-desc="Where else does this image appear? 5 engines"><svg class="i"><use href="#i-eye"/></svg>Reverse image search</button>
   <button data-tab="ua" data-desc="Browser, OS, device – human or bot?"><svg class="i"><use href="#i-device"/></svg>User-Agent</button>
   <button data-tab="idt" data-desc="When was the post / account created? Discord, X, TikTok"><svg class="i"><use href="#i-clock"/></svg>ID → timestamp</button>
@@ -11685,7 +11749,7 @@ nav.side button:hover{padding-left:16px}
 
 <section id="tab-iban" hidden>
   <div class="sec-head"><h2>IBAN checker</h2>
-    <p>Checksum (mod 97), per-country length, and for supported countries the bank name and the internal check digit too.</p></div>
+    <p>Checksum (mod 97) and length for 66 countries. For Hungarian accounts also the bank and the account number's own check digit.</p></div>
   <div class="panel"><label for="iban-q">IBAN</label><input id="iban-q" placeholder="HU42 1177 3016 1111 1018 0000 0000" autocomplete="off" spellcheck="false"></div>
   <p class="msg" id="iban-msg"></p>
   <div id="iban-out"></div>
@@ -12080,6 +12144,12 @@ const stale = (key, t) => seq[key] !== t;
 
 let busyN = 0;
 function busy(d) { busyN = Math.max(0, busyN + d); const b = document.getElementById("busy"); if (b) b.hidden = busyN === 0; }
+async function jsonOf(r, fallback = "The server sent an invalid answer.") {   // JSON, or a plain-text refusal as the error
+  const t = await r.text().catch(() => "");
+  try { return JSON.parse(t); } catch (e) { return {error: !r.ok && t.trim() && !/^\s*</.test(t) ? t.trim().slice(0, 300) : fallback}; }
+}
+const waitLong = (r) => r.status === 429 && +(r.headers.get("Retry-After") || 0) > 5;   // the server asked for more than a short pause
+
 async function api(path, retry = 1) {
   let r;
   busy(1);
@@ -12089,11 +12159,11 @@ async function api(path, retry = 1) {
     throw new Error("Cannot reach the server. Check the connection and try again.");
   }
   finally { busy(-1); }
-  if (retry > 0 && [429, 502, 503, 504].includes(r.status)) {   // overloaded or a source hiccup: one automatic retry
+  if (retry > 0 && [429, 502, 503, 504].includes(r.status) && !waitLong(r)) {   // overloaded or a source hiccup: one automatic retry
     await new Promise((ok) => setTimeout(ok, r.status === 429 ? 2500 : 1500));
     return api(path, retry - 1);
   }
-  const data = await r.json().catch(() => ({error: "The server sent an invalid answer."}));
+  const data = await jsonOf(r);
   if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
   return data;
 }
@@ -12605,7 +12675,7 @@ async function lookupWhois(ev) {   // RDAP 404 still offers links
   msg.className = "msg okmsg"; msg.textContent = "Looking up…"; go.disabled = true;
   try {
     const r = await fetch(`/api/whois?q=${enc(q)}`, {headers: {"Accept": "application/json"}});
-    const d = await r.json().catch(() => ({error: "The server sent an invalid answer."}));
+    const d = await jsonOf(r);
     if (stale("whois", t)) return;
     if (!r.ok) {
       msg.className = "msg"; msg.textContent = d.error || ("HTTP " + r.status);
@@ -12618,6 +12688,38 @@ async function lookupWhois(ev) {   // RDAP 404 still offers links
 }
 
 // ── password: same rules as password_strength() in Python ──
+const PW_VOWELS = "aeiouyáéíóöőúüűäàâèêëîïôùûåæøœ";
+function pwTokenBits(pw) {   // same rules as _pw_token_bits() in Python: words, numbers and symbols, as cracking rules guess
+  const runs = [];
+  let cur = "", kind = null;
+  for (const c of pw) {
+    const k = /\p{L}/u.test(c) ? "L" : c >= "0" && c <= "9" ? "D" : "S";
+    if (k !== kind && cur) { runs.push([kind, cur]); cur = ""; }
+    cur += c; kind = k;
+  }
+  if (cur) runs.push([kind, cur]);
+  let bits = 0, words = 0, hits = 0;
+  const seen = new Set(), common = Math.log2(COMMON_PW.size), cons5 = new RegExp(`[^${PW_VOWELS}]{5}`, "u");
+  for (const [k, t] of runs) {
+    const n = [...t].length, low = t.toLowerCase();
+    if (k === "L") {
+      const case_ = t === low ? 0 : (t.slice(1) === low.slice(1) || t === t.toUpperCase()) ? 1 : n;
+      let b;
+      if (COMMON_PW.has(low)) { b = common; hits++; }
+      else if (n >= 3 && [...low].some((c) => PW_VOWELS.includes(c)) && !cons5.test(low)) { b = Math.min(Math.log2(20000), n * Math.log2(26)); words++; hits++; }
+      else b = n * Math.log2(26);
+      bits += b + case_;
+    } else if (k === "D") {
+      const guess = COMMON_PW.has(t) || (n === 4 && +t >= 1900 && +t <= 2099);
+      if (guess) hits++;
+      bits += COMMON_PW.has(t) ? common : guess ? Math.log2(150) : n * Math.log2(10);
+    } else {
+      if (!seen.has(t)) bits += n * Math.log2(33);
+      seen.add(t);
+    }
+  }
+  return [bits, words, hits];
+}
 const COMMON_PW = new Set(__COMMON_PW__), KB_ROWS = ["qwertyuiop", "qwertzuiop", "asdfghjkl", "yxcvbnm", "zxcvbnm", "1234567890", "azertyuiop"];
 function fmtDur(s) {
   for (const [lim, div, unit] of [[1, 0, "instantly"], [60, 1, "seconds"], [3600, 60, "minutes"], [86400, 3600, "hours"], [86400 * 365, 86400, "days"], [86400 * 365 * 1000, 86400 * 365, "years"]])
@@ -12628,10 +12730,10 @@ function pwStrength(pw) {
   if (!pw) return {bits: 0, score: 0, label: "empty", crack: "instantly", notes: []};
   const cps = [...pw], low = pw.toLowerCase(), lowc = [...low];
   const pool = (/[a-z]/.test(pw) ? 26 : 0) + (/[A-Z]/.test(pw) ? 26 : 0) + (/[0-9]/.test(pw) ? 10 : 0) +
-    (/[\x20-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/.test(pw) ? 33 : 0) + (/[^\x00-\x7f]/.test(pw) ? 100 : 0);
+    (/[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/.test(pw) ? 33 : 0) + (pw.includes(" ") ? 1 : 0) + (/[^\x00-\x7f]/.test(pw) ? 100 : 0);
   const per = Math.log2(Math.max(pool, 2)), notes = [];
   let bits = cps.length * per;
-  if (COMMON_PW.has(low)) return {bits: 1, score: 0, label: "very weak", crack: "instantly", notes: ["One of the most common passwords: attackers try these first."]};
+  if (COMMON_PW.has(low)) return {bits: 1, score: 0, label: "very weak", crack: "instantly", notes: ["A very common or famous password: attackers try these first."]};
   const words = [...COMMON_PW].filter((w) => [...w].length >= 4 && low.includes(w)).sort((a, b) => [...b].length - [...a].length);
   if (words.length) { bits -= [...words[0]].length * per - Math.log2(COMMON_PW.size); notes.push(`Contains a common password or word: "${words[0]}".`); }
   let seq = 0;
@@ -12645,6 +12747,13 @@ function pwStrength(pw) {
   }
   if (seq) { bits -= seq * per; notes.push("Contains a sequence or repetition (abc, 123, qwe, aaa)."); }
   if (/(19|20)\d\d/.test(pw)) { bits -= 4 * per - Math.log2(150); notes.push("Contains a year (easy to guess, e.g. a year of birth)."); }
+  const [tok, nwords, hits] = pwTokenBits(pw);
+  if (hits && tok < bits) {
+    bits = tok;
+    if (nwords >= 3) notes.push(`Reads as a passphrase of ${nwords} words, so it is rated as words, not letters: unrelated random words ` +
+                               "are strong; a quote, a lyric or a famous phrase is not.");
+    else if (nwords && !notes.some((n) => n.startsWith("Contains a common"))) notes.push("Built around a word: cracking tools try dictionary words with digits and symbols added first.");
+  }
   if (cps.length < 12) notes.push("Shorter than 12 characters.");
   if (pool <= 36 && cps.length < 16) notes.push("Few kinds of characters: mix lower and upper case, digits and symbols, or make it longer.");
   bits = Math.max(bits, 1);
@@ -13149,7 +13258,7 @@ async function clearNetlog() {
   const t = ticket("np");
   try {
     const r = await fetch("/api/netlog-clear", {method: "POST", headers: {"Accept": "application/json"}, body: ""});
-    const d = await r.json().catch(() => ({error: "Bad response from the server."}));
+    const d = await jsonOf(r, "Bad response from the server.");
     if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
     if (!stale("np", t)) npRender(d);
   } catch (e) { if (!stale("np", t)) { $("np-msg").className = "msg"; $("np-msg").textContent = e.message; } }
@@ -15341,7 +15450,7 @@ async function loadPe() {
   busy(1);
   try {
     const r = await fetch("/api/pe", {method: "POST", headers: {"Accept": "application/json"}, body: f});
-    d = await r.json().catch(() => ({error: "Bad response from the server."}));
+    d = await jsonOf(r, "Bad response from the server.");
     if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
   } catch (e) { busy(-1); if (!stale("pe", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
   busy(-1);
@@ -15407,7 +15516,7 @@ async function loadLnk() {
   busy(1);
   try {
     const r = await fetch("/api/lnk", {method: "POST", headers: {"Accept": "application/json"}, body: f});
-    d = await r.json().catch(() => ({error: "Bad response from the server."}));
+    d = await jsonOf(r, "Bad response from the server.");
     if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
   } catch (e) { busy(-1); if (!stale("lnk", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
   busy(-1);
@@ -15450,7 +15559,7 @@ async function loadPcap() {
   busy(1);
   try {
     const r = await fetch("/api/pcap", {method: "POST", headers: {"Accept": "application/json"}, body: f});
-    d = await r.json().catch(() => ({error: "Bad response from the server."}));
+    d = await jsonOf(r, "Bad response from the server.");
     if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
   } catch (e) { busy(-1); if (!stale("pcap", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
   busy(-1);
@@ -15501,7 +15610,7 @@ async function loadDocument() {
   busy(1);
   try {
     const r = await fetch("/api/document", {method: "POST", headers: {"Accept": "application/json"}, body: f});
-    d = await r.json().catch(() => ({error: "Bad response from the server."}));
+    d = await jsonOf(r, "Bad response from the server.");
     if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
   } catch (e) { busy(-1); if (!stale("document", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
   busy(-1);
@@ -15551,7 +15660,7 @@ async function loadSqlite() {
   busy(1);
   try {
     const r = await fetch("/api/sqlite", {method: "POST", headers: {"Accept": "application/json"}, body: f});
-    d = await r.json().catch(() => ({error: "Bad response from the server."}));
+    d = await jsonOf(r, "Bad response from the server.");
     if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
   } catch (e) { busy(-1); if (!stale("sqlite", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
   busy(-1);
@@ -15605,7 +15714,7 @@ async function loadRegf() {
   busy(1);
   try {
     const r = await fetch("/api/regf", {method: "POST", headers: {"Accept": "application/json"}, body: f});
-    d = await r.json().catch(() => ({error: "Bad response from the server."}));
+    d = await jsonOf(r, "Bad response from the server.");
     if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
   } catch (e) { busy(-1); if (!stale("regf", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
   busy(-1);
@@ -15653,7 +15762,7 @@ async function loadYara() {
     const hdr = new Uint8Array(4); new DataView(hdr.buffer).setUint32(0, rb.length, true);
     const body = new Blob([hdr, rb, await f.arrayBuffer()]);
     const r = await fetch("/api/yara", {method: "POST", headers: {"Accept": "application/json"}, body});
-    d = await r.json().catch(() => ({error: "Bad response from the server."}));
+    d = await jsonOf(r, "Bad response from the server.");
     if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
   } catch (e) { busy(-1); if (!stale("yara", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
   busy(-1);
@@ -15665,7 +15774,7 @@ async function loadYara() {
   for (const r of d.rules) {
     const c = el("div", "card");
     const head = el("div", "cat");
-    head.append(el("span", "tag " + (r.matched ? "" : "warn"), r.matched ? "MATCH" : "no match"), el("span", "", " " + r.rule));
+    head.append(el("span", "tag " + (r.matched ? "" : "warn"), r.matched ? "MATCH" : "no match"), el("code", "asis", r.rule));   // rule names are case-sensitive
     c.appendChild(head);
     if (r.strings && r.strings.length) {
       const ul = el("ul", "issues");
@@ -15694,7 +15803,7 @@ async function loadEvtx() {
   busy(1);
   try {
     const r = await fetch("/api/evtx", {method: "POST", headers: {"Accept": "application/json"}, body: f});
-    d = await r.json().catch(() => ({error: "Bad response from the server."}));
+    d = await jsonOf(r, "Bad response from the server.");
     if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
   } catch (e) { busy(-1); if (!stale("evtx", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
   busy(-1);
@@ -16782,6 +16891,13 @@ _CSP = ("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inlin
         "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 AUTH_MAX_FAILURES, AUTH_WINDOW = 10, 900        # wrong passwords per IP / seconds before a temporary lockout
 RATE_MAX, RATE_WINDOW = 600, 60                  # requests per IP / seconds
+
+
+def _refusal(path: str, why: str):
+    """A rate-limit refusal: JSON for the page's API calls (it shows the reason), plain text elsewhere."""
+    if path.startswith("/api/"):
+        return 429, "application/json; charset=utf-8", json.dumps({"error": why}).encode("utf-8"), {"Retry-After": "60"}
+    return 429, "text/plain; charset=utf-8", why.encode("utf-8"), {"Retry-After": "60"}
 HEAVY_MAX, HEAVY_WINDOW = 40, 600                # lookups that reach other services, per IP / seconds
 CONN_PER_IP, CONN_TOTAL = 32, 256                # open connections per IP / in total (connection floods, slowloris)
 _HEAVY_ROUTES = {"/api/webcheck", "/api/report", "/api/subdomains", "/api/wayback", "/api/robots", "/api/dns",
@@ -17505,7 +17621,7 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
             elif len(self.path) > 60000:      # long pasted texts (IOC, e-mail headers) travel in the query
                 status, ctype, body, extra = 414, "text/plain; charset=utf-8", "Address too long.".encode("utf-8"), {}
             elif why:
-                status, ctype, body, extra = 429, "text/plain; charset=utf-8", why.encode("utf-8"), {"Retry-After": "60"}
+                status, ctype, body, extra = _refusal(path, why)
             elif path == "/logout":
                 tok = self._session()
                 if tok:
@@ -17568,7 +17684,7 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
             ip = self._client_ip()
             why = self._limited(ip)
             if why:
-                return self._reply(result=(429, "text/plain; charset=utf-8", why.encode("utf-8"), {"Retry-After": "60"}))
+                return self._reply(result=_refusal(path, why))
             origin = self.headers.get("Origin")
             if origin and origin != "null" and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host", ""):
                 return self._reply(result=(403, "application/json; charset=utf-8",
@@ -17604,7 +17720,7 @@ def make_server(host: str = "127.0.0.1", port: int = 8080, password: Optional[st
             ip = self._client_ip()
             why = self._limited(ip)
             if why:
-                return self._reply(result=(429, "text/plain; charset=utf-8", why.encode("utf-8"), {"Retry-After": "60"}))
+                return self._reply(result=_refusal("/login", why))
             origin = self.headers.get("Origin")
             if origin and origin != "null" and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host", ""):
                 return self._reply(result=(403, "text/plain; charset=utf-8", "Logging in from another site is not allowed.".encode("utf-8"), {}))
