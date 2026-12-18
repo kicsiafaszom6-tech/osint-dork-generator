@@ -109,7 +109,7 @@ class ChunkSock:
 
 def prop(rnd):
     """One random property that must always hold. Returns None or a failure message."""
-    k = rnd.randrange(12)
+    k = rnd.randrange(13)
     if k == 0:
         t = "".join(rnd.choice(LETTERS + LETTERS.upper() + " .,!0123") for _ in range(rnd.randint(0, 60)))
         key = "".join(rnd.choice(LETTERS) for _ in range(rnd.randint(1, 12)))
@@ -232,6 +232,29 @@ def prop(rnd):
             return "evtx detection shape"
         json.dumps(d)
         if not isinstance(dork._reg_autostart_flag("".join(bit() for _ in range(rnd.randint(0, 20)))), str): return "reg flag"
+    elif k == 11:      # captures made of random packets: no internal error, every finding well formed
+        import socket, struct
+        rb = lambda n: bytes(rnd.randrange(256) for _ in range(n))
+        pk = []
+        for _ in range(rnd.randint(0, 40)):
+            proto = rnd.choice((6, 6, 17, 1))
+            pl = rnd.choice((b"", b"\x16\x03\x01\x00\x30\x01\x00\x00\x2c\x03\x03" + rb(rnd.randint(0, 60)), b"GET / HTTP/1.1\r\nHost: x\r\n\r\n",
+                             b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n", b"SSH-2.0-x\r\n",
+                             rb(rnd.randint(0, 80)), "".join(rnd.choice(PIECES) for _ in range(rnd.randint(0, 10))).encode("utf-8", "replace")))
+            sp, dp = (rnd.choice((53, 80, 443, 22, 67, 68, 4444, rnd.randrange(65536))) for _ in range(2))
+            l4 = (struct.pack(">HHIIBBHHH", sp, dp, rnd.randrange(2 ** 32), rnd.randrange(2 ** 32), rnd.choice((0x50, 0x60, 0x40, 0xF0)),
+                              rnd.randrange(256), 1, 0, 0) if proto == 6 else
+                  struct.pack(">HHHH", sp, dp, 8 + len(pl), 0) if proto == 17 else b"\x08\x00\x00\x00") + pl
+            ipb = struct.pack(">BBHHHBBH", rnd.choice((0x45, 0x45, 0x46, 0x4F, 0x44)), 0, rnd.choice((20 + len(l4), 0, 65535)), 1,
+                              rnd.choice((0, 0, 0x2000, 0x0001)), rnd.randrange(256), proto, 0) + \
+                socket.inet_aton("10.0.0.%d" % rnd.randrange(1, 20)) + socket.inet_aton("10.0.0.%d" % rnd.randrange(1, 20)) + l4
+            fr = b"\x02" * 12 + rnd.choice((b"\x08\x00", b"\x81\x00\x00\x01\x08\x00", b"\x08\x06", b"\x86\xdd")) + ipb
+            pk.append(struct.pack("<IIII", 1767225600 + rnd.randrange(3600), rnd.randrange(10 ** 6), len(fr), len(fr)) + fr)
+        cap = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 262144, rnd.choice((1, 1, 101, 113, 276, 0))) + b"".join(pk)
+        d = dork.analyze_pcap(cap)
+        if any(w.startswith("Parse stopped") for w in d.get("warnings", [])): return "pcap: " + d["warnings"][-1][:120]
+        if not all(x["level"] in ("high", "medium", "low") and x["fix"] for x in d.get("findings", [])): return "pcap finding shape"
+        json.dumps(d)
     else:
         data = bytes(rnd.randrange(256) for _ in range(rnd.randint(0, 3000)))
         if rnd.random() < 0.5: data = rnd.choice((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF89a", b"%PDF-1.4")) + data

@@ -2703,213 +2703,1035 @@ _PCAP_MAGICS = {
 }
 _PCAP_PROTO = {1: "ICMP", 6: "TCP", 17: "UDP", 2: "IGMP", 47: "GRE", 50: "ESP", 58: "ICMPv6", 89: "OSPF", 132: "SCTP"}
 _PCAP_PORTS = {20: "FTP-data", 21: "FTP", 22: "SSH", 23: "Telnet", 25: "SMTP", 53: "DNS", 67: "DHCP", 68: "DHCP",
-               69: "TFTP", 80: "HTTP", 110: "POP3", 123: "NTP", 135: "RPC", 137: "NetBIOS", 139: "NetBIOS",
-               143: "IMAP", 161: "SNMP", 389: "LDAP", 443: "HTTPS", 445: "SMB", 465: "SMTPS", 514: "Syslog",
-               587: "SMTP", 636: "LDAPS", 993: "IMAPS", 995: "POP3S", 1433: "MSSQL", 1521: "Oracle",
-               3306: "MySQL", 3389: "RDP", 5060: "SIP", 5432: "Postgres", 5900: "VNC", 6379: "Redis",
-               8080: "HTTP-alt", 8443: "HTTPS-alt", 9001: "Tor", 4444: "Metasploit", 1337: "suspicious"}
+               69: "TFTP", 80: "HTTP", 88: "Kerberos", 110: "POP3", 123: "NTP", 135: "RPC", 137: "NetBIOS", 138: "NetBIOS",
+               139: "NetBIOS", 143: "IMAP", 161: "SNMP", 389: "LDAP", 443: "HTTPS", 445: "SMB", 465: "SMTPS", 514: "Syslog",
+               587: "SMTP", 636: "LDAPS", 853: "DNS over TLS", 993: "IMAPS", 995: "POP3S", 1194: "OpenVPN", 1433: "MSSQL",
+               1521: "Oracle", 1723: "PPTP", 1900: "SSDP", 3306: "MySQL", 3389: "RDP", 3478: "STUN", 5060: "SIP",
+               5353: "mDNS", 5355: "LLMNR", 5432: "Postgres", 5900: "VNC", 5985: "WinRM", 5986: "WinRM", 6379: "Redis",
+               8080: "HTTP-alt", 8443: "HTTPS-alt", 9001: "Tor", 9030: "Tor", 9050: "Tor", 9150: "Tor", 4444: "Metasploit",
+               1337: "backdoor?", 6667: "IRC", 51820: "WireGuard"}
+# Server ports worth a finding when a connection to them was answered: (level, why)
+_PCAP_NOTABLE = {
+    4444: ("medium", "port 4444 is the default of Metasploit's reverse-shell handler"),
+    1337: ("low", "port 1337 is often picked by hand for backdoors and tests"),
+    9001: ("medium", "port 9001 is the usual Tor relay port"), 9030: ("medium", "port 9030 is the Tor directory port"),
+    9050: ("medium", "port 9050 is the Tor client's SOCKS port"), 9150: ("medium", "port 9150 is Tor Browser's SOCKS port"),
+    6667: ("low", "port 6667 is IRC, which some botnets still use for control"),
+    23: ("medium", "Telnet logs in and works without any encryption"),
+}
+_PCAP_MAX_PKTS = 500_000
+_PCAP_MAX_FLOWS = 200_000
+_PCAP_HEAD = 16 * 1024                 # bytes kept per TCP direction: enough for TLS hellos, certificates and banners
+_PCAP_BODY = 8 * 1024 * 1024           # per direction on plain HTTP connections, to type and hash downloads
+_PCAP_BUDGET = 96 * 1024 * 1024        # payload kept for the whole capture
+_PCAP_ROWS = 500
+_PCAP_GREASE = frozenset(0x0A0A + 0x1010 * i for i in range(16))
+_PCAP_METHODS = (b"GET ", b"POST ", b"HEAD ", b"PUT ", b"DELETE ", b"OPTIONS ", b"PATCH ", b"CONNECT ", b"TRACE ", b"PROPFIND ")
+_PCAP_NOBEACON = frozenset((53, 67, 68, 123, 137, 138, 1900, 3702, 5353, 5355))
+_PCAP_DNS_TYPES = {1: "A", 2: "NS", 5: "CNAME", 6: "SOA", 12: "PTR", 15: "MX", 16: "TXT", 28: "AAAA", 33: "SRV", 43: "DS",
+                   48: "DNSKEY", 64: "SVCB", 65: "HTTPS", 255: "ANY", 257: "CAA"}
+_PCAP_RCODES = {0: "NOERROR", 1: "FORMERR", 2: "SERVFAIL", 3: "NXDOMAIN", 4: "NOTIMP", 5: "REFUSED"}
+_PCAP_TLS_VER = {0x0304: "TLS 1.3", 0x0303: "TLS 1.2", 0x0302: "TLS 1.1", 0x0301: "TLS 1.0", 0x0300: "SSL 3.0", 0x0002: "SSL 2.0"}
+_PCAP_JA4_VER = {0x0304: "13", 0x0303: "12", 0x0302: "11", 0x0301: "10", 0x0300: "s3", 0x0002: "s2",
+                 0xFEFF: "d1", 0xFEFD: "d2", 0xFEFC: "d3"}
+_PCAP_SUITES = {   # OpenSSL names of the suites seen most often; others show as hex
+    0x1301: "TLS_AES_128_GCM_SHA256", 0x1302: "TLS_AES_256_GCM_SHA384", 0x1303: "TLS_CHACHA20_POLY1305_SHA256",
+    0xC02B: "ECDHE-ECDSA-AES128-GCM-SHA256", 0xC02C: "ECDHE-ECDSA-AES256-GCM-SHA384", 0xC02F: "ECDHE-RSA-AES128-GCM-SHA256",
+    0xC030: "ECDHE-RSA-AES256-GCM-SHA384", 0xCCA8: "ECDHE-RSA-CHACHA20-POLY1305", 0xCCA9: "ECDHE-ECDSA-CHACHA20-POLY1305",
+    0xC013: "ECDHE-RSA-AES128-SHA", 0xC014: "ECDHE-RSA-AES256-SHA", 0xC009: "ECDHE-ECDSA-AES128-SHA",
+    0xC00A: "ECDHE-ECDSA-AES256-SHA", 0xC027: "ECDHE-RSA-AES128-SHA256", 0xC028: "ECDHE-RSA-AES256-SHA384",
+    0xC023: "ECDHE-ECDSA-AES128-SHA256", 0xC024: "ECDHE-ECDSA-AES256-SHA384", 0x009C: "AES128-GCM-SHA256",
+    0x009D: "AES256-GCM-SHA384", 0x002F: "AES128-SHA", 0x0035: "AES256-SHA", 0x003C: "AES128-SHA256", 0x003D: "AES256-SHA256",
+    0x009E: "DHE-RSA-AES128-GCM-SHA256", 0x009F: "DHE-RSA-AES256-GCM-SHA384", 0x0033: "DHE-RSA-AES128-SHA",
+    0x0039: "DHE-RSA-AES256-SHA", 0x000A: "DES-CBC3-SHA", 0xC012: "ECDHE-RSA-DES-CBC3-SHA", 0x0016: "EDH-RSA-DES-CBC3-SHA",
+    0xC008: "ECDHE-ECDSA-DES-CBC3-SHA", 0x0009: "DES-CBC-SHA", 0x0015: "EDH-RSA-DES-CBC-SHA", 0x0005: "RC4-SHA",
+    0x0004: "RC4-MD5", 0xC011: "ECDHE-RSA-RC4-SHA", 0xC007: "ECDHE-ECDSA-RC4-SHA", 0x0000: "NULL-NULL", 0x0001: "NULL-MD5",
+    0x0002: "NULL-SHA", 0x003B: "NULL-SHA256", 0x0003: "EXP-RC4-MD5", 0x0006: "EXP-RC2-CBC-MD5", 0x0008: "EXP-DES-CBC-SHA",
+    0x0014: "EXP-EDH-RSA-DES-CBC-SHA",
+}
 
 
-def _pcap_ip4(b): return ".".join(str(x) for x in b)
-def _pcap_ip6(b): return ":".join(f"{b[i]:02x}{b[i+1]:02x}" for i in range(0, 16, 2))
+def _pcap_ip4(b):
+    import socket
+    return socket.inet_ntoa(b)
 
 
-def _pcap_iter(data):
-    """Yield (linktype, pkt_bytes) for classic pcap or pcapng. Bounded to 500k packets."""
+def _pcap_ip6(b):
+    import socket
+    return socket.inet_ntop(socket.AF_INET6, b)
+
+
+def _pcap_mac(b): return ":".join("%02x" % x for x in b)
+
+
+def _pcap_md5(text):
+    """MD5 as JA3 defines it: a fingerprint, not a security hash (so FIPS builds of Python allow it)."""
+    import hashlib
+    try:
+        return hashlib.md5(text.encode(), usedforsecurity=False).hexdigest()
+    except TypeError:                                    # Python 3.8 has no usedforsecurity
+        return hashlib.md5(text.encode()).hexdigest()
+
+
+def _pcap_t(ts, ms=False):
+    """A packet time as UTC text, or "" when there is none or it is out of range."""
+    import datetime
+    if ts is None or not 0 <= ts < 253402300800:
+        return ""
+    t = datetime.datetime.fromtimestamp(ts, datetime.timezone.utc)
+    return t.strftime("%Y-%m-%d %H:%M:%S") + (".%03d" % (t.microsecond // 1000) if ms else "") + "Z"
+
+
+def _pcap_iter(data, st=None):
+    """Yield (time or None, linktype, packet) for classic pcap or pcapng. Bounded to 500k packets; `st` says why it stopped."""
     import struct
+    st = {} if st is None else st
     if len(data) < 24:
         return
     magic = data[:4]
+    n = 0
     if magic in _PCAP_MAGICS:
-        endian, _div = _PCAP_MAGICS[magic]
-        linktype = struct.unpack_from(endian + "I", data, 20)[0]
-        pos, n = 24, 0
-        while pos + 16 <= len(data) and n < 500_000:
-            ts_sec, ts_usec, incl, orig = struct.unpack_from(endian + "IIII", data, pos)
+        endian, div = _PCAP_MAGICS[magic]
+        linktype = struct.unpack_from(endian + "I", data, 20)[0] & 0xFFFF
+        pos = 24
+        while pos + 16 <= len(data):
+            if n >= _PCAP_MAX_PKTS:
+                st["capped"] = True; return
+            ts_sec, ts_frac, incl, _orig = struct.unpack_from(endian + "IIII", data, pos)
             pos += 16
             if incl > 262144 or pos + incl > len(data):
-                break
-            yield linktype, data[pos:pos + incl]
+                st["cut"] = True; return
+            n += 1
+            yield ts_sec + ts_frac / div, linktype, data[pos:pos + incl]
             pos += incl
-            n += 1
-    elif magic == b"\x0a\x0d\x0d\x0a":  # pcapng Section Header Block
-        endian = "<" if data[8:12] == b"\x4d\x3c\x2b\x1a" else ">"
-        pos, n, iface = 0, 0, 0
-        linktypes = {}
-        while pos + 12 <= len(data) and n < 500_000:
-            btype, blen = struct.unpack_from(endian + "II", data, pos)
-            if blen < 12 or pos + blen > len(data):
-                break
+        if pos < len(data):
+            st["cut"] = True
+    elif magic == b"\x0a\x0d\x0d\x0a":
+        pos, endian, ifaces = 0, "<", []
+        while pos + 12 <= len(data):
+            if n >= _PCAP_MAX_PKTS:
+                st["capped"] = True; return
+            btype = struct.unpack_from(endian + "I", data, pos)[0]
+            if btype == 0x0A0D0D0A:                              # Section Header Block: the byte order may change here
+                bom = data[pos + 8:pos + 12]
+                endian = "<" if bom == b"\x4d\x3c\x2b\x1a" else (">" if bom == b"\x1a\x2b\x3c\x4d" else "")
+                if not endian:
+                    st["cut"] = True; return
+                ifaces = []
+            blen = struct.unpack_from(endian + "I", data, pos + 4)[0]
+            if blen < 12 or blen % 4 or pos + blen > len(data):
+                st["cut"] = True; return
             body = data[pos + 8:pos + blen - 4]
-            if btype == 0x00000001 and len(body) >= 2:          # Interface Description Block
-                linktypes[iface] = struct.unpack_from(endian + "H", body, 0)[0]; iface += 1
-            elif btype == 0x00000006 and len(body) >= 20:       # Enhanced Packet Block
-                if_id, tsh, tsl, caplen, origlen = struct.unpack_from(endian + "IIIII", body, 0)
-                yield linktypes.get(if_id, 1), body[20:20 + caplen]
-            elif btype == 0x00000003 and len(body) >= 4:        # Simple Packet Block
-                origlen = struct.unpack_from(endian + "I", body, 0)[0]
-                yield linktypes.get(0, 1), body[4:4 + origlen]
+            if btype == 1 and len(body) >= 8:                    # Interface Description Block (+ if_tsresol)
+                lt, div, i = struct.unpack_from(endian + "H", body, 0)[0], 1_000_000, 8
+                while i + 4 <= len(body):
+                    code, olen = struct.unpack_from(endian + "HH", body, i)
+                    if code == 0:
+                        break
+                    if code == 9 and olen >= 1 and i + 4 < len(body):
+                        r = body[i + 4]
+                        div = 2 ** (r & 0x7F) if r & 0x80 else 10 ** min(r, 18)
+                    i += 4 + ((olen + 3) & ~3)
+                ifaces.append((lt, div or 1_000_000))
+            elif btype == 6 and len(body) >= 20:                 # Enhanced Packet Block
+                if_id, tsh, tsl, caplen, _orig = struct.unpack_from(endian + "IIIII", body, 0)
+                lt, div = ifaces[if_id] if if_id < len(ifaces) else (1, 1_000_000)
+                n += 1
+                yield ((tsh << 32) | tsl) / div, lt, body[20:20 + min(caplen, 262144)]
+            elif btype == 3 and len(body) >= 4:                  # Simple Packet Block: no time stamp
+                lt = ifaces[0][0] if ifaces else 1
+                n += 1
+                yield None, lt, body[4:4 + min(struct.unpack_from(endian + "I", body, 0)[0], 262144)]
+            elif btype == 2 and len(body) >= 20:                 # obsolete Packet Block
+                if_id = struct.unpack_from(endian + "H", body, 0)[0]
+                tsh, tsl, caplen = struct.unpack_from(endian + "III", body, 4)
+                lt, div = ifaces[if_id] if if_id < len(ifaces) else (1, 1_000_000)
+                n += 1
+                yield ((tsh << 32) | tsl) / div, lt, body[20:20 + min(caplen, 262144)]
             pos += blen
-            n += 1
+        if pos < len(data):
+            st["cut"] = True
 
 
 def _pcap_decode(linktype, pkt):
-    """Return (l3_proto, src, dst, l4_proto, sport, dport, payload) or None."""
+    """(l3, src, dst, proto, sport, dport, payload, ttl, tcp_flags, seq, ack, src_mac, arp) or None.
+    Ethernet (VLAN, QinQ), Linux cooked v1/v2, BSD loopback and raw IP; IPv6 extension headers; IP padding trimmed."""
     import struct
-    off, eth = 0, None
-    if linktype == 1:  # Ethernet
+    smac = None
+    if linktype == 1:
         if len(pkt) < 14: return None
-        eth = struct.unpack_from(">H", pkt, 12)[0]; off = 14
-        while eth == 0x8100 and len(pkt) >= off + 4:  # VLAN tag(s)
-            eth = struct.unpack_from(">H", pkt, off + 2)[0]; off += 4
-    elif linktype == 113:  # Linux cooked (SLL)
+        smac = pkt[6:12]
+        eth, off = (pkt[12] << 8) | pkt[13], 14
+        while eth in (0x8100, 0x88A8, 0x9100) and len(pkt) >= off + 4:
+            eth, off = (pkt[off + 2] << 8) | pkt[off + 3], off + 4
+    elif linktype == 113:
         if len(pkt) < 16: return None
-        eth = struct.unpack_from(">H", pkt, 14)[0]; off = 16
-    elif linktype in (101, 12, 14):  # raw IP
+        if (pkt[4] << 8) | pkt[5] == 6: smac = pkt[6:12]
+        eth, off = (pkt[14] << 8) | pkt[15], 16
+    elif linktype == 276:
+        if len(pkt) < 20: return None
+        if pkt[11] == 6: smac = pkt[12:18]
+        eth, off = (pkt[0] << 8) | pkt[1], 20
+    elif linktype in (0, 108):
+        if len(pkt) < 4: return None
+        fam = struct.unpack_from(">I" if linktype == 108 else "<I", pkt, 0)[0]
+        if fam > 0xFFFF: fam = struct.unpack_from(">I", pkt, 0)[0]
+        eth, off = (0x0800 if fam == 2 else (0x86DD if fam in (10, 24, 28, 30) else 0)), 4
+    elif linktype in (101, 12, 14, 228, 229):
         if not pkt: return None
-        eth = 0x0800 if (pkt[0] >> 4) == 4 else (0x86DD if (pkt[0] >> 4) == 6 else None); off = 0
+        v = pkt[0] >> 4
+        eth, off = (0x0800 if v == 4 else (0x86DD if v == 6 else 0)), 0
     else:
         return None
-    if eth == 0x0800:  # IPv4
-        if len(pkt) < off + 20: return None
+    if eth == 0x0800:
+        if len(pkt) < off + 20 or pkt[off] >> 4 != 4: return None
         ihl = (pkt[off] & 0x0F) * 4
-        proto = pkt[off + 9]
-        src = _pcap_ip4(pkt[off + 12:off + 16]); dst = _pcap_ip4(pkt[off + 16:off + 20]); l4 = off + ihl
-    elif eth == 0x86DD:  # IPv6
+        if ihl < 20: return None
+        tot = (pkt[off + 2] << 8) | pkt[off + 3]
+        end = off + tot if ihl <= tot and off + tot <= len(pkt) else len(pkt)
+        frag = ((pkt[off + 6] << 8) | pkt[off + 7]) & 0x1FFF
+        proto, ttl = pkt[off + 9], pkt[off + 8]
+        src, dst, l4, l3 = _pcap_ip4(pkt[off + 12:off + 16]), _pcap_ip4(pkt[off + 16:off + 20]), off + ihl, "IPv4"
+    elif eth == 0x86DD:
         if len(pkt) < off + 40: return None
-        proto = pkt[off + 6]
-        src = _pcap_ip6(pkt[off + 8:off + 24]); dst = _pcap_ip6(pkt[off + 24:off + 40]); l4 = off + 40
+        plen = (pkt[off + 4] << 8) | pkt[off + 5]
+        end = off + 40 + plen if plen and off + 40 + plen <= len(pkt) else len(pkt)
+        proto, ttl, frag = pkt[off + 6], pkt[off + 7], 0
+        src, dst, l4, l3 = _pcap_ip6(pkt[off + 8:off + 24]), _pcap_ip6(pkt[off + 24:off + 40]), off + 40, "IPv6"
+        for _ in range(8):                                     # hop-by-hop, routing, fragment, destination options
+            if proto in (0, 43, 60) and l4 + 2 <= end:
+                proto, l4 = pkt[l4], l4 + 8 + pkt[l4 + 1] * 8
+            elif proto == 44 and l4 + 8 <= end:
+                frag = ((pkt[l4 + 2] << 8) | pkt[l4 + 3]) >> 3
+                proto, l4 = pkt[l4], l4 + 8
+            else:
+                break
     elif eth == 0x0806:
-        return ("ARP", None, None, "ARP", None, None, b"")
+        arp = None
+        if len(pkt) >= off + 28 and pkt[off + 4] == 6 and pkt[off + 5] == 4:
+            arp = ((pkt[off + 6] << 8) | pkt[off + 7], _pcap_mac(pkt[off + 8:off + 14]), _pcap_ip4(pkt[off + 14:off + 18]),
+                   _pcap_ip4(pkt[off + 24:off + 28]))
+        return ("ARP", None, None, None, None, None, b"", None, None, None, None, smac and _pcap_mac(smac), arp)
     else:
         return None
-    sport = dport = None; payload = b""
-    if proto in (6, 17) and len(pkt) >= l4 + 4:
-        sport, dport = struct.unpack_from(">HH", pkt, l4)
-        if proto == 6:
-            if len(pkt) >= l4 + 13:
-                doff = (pkt[l4 + 12] >> 4) * 4
-                payload = pkt[l4 + doff:]
-        else:
-            payload = pkt[l4 + 8:]
-    return (_PCAP_PROTO.get(proto, f"IP/{proto}"), src, dst, _PCAP_PROTO.get(proto, str(proto)), sport, dport, payload)
+    sport = dport = tfl = seq = ack = None
+    payload = b""
+    if frag == 0:
+        if proto == 6 and l4 + 20 <= end:
+            sport, dport, seq, ack = struct.unpack_from(">HHII", pkt, l4)
+            doff, tfl = (pkt[l4 + 12] >> 4) * 4, pkt[l4 + 13]
+            if doff >= 20: payload = pkt[l4 + doff:end]
+        elif proto == 17 and l4 + 8 <= end:
+            sport, dport = struct.unpack_from(">HH", pkt, l4)
+            payload = pkt[l4 + 8:end]
+        elif proto in (1, 58) and l4 < end:
+            payload = pkt[l4:end]
+    return (l3, src, dst, proto, sport, dport, payload, ttl, tfl, seq, ack, smac and _pcap_mac(smac), None)
 
 
-def _pcap_dns_qname(payload):
-    import struct
+def _pcap_server_side(port, other):
+    """True when `port` looks like the service end of a connection whose first packet was not a SYN."""
+    a, b = port in _PCAP_PORTS, other in _PCAP_PORTS
+    if a != b: return a
+    return port < other
+
+
+def _pcap_dns_name(p, i):
+    """(name, index after it) of a DNS name at p[i], following compression pointers; (None, None) when broken."""
+    labels, nxt, hops = [], None, 0
+    while True:
+        if i >= len(p): return None, None
+        ln = p[i]
+        if ln == 0:
+            i += 1; break
+        if ln & 0xC0 == 0xC0:
+            if i + 1 >= len(p) or hops >= 20: return None, None
+            if nxt is None: nxt = i + 2
+            i, hops = ((ln & 0x3F) << 8) | p[i + 1], hops + 1
+            continue
+        if ln & 0xC0 or len(labels) >= 64: return None, None
+        labels.append(p[i + 1:i + 1 + ln].decode("latin-1"))
+        i += 1 + ln
+    return ".".join(labels), (nxt if nxt is not None else i)
+
+
+def _pcap_dns(p):
+    """One DNS message (UDP payload): question, answer code and the A, AAAA, CNAME, NS, PTR, MX and TXT answers."""
+    if len(p) < 12: return None
+    flags, qd, an = (p[2] << 8) | p[3], (p[4] << 8) | p[5], (p[6] << 8) | p[7]
+    if qd != 1: return None
+    name, i = _pcap_dns_name(p, 12)
+    if name is None or i + 4 > len(p): return None
+    out = {"qr": bool(flags & 0x8000), "rcode": flags & 0x0F, "qname": name, "qtype": (p[i] << 8) | p[i + 1], "answers": []}
+    i += 4
+    if out["qr"]:
+        for _ in range(min(an, 50)):
+            owner, i = _pcap_dns_name(p, i)
+            if owner is None or i + 10 > len(p): break
+            t, rdl = (p[i] << 8) | p[i + 1], (p[i + 8] << 8) | p[i + 9]
+            rs, i = i + 10, i + 10 + rdl
+            if i > len(p): break
+            rd, val = p[rs:i], None
+            if t == 1 and rdl == 4: val = _pcap_ip4(rd)
+            elif t == 28 and rdl == 16: val = _pcap_ip6(rd)
+            elif t in (2, 5, 12): val = _pcap_dns_name(p, rs)[0]
+            elif t == 15 and rdl > 2: val = _pcap_dns_name(p, rs + 2)[0]
+            elif t == 16:
+                parts, k = [], 0
+                while k < len(rd) and len(parts) < 10:
+                    parts.append(rd[k + 1:k + 1 + rd[k]].decode("utf-8", "replace")); k += 1 + rd[k]
+                val = " ".join(parts)[:200]
+            if val:
+                out["answers"].append((owner, _PCAP_DNS_TYPES.get(t, str(t)), val))
+    return out
+
+
+def _pcap_dhcp(p):
+    """A DHCP/BOOTP message: client MAC, message type, host name, vendor class, offered or requested address, server."""
+    if len(p) < 240 or p[236:240] != b"\x63\x82\x53\x63": return None
+    opts, i = {}, 240
+    while i < len(p) and len(opts) < 64:
+        c = p[i]
+        if c == 255: break
+        if c == 0:
+            i += 1; continue
+        if i + 1 >= len(p): break
+        opts.setdefault(c, p[i + 2:i + 2 + p[i + 1]])
+        i += 2 + p[i + 1]
+    ip4 = lambda b: _pcap_ip4(b) if len(b) == 4 else ""
+    txt = lambda b: "".join(ch if ch.isprintable() else "?" for ch in b.decode("latin-1"))[:64]
+    return {"mac": _pcap_mac(p[28:34]), "type": (opts.get(53) or b"\x00")[0], "hostname": txt(opts.get(12, b"")),
+            "vendor": txt(opts.get(60, b"")), "yiaddr": ip4(p[16:20]), "requested": ip4(opts.get(50, b"")),
+            "server": ip4(opts.get(54, b""))}
+
+
+def _pcap_tls_msgs(stream, limit=6):
+    """Handshake messages [(type, body)] at the start of a TLS byte stream. The records are joined first, so a hello
+    split over records or TCP segments reads whole; reading stops at the first record that is not a handshake."""
+    hs, i = bytearray(), 0
+    while i + 5 <= len(stream) and len(hs) < 262144:
+        ln = (stream[i + 3] << 8) | stream[i + 4]
+        if stream[i] != 22 or stream[i + 1] != 3: break
+        hs += stream[i + 5:i + 5 + ln]
+        i += 5 + ln
+    out, j = [], 0
+    while j + 4 <= len(hs) and len(out) < limit:
+        n = int.from_bytes(hs[j + 1:j + 4], "big")
+        if j + 4 + n > len(hs): break
+        out.append((hs[j], bytes(hs[j + 4:j + 4 + n])))
+        j += 4 + n
+    return out
+
+
+def _pcap_u16s(b, start, end):
+    return [(b[k] << 8) | b[k + 1] for k in range(start, min(end, len(b)) - 1, 2)]
+
+
+def _pcap_client_hello(m):
+    """SNI, ALPN, offered versions and the JA3 and JA4 fingerprints of a ClientHello body (JA3: Salesforce, BSD-3;
+    JA4: FoxIO, BSD-3). GREASE values are left out of both, as the specifications say."""
+    import hashlib
+    if len(m) < 39: return None
+    ver, i = (m[0] << 8) | m[1], 34
+    i += 1 + m[i]
+    if i + 2 > len(m): return None
+    n = (m[i] << 8) | m[i + 1]
+    ciphers = _pcap_u16s(m, i + 2, i + 2 + n)
+    i += 2 + n
+    if i >= len(m): return None
+    i += 1 + m[i]
+    exts = []
+    if i + 2 <= len(m):
+        end = min(len(m), i + 2 + ((m[i] << 8) | m[i + 1]))
+        i += 2
+        while i + 4 <= end and len(exts) < 200:
+            ln = (m[i + 2] << 8) | m[i + 3]
+            exts.append(((m[i] << 8) | m[i + 1], m[i + 4:i + 4 + ln]))
+            i += 4 + ln
+    ed = {}
+    for t, d in exts: ed.setdefault(t, d)
+    sni, alpn = "", []
+    d = ed.get(0, b"")
+    if len(d) >= 5 and d[2] == 0:
+        sni = d[5:5 + ((d[3] << 8) | d[4])].decode("ascii", "replace")[:253]
+    d, k = ed.get(16, b""), 2
+    while k < len(d) and len(alpn) < 10:
+        alpn.append(d[k + 1:k + 1 + d[k]]); k += 1 + d[k]
+    groups = _pcap_u16s(ed.get(10, b""), 2, 2 + int.from_bytes(ed.get(10, b"\0\0")[:2], "big"))
+    d = ed.get(11, b"")
+    points = list(d[1:1 + d[0]]) if d else []
+    d = ed.get(13, b"")
+    sigs = _pcap_u16s(d, 2, 2 + int.from_bytes(d[:2], "big")) if len(d) >= 2 else []
+    d = ed.get(43, b"")
+    versions = _pcap_u16s(d, 1, 1 + d[0]) if d else []
+    ng = lambda xs: [x for x in xs if x not in _PCAP_GREASE]
+    c, e = ng(ciphers), ng([t for t, _ in exts])
+    ja3 = "%d,%s,%s,%s,%s" % (ver, "-".join(map(str, c)), "-".join(map(str, e)), "-".join(map(str, ng(groups))),
+                              "-".join(map(str, points)))
+    top = max(ng(versions) or [ver])
+    first = alpn[0] if alpn else b""
+    if not first: a = "00"
+    elif chr(first[0]).isalnum() and chr(first[-1]).isalnum() and first[0] < 128 and first[-1] < 128:
+        a = chr(first[0]) + chr(first[-1])
+    else:
+        h = first.hex(); a = h[0] + h[-1]
+    ja4_a = "t%s%s%02d%02d%s" % (_PCAP_JA4_VER.get(top, "00"), "d" if 0 in ed else "i", min(len(c), 99), min(len(e), 99), a)
+    hx = lambda xs: ",".join("%04x" % x for x in xs)
+    h12 = lambda s: hashlib.sha256(s.encode()).hexdigest()[:12]
+    ja4_b = h12(hx(sorted(c))) if c else "000000000000"
+    rest = sorted(x for x in e if x not in (0x0000, 0x0010))
+    sg = ng(sigs)
+    ja4_c = h12(hx(rest) + ("_" + hx(sg) if sg else "")) if rest else "000000000000"
+    return {"sni": sni, "alpn": [x.decode("latin-1") for x in alpn], "offered": top, "legacy": ver,
+            "ja3": ja3, "ja3_hash": _pcap_md5(ja3), "ja4": "%s_%s_%s" % (ja4_a, ja4_b, ja4_c)}
+
+
+def _pcap_server_hello(m):
+    """The server's choice (version, cipher, ALPN) and its JA3S fingerprint."""
+    if len(m) < 38: return None
+    ver, i = (m[0] << 8) | m[1], 34
+    i += 1 + m[i]
+    if i + 3 > len(m): return None
+    cipher, i = (m[i] << 8) | m[i + 1], i + 3
+    exts, chosen, alpn = [], ver, ""
+    if i + 2 <= len(m):
+        end = min(len(m), i + 2 + ((m[i] << 8) | m[i + 1]))
+        i += 2
+        while i + 4 <= end and len(exts) < 100:
+            t, ln = (m[i] << 8) | m[i + 1], (m[i + 2] << 8) | m[i + 3]
+            d = m[i + 4:i + 4 + ln]
+            exts.append(t)
+            if t == 43 and len(d) == 2: chosen = (d[0] << 8) | d[1]
+            if t == 16 and len(d) >= 3: alpn = d[3:3 + d[2]].decode("latin-1")
+            i += 4 + ln
+    ja3s = "%d,%d,%s" % (ver, cipher, "-".join(map(str, exts)))
+    return {"version": chosen, "cipher": cipher, "alpn": alpn, "ja3s": ja3s, "ja3s_hash": _pcap_md5(ja3s)}
+
+
+def _pcap_http_head(s, i):
+    """(first line, headers with lower-case names, index after the blank line) of an HTTP head at s[i], or None."""
+    end = s.find(b"\r\n\r\n", i, i + 65536)
+    if end < 0: return None
+    lines, hdr = s[i:end].split(b"\r\n"), {}
+    for ln in lines[1:100]:
+        k, sep, v = ln.partition(b":")
+        if sep: hdr.setdefault(k.strip().lower().decode("latin-1"), v.strip().decode("latin-1")[:300])
+    return lines[0].decode("latin-1")[:2000], hdr, end + 4
+
+
+def _pcap_http_body(s, i, hdr, no_body, closed):
+    """(body, index after it, complete) of the HTTP message whose body starts at s[i]."""
+    if no_body: return b"", i, True
+    if "chunked" in hdr.get("transfer-encoding", "").lower():
+        out, j = bytearray(), i
+        while len(out) <= _PCAP_BODY:
+            k = s.find(b"\r\n", j, j + 1024)
+            if k < 0: return bytes(out), len(s), False
+            size = s[j:k].split(b";")[0].strip()
+            if not re.fullmatch(rb"[0-9A-Fa-f]{1,8}", size): return bytes(out), len(s), False
+            n = int(size, 16)
+            if n == 0:
+                t = s.find(b"\r\n\r\n", k)
+                return bytes(out), (t + 4 if t >= 0 else len(s)), True
+            out += s[k + 2:k + 2 + n]
+            if k + 2 + n > len(s): return bytes(out), len(s), False
+            j = k + 4 + n
+        return bytes(out), len(s), False
+    cl = hdr.get("content-length", "").strip()
+    if re.fullmatch(r"[0-9]{1,12}", cl):
+        n = int(cl)
+        return s[i:i + n], i + n, len(s) >= i + n
+    return s[i:], len(s), closed
+
+
+def _pcap_unzip(body, enc):
+    """The body with gzip or deflate content encoding undone (capped); (body, readable)."""
+    import zlib
+    enc = enc.lower().strip()
+    if enc in ("", "identity"): return body, True
     try:
-        if len(payload) < 13: return None
-        if struct.unpack_from(">H", payload, 4)[0] < 1: return None
-        pos, labels = 12, []
-        for _ in range(40):
-            ln = payload[pos]
-            if ln == 0 or ln & 0xC0: break
-            labels.append(payload[pos + 1:pos + 1 + ln].decode("latin-1", "replace"))
-            pos += 1 + ln
-        return ".".join(labels) if labels else None
-    except (IndexError, struct.error):
-        return None
+        if enc in ("gzip", "x-gzip"):
+            return zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(body, _PCAP_BODY), True
+        if enc == "deflate":
+            return zlib.decompressobj(zlib.MAX_WBITS if body[:1] == b"\x78" else -zlib.MAX_WBITS).decompress(body, _PCAP_BODY), True
+    except zlib.error:
+        pass
+    return body, False
+
+
+def _pcap_filetype(b, ctype, uri):
+    """(kind, description) of a downloaded body by its first bytes: kind is "program", "script" or "file"; None for web pages."""
+    path = uri.split("?")[0].lower()
+    if b[:2] == b"MZ":
+        pe = int.from_bytes(b[60:64], "little") if len(b) >= 64 else 0
+        if 0 < pe < len(b) - 4 and b[pe:pe + 4] == b"PE\0\0":
+            dll = len(b) > pe + 24 and b[pe + 23] & 0x20
+            return "program", "Windows DLL (PE)" if dll else "Windows program (PE)"
+        return "program", "DOS/Windows executable (MZ)"
+    if b[:4] == b"\x7fELF": return "program", "Linux program (ELF)"
+    if b[:4] in (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe"): return "program", "macOS program (Mach-O)"
+    if b[:4] == b"\xca\xfe\xba\xbe": return "program", "macOS universal program or Java class"
+    ct = ctype.lower().split(";")[0].strip()
+    if path.endswith((".ps1", ".psm1", ".vbs", ".vbe", ".hta", ".bat", ".cmd", ".wsf", ".jse", ".sh")) or \
+            ct in ("application/hta", "application/x-sh", "text/x-shellscript"):
+        last = path.rsplit("/", 1)[-1]
+        return "script", "script (%s)" % (last.rsplit(".", 1)[-1] if "." in last else ct)
+    if b[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1": return "file", "OLE2 (old Office document or MSI installer)"
+    if b[:4] == b"PK\x03\x04":
+        name = b[30:30 + int.from_bytes(b[26:28], "little")] if len(b) >= 30 else b""
+        if name.startswith(b"META-INF/") or path.endswith((".jar", ".apk")): return "file", "Java or Android package (ZIP)"
+        if name.startswith((b"[Content_Types].xml", b"word/", b"xl/", b"ppt/", b"_rels/")): return "file", "Office document (OOXML)"
+        return "file", "ZIP archive"
+    if b[:5] == b"%PDF-": return "file", "PDF document"
+    if b[:6] == b"Rar!\x1a\x07": return "file", "RAR archive"
+    if b[:6] == b"7z\xbc\xaf\x27\x1c": return "file", "7-Zip archive"
+    if b[:5] == b"{\\rtf": return "file", "RTF document"
+    if b[:4] == b"MSCF": return "file", "Windows cabinet (CAB)"
+    if b[:2] == b"\x1f\x8b": return "file", "gzip archive"
+    if b[:4] == b"\x00asm": return "file", "WebAssembly module"
+    return None
+
+
+def _pcap_reassemble(seg):
+    """The bytes of one TCP direction from its start, in sequence order: (bytes, gap)."""
+    if not seg: return b"", False
+    parts, out, cur = seg[1], bytearray(), 0
+    for off in sorted(parts):
+        p = parts[off]
+        if off > cur: return bytes(out), True
+        if off + len(p) > cur:
+            out += p[cur - off:]
+            cur = off + len(p)
+    return bytes(out), False
+
+
+def _pcap_ttl_guess(ttl):
+    if not ttl: return ""
+    if ttl > 128: return "255: network device"
+    if ttl > 64: return "128: Windows"
+    if ttl > 32: return "64: Linux, macOS, Android, iOS"
+    return "32: old or embedded system"
+
+
+def _pcap_domain(name):
+    """The registered part of a host name, roughly: the last two labels, three under a short second-level like co.uk."""
+    parts = name.rstrip(".").split(".")
+    if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in ("co", "com", "net", "org", "gov", "ac", "edu", "ne", "or"):
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
 
 
 def analyze_pcap(data: bytes) -> dict:
-    """Parse a pcap or pcapng capture: conversations, protocol mix, top talkers,
-    DNS queries and HTTP hosts. Read-only — no packets are ever sent."""
-    import hashlib
-    from collections import Counter
+    """Read a pcap or pcapng capture the way NetworkMiner and Zeek sum one up: hosts, connections, DNS, TLS handshakes
+    (SNI, certificate, JA3, JA3S, JA4), plain HTTP requests and the programs downloaded over them, service banners,
+    DHCP, regular call-backs (beaconing), scans and ARP conflicts. Read-only: no packet is sent, and no password,
+    cookie or message text is pulled out of the traffic."""
+    import hashlib, statistics
+    from collections import Counter, defaultdict
     out = {"size": len(data), "warnings": []}
     magic = data[:4]
     if magic not in _PCAP_MAGICS and magic != b"\x0a\x0d\x0d\x0a":
         return {"error": "Not a pcap or pcapng capture (unknown magic)."}
     out["format"] = "pcapng" if magic == b"\x0a\x0d\x0d\x0a" else "pcap"
-    packets = byte_total = http_plain = 0
-    l3 = Counter(); talkers = Counter(); convs = Counter(); conv_bytes = Counter()
-    dns = Counter(); http_hosts = Counter(); server_ports = Counter(); unsupported = Counter()
+    st = {}
+    packets = byte_total = 0
+    t0 = t1 = None
+    l4count, unsupported = Counter(), Counter()
+    hosts = {}            # ip -> [pkts out, bytes out, pkts in, bytes in, mac, max ttl, first, last, public]
+    flows, flist = {}, []  # both directions of a 5-tuple -> [client, cport, server, sport, proto, first, last,
+    #                        c pkts, c bytes, s pkts, s bytes, flags (1 SYN, 2 SYN-ACK, 4 RST, 8 server FIN), c base, s base, http]
+    starts = defaultdict(list)
+    syn_ports, syn_hosts, answered, odd = defaultdict(set), defaultdict(set), set(), Counter()
+    arp_macs = defaultdict(set)
+    dnsq, ip_names, nx = {}, defaultdict(set), defaultdict(set)
+    dhcp, dhcp_servers = {}, set()
+    seg, kept = {}, 0
     try:
-        for linktype, pkt in _pcap_iter(data):
-            packets += 1; byte_total += len(pkt)
+        for ts, linktype, pkt in _pcap_iter(data, st):
+            packets += 1
+            n = len(pkt)
+            byte_total += n
+            if ts is not None:
+                if t0 is None or ts < t0: t0 = ts
+                if t1 is None or ts > t1: t1 = ts
             dec = _pcap_decode(linktype, pkt)
             if not dec:
                 unsupported[linktype] += 1
                 continue
-            l3p, src, dst, l4p, sport, dport, payload = dec
-            l3[l3p] += 1
-            if src and dst:
-                talkers[src] += len(pkt)
-                if sport is not None:
-                    key = f"{src}:{sport} -> {dst}:{dport} {l3p}"
-                    convs[key] += 1; conv_bytes[key] += len(pkt)
-                    lo = min(sport, dport)
-                    if lo in _PCAP_PORTS:
-                        server_ports[f"{lo} ({_PCAP_PORTS[lo]})"] += 1
-            if (sport == 53 or dport == 53) and l4p == "UDP" and payload:
-                q = _pcap_dns_qname(payload)
-                if q: dns[q] += 1
-            if (dport == 80 or sport == 80) and payload[:4] in (b"GET ", b"POST", b"HEAD", b"PUT ", b"HTTP"):
-                http_plain += 1
-                i = payload.lower().find(b"host:")
-                if i >= 0:
-                    end = payload.find(b"\r\n", i)
-                    host = payload[i + 5:end if end >= 0 else i + 80].strip().decode("latin-1", "replace")
-                    if host: http_hosts[host] += 1
-        out["packets"] = packets
-        out["bytes"] = byte_total
-        out["protocols"] = [{"proto": k, "count": v} for k, v in l3.most_common()]
-        out["top_talkers"] = [{"value": k, "count": v} for k, v in talkers.most_common(10)]
-        out["conversations"] = [{"value": k, "packets": convs[k], "bytes": conv_bytes[k]}
-                                for k, _ in conv_bytes.most_common(12)]
-        out["dns_queries"] = [{"value": k, "count": v} for k, v in dns.most_common(20)]
-        out["http_hosts"] = [{"value": k, "count": v} for k, v in http_hosts.most_common(15)]
-        out["server_ports"] = [{"value": k, "count": v} for k, v in server_ports.most_common(12)]
+            l3, src, dst, proto, sport, dport, payload, ttl, tfl, seq, ack, smac, arp = dec
+            if l3 == "ARP":
+                l4count["ARP"] += 1
+                if arp and (arp[0] == 2 or arp[2] == arp[3]) and arp[2] != "0.0.0.0" and len(arp_macs) < 10000:
+                    arp_macs[arp[2]].add(arp[1])
+                continue
+            l4count[_PCAP_PROTO.get(proto, "IP/%d" % proto)] += 1
+            for ip, out_side in ((src, True), (dst, False)):
+                h = hosts.get(ip)
+                if h is None:
+                    if len(hosts) >= 100_000: continue
+                    h = hosts[ip] = [0, 0, 0, 0, None, 0, ts, ts, _ip_public(ip)]
+                if out_side:
+                    h[0] += 1; h[1] += n
+                    if ttl and ttl > h[5]: h[5] = ttl
+                    if smac and h[4] is None and not h[8]: h[4] = smac
+                else:
+                    h[2] += 1; h[3] += n
+                if ts is not None:
+                    if h[6] is None or ts < h[6]: h[6] = ts
+                    if h[7] is None or ts > h[7]: h[7] = ts
+            if sport is None:
+                continue
+            if proto == 6:                                            # connection attempts, counted even past the flow cap
+                if tfl & 0x12 == 0x02:
+                    if len(syn_ports) < 200_000 and len(syn_ports[(src, dst)]) < 70_000: syn_ports[(src, dst)].add(dport)
+                    if len(syn_hosts) < 200_000 and len(syn_hosts[(src, dport)]) < 70_000: syn_hosts[(src, dport)].add(dst)
+                elif tfl & 0x12 == 0x12 and len(answered) < 1_000_000:
+                    answered.add((dst, src, sport))
+            f = flows.get((src, sport, dst, dport, proto))
+            if f is None:
+                if len(flist) >= _PCAP_MAX_FLOWS:
+                    st["flows"] = True
+                    continue
+                if proto == 6 and tfl is not None and tfl & 0x12 == 0x12: mine = False      # SYN-ACK: the other side began
+                elif proto == 6 and tfl is not None and tfl & 0x12 == 0x02: mine = True     # SYN: this side begins
+                else: mine = not _pcap_server_side(sport, dport)
+                f = [src, sport, dst, dport, proto, ts, ts, 0, 0, 0, 0, 0, None, None, False] if mine else \
+                    [dst, dport, src, sport, proto, ts, ts, 0, 0, 0, 0, 0, None, None, False]
+                flows[(src, sport, dst, dport, proto)] = flows[(dst, dport, src, sport, proto)] = f
+                flist.append(f)
+                if ts is not None: starts[(f[0], f[2], f[3], proto)].append(ts)
+            elif ts is not None and f[6] is not None and ts - f[6] > 30 and (proto == 17 or (tfl or 0) & 0x12 == 0x02):
+                starts[(f[0], f[2], f[3], proto)].append(ts)          # the same ports again after a pause: a new session
+            c2s = src == f[0] and sport == f[1]
+            if c2s:
+                f[7] += 1; f[8] += n
+            else:
+                f[9] += 1; f[10] += n
+            if ts is not None:
+                if f[5] is None or ts < f[5]: f[5] = ts
+                if f[6] is None or ts > f[6]: f[6] = ts
+            if proto == 6:
+                if tfl & 0x02:
+                    f[12 if c2s else 13] = (seq + 1) & 0xFFFFFFFF
+                    f[11] |= 2 if tfl & 0x10 else 1
+                if tfl & 0x04: f[11] |= 4
+                if tfl & 0x01 and not c2s: f[11] |= 8
+                if tfl == 0 or tfl & 0x29 == 0x29 or tfl & 0x03 == 0x03: odd[(src, dst)] += 1
+                if payload:
+                    dk = (src, sport, dst, dport)
+                    s = seg.get(dk)
+                    if s is None:
+                        if c2s and payload.startswith(_PCAP_METHODS):
+                            f[14] = True
+                            other = seg.get((dst, dport, src, sport))
+                            if other: other[2] = _PCAP_BODY
+                        base = f[12 if c2s else 13]
+                        s = seg[dk] = [seq if base is None else base, {}, _PCAP_BODY if f[14] else _PCAP_HEAD]
+                    rel = (seq - s[0]) & 0xFFFFFFFF
+                    if rel < s[2]:
+                        piece = payload[:s[2] - rel]
+                        old = s[1].get(rel)
+                        if old is None or len(old) < len(piece):
+                            if kept + len(piece) > _PCAP_BUDGET:
+                                st["budget"] = True
+                            else:
+                                kept += len(piece) - (len(old) if old else 0)
+                                s[1][rel] = piece
+            elif proto == 17 and payload:
+                if sport == 53 or dport == 53:
+                    m = _pcap_dns(payload)
+                    if m:
+                        k = (m["qname"].lower().rstrip("."), m["qtype"])
+                        r = dnsq.get(k)
+                        if r is None and len(dnsq) < 50_000:
+                            r = dnsq[k] = [0, 0, Counter(), [], set()]
+                        if r is not None:
+                            if m["qr"]:
+                                r[1] += 1
+                                r[2][m["rcode"]] += 1
+                                for _owner, typ, val in m["answers"]:
+                                    if val not in r[3] and len(r[3]) < 20: r[3].append(val)
+                                    if typ in ("A", "AAAA") and len(ip_names) < 100_000 and len(ip_names[val]) < 10:
+                                        ip_names[val].add(k[0])
+                                if m["rcode"] == 3 and len(nx[dst]) < 1000: nx[dst].add(k[0])
+                            else:
+                                r[0] += 1
+                                if len(r[4]) < 50: r[4].add(src)
+                elif sport in (67, 68) and dport in (67, 68):
+                    m = _pcap_dhcp(payload)
+                    if m and m["mac"] != "00:00:00:00:00:00" and (m["mac"] in dhcp or len(dhcp) < 5000):
+                        r = dhcp.setdefault(m["mac"], {"n": 0})
+                        r["n"] += 1
+                        if m["type"] in (2, 5):                                  # OFFER, ACK: the server's answer
+                            if m["server"]:
+                                dhcp_servers.add(m["server"]); r["server"] = m["server"]
+                            if m["yiaddr"] != "0.0.0.0": r["ip"] = m["yiaddr"]
+                        elif m["type"] in (1, 3, 8):                             # DISCOVER, REQUEST, INFORM: the client
+                            if m["hostname"]: r["hostname"] = m["hostname"]
+                            if m["vendor"]: r["vendor"] = m["vendor"]
+                            if m["requested"] and "ip" not in r: r["ip"] = m["requested"]
+        out["packets"], out["bytes"] = packets, byte_total
+        out["start"], out["end"] = _pcap_t(t0, True), _pcap_t(t1, True)
+        out["duration"] = round(t1 - t0, 3) if t0 is not None and t1 is not None and out["start"] and out["end"] else None
+        out["protocols"] = [{"proto": k, "count": v} for k, v in l4count.most_common()]
+        if st.get("capped"): out["warnings"].append("Stopped after %d packets; the rest of the capture was not read." % _PCAP_MAX_PKTS)
+        if st.get("cut"): out["warnings"].append("The capture ends in the middle of a packet (cut short or damaged); everything before it was read.")
+        if st.get("flows"): out["warnings"].append("More than %d connections: later new ones were not tracked." % _PCAP_MAX_FLOWS)
+        if st.get("budget"): out["warnings"].append("Over %d MB of payload: later downloads were not typed or hashed." % (_PCAP_BUDGET // 1048576))
         if unsupported:
-            out["warnings"].append("Unsupported link/packet types skipped: " +
-                                   ", ".join(f"{k}×{v}" for k, v in unsupported.most_common(3)))
-        fl = []
-        if http_plain:
-            fl.append(("medium", f"Plaintext HTTP traffic seen ({http_plain} request packets) — credentials/data may be exposed"))
-        long_dns = [q["value"] for q in out["dns_queries"] if len(q["value"]) > 50]
-        if long_dns:
-            fl.append(("medium", f"Unusually long DNS names (possible tunneling/exfil): {long_dns[0][:60]}…"))
-        for sp in out["server_ports"]:
-            if any(x in sp["value"] for x in ("Metasploit", "suspicious", "Tor")):
-                fl.append(("high", f"Traffic on notable port {sp['value']}"))
+            out["warnings"].append("Packets of unsupported link or network types were skipped: " +
+                                   ", ".join("link type %s ×%d" % (k, v) for k, v in unsupported.most_common(3)))
+        # ── per-connection payload: TLS, HTTP, banners ──
+        names = defaultdict(set)
+        for ip, ns in ip_names.items(): names[ip].update(ns)
+        tls_rows, http_rows, files, banners, fps = [], [], [], [], {}
+        quic = sum(1 for f in flist if f[4] == 17 and f[3] == 443)
+        for f in flist:
+            if f[4] != 6: continue
+            ck, sk = (f[0], f[1], f[2], f[3]), (f[2], f[3], f[0], f[1])
+            if ck not in seg and sk not in seg: continue
+            cs, cgap = _pcap_reassemble(seg.get(ck))
+            ss, sgap = _pcap_reassemble(seg.get(sk))
+            if cs[:1] == b"\x16" and cs[1:2] == b"\x03":
+                ch = next((_pcap_client_hello(b) for t, b in _pcap_tls_msgs(cs, 2) if t == 1), None)
+                if ch:
+                    sh, cert = None, None
+                    for t, b in _pcap_tls_msgs(ss):
+                        if t == 2 and sh is None: sh = _pcap_server_hello(b)
+                        elif t == 11 and cert is None and len(b) >= 6:
+                            ln = int.from_bytes(b[3:6], "big")
+                            if 6 + ln <= len(b): cert = x509_info(b[6:6 + ln])
+                    if ch["sni"] and len(names[f[2]]) < 10: names[f[2]].add(ch["sni"].lower())
+                    row = {"time": _pcap_t(f[5]), "client": f[0], "server": f[2], "port": f[3], "sni": ch["sni"],
+                           "version": _PCAP_TLS_VER.get(sh["version"] if sh else ch["offered"], "0x%04x" % (sh["version"] if sh else ch["offered"])),
+                           "negotiated": bool(sh), "cipher": "", "alpn": sh["alpn"] if sh and sh["alpn"] else ",".join(ch["alpn"]),
+                           "ja3": ch["ja3_hash"], "ja3_string": ch["ja3"], "ja4": ch["ja4"], "ja3s": sh["ja3s_hash"] if sh else "",
+                           "cert": None}
+                    if sh: row["cipher"] = _PCAP_SUITES.get(sh["cipher"], "0x%04x" % sh["cipher"])
+                    if cert and "error" not in cert:
+                        row["cert"] = {k: cert.get(k) for k in ("cn", "o", "issuer_cn", "issuer_o", "self_signed", "not_after",
+                                                                 "not_before", "san_dns", "sha256")}
+                        row["cert"]["san_dns"] = (cert.get("san_dns") or [])[:5]
+                    tls_rows.append(row)
+                    fp = fps.setdefault(ch["ja4"], {"ja3": set(), "n": 0, "clients": set(), "sni": set()})
+                    fp["n"] += 1; fp["ja3"].add(ch["ja3_hash"])
+                    if len(fp["clients"]) < 20: fp["clients"].add(f[0])
+                    if ch["sni"] and len(fp["sni"]) < 20: fp["sni"].add(ch["sni"])
+                continue
+            if f[14] and cs.startswith(_PCAP_METHODS):
+                i, reqs = 0, []
+                while i < len(cs) and len(reqs) < 200:
+                    h = _pcap_http_head(cs, i)
+                    if not h: break
+                    line, hdr, j = h
+                    parts = line.split(" ")
+                    if len(parts) < 3 or not parts[0].isalpha() or not parts[2].startswith("HTTP/"): break
+                    cl = hdr.get("content-length", "").strip()
+                    i = j + (int(cl) if re.fullmatch(r"[0-9]{1,12}", cl) else 0)
+                    reqs.append((parts[0], parts[1][:1000], hdr.get("host", "")[:253], hdr.get("user-agent", "")[:300]))
+                k = 0
+                closed = bool(f[11] & 8) and not sgap and len(ss) < _PCAP_BODY
+                for method, uri, host, ua in reqs:
+                    status, ctype, size, ftype, sha, complete = "", "", "", None, "", False
+                    while k < len(ss):
+                        h = _pcap_http_head(ss, k)
+                        if not h or not h[0].startswith("HTTP/"):
+                            k = len(ss); break
+                        line, hdr, j = h
+                        code = line.split(" ")[1][:3] if len(line.split(" ")) > 1 else ""
+                        if code == "100":
+                            k = j; continue
+                        status, ctype = code, hdr.get("content-type", "")[:100]
+                        nob = method == "HEAD" or code[:1] == "1" or code in ("204", "304")
+                        body, k, complete = _pcap_http_body(ss, j, hdr, nob, closed)
+                        body, readable = _pcap_unzip(body, hdr.get("content-encoding", ""))
+                        size = len(body)
+                        if body and readable:
+                            ftype = _pcap_filetype(body, ctype, uri)
+                            if ftype:
+                                sha = hashlib.sha256(body).hexdigest()
+                        break
+                    if host and len(names[f[2]]) < 10: names[f[2]].add(host.split(":")[0].lower())
+                    if uri.startswith(("http://", "https://")) or method == "CONNECT": url = uri
+                    else: url = "http://%s%s%s" % (host or f[2], "" if host or f[3] == 80 else ":%d" % f[3], uri if uri.startswith("/") else "/" + uri)
+                    http_rows.append({"time": _pcap_t(f[5]), "client": f[0], "server": f[2], "port": f[3], "host": host,
+                                      "method": method, "uri": uri, "url": url, "ua": ua, "status": status, "ctype": ctype,
+                                      "size": size})
+                    if ftype:
+                        files.append({"time": _pcap_t(f[5]), "client": f[0], "server": f[2], "url": url, "kind": ftype[0],
+                                      "type": ftype[1], "size": size, "sha256": sha, "complete": complete, "ua": ua})
+                continue
+            for side, s in (("server", ss), ("client", cs)):
+                if s[:4] == b"SSH-" or (side == "server" and f[3] in (21, 25, 110, 143, 587) and s[:1].isdigit() or
+                                        side == "server" and f[3] in (110, 143) and s[:1] in (b"+", b"*")):
+                    line = s[:300].split(b"\r\n")[0].split(b"\n")[0].decode("latin-1")
+                    line = "".join(ch if ch.isprintable() else "?" for ch in line)[:200]
+                    if line and len(banners) < 2000: banners.append({"server": f[2], "port": f[3], "side": side, "banner": line})
+        # ── findings ──
+        fnd = []
+
+        def add(level, title, evidence, fix, url=""):
+            fnd.append({"level": level, "title": title, "evidence": evidence, "fix": fix, "url": url})
+        progs = [x for x in files if x["kind"] in ("program", "script")]
+        for x in progs[:5]:
+            add("high", "A program was downloaded over plain HTTP",
+                "%s fetched %s: %s, %d bytes, SHA-256 %s%s%s" % (x["client"], x["url"][:200], x["type"], x["size"], x["sha256"],
+                                                               "" if x["complete"] else " (of the captured part only)",
+                                                               ", user agent: " + x["ua"][:80] if x["ua"] else ""),
+                "Look the SHA-256 up (Open), find which program on %s made the request, and isolate the machine if the file is "
+                "unknown or malicious." % x["client"],
+                "https://www.virustotal.com/gui/file/" + x["sha256"] if x["complete"] else "")
+        if len(progs) > 5:
+            add("high", "More programs were downloaded over plain HTTP", "%d more, e.g. %s" % (len(progs) - 5, progs[5]["url"][:200]),
+                "See the files table; check each hash the same way.")
+        tools = [r for r in http_rows if re.search(r"WindowsPowerShell|Microsoft-CryptoAPI|Microsoft BITS|certutil", r["ua"], re.I)]
+        if tools:
+            add("medium", "Downloads by Windows command-line tools (PowerShell, certutil, BITS)",
+                "; ".join("%s: %s (%s)" % (r["client"], r["url"][:120], r["ua"][:40]) for r in tools[:3]) +
+                (" … and %d more" % (len(tools) - 3) if len(tools) > 3 else ""),
+                "Attackers fetch their tools this way; check whether an admin script or a scheduled job made these requests.")
+        bare = [r for r in http_rows if re.fullmatch(r"[0-9.]+(:[0-9]+)?|\[[0-9a-fA-F:]+\](:[0-9]+)?", r["host"] or "x")]
+        if bare:
+            add("low", "HTTP requests to a bare IP address",
+                "; ".join("%s → %s %s" % (r["client"], r["method"], r["url"][:120]) for r in bare[:3]),
+                "Ordinary sites are reached by name; check which program on the client talks to these addresses.")
+        if http_rows:
+            hs = Counter(r["host"] or r["server"] for r in http_rows)
+            add("low", "Plaintext HTTP traffic seen", "%d request%s to %d host%s, e.g. %s" % (
+                len(http_rows), "" if len(http_rows) == 1 else "s", len(hs), "" if len(hs) == 1 else "s", hs.most_common(1)[0][0]),
+                "Anyone on the path can read and change unencrypted web traffic: move these sites and apps to HTTPS.")
+        old = [r for r in tls_rows if r["negotiated"] and r["version"] in ("TLS 1.0", "TLS 1.1", "SSL 3.0", "SSL 2.0")]
+        if old:
+            add("medium", "Outdated TLS versions were negotiated",
+                "; ".join("%s (%s): %s" % (r["server"], r["sni"] or "no SNI", r["version"]) for r in old[:4]),
+                "Turn off TLS 1.0 and 1.1 on these servers and update the clients that still need them.")
+        weak = [r for r in tls_rows if re.search(r"NULL|EXP|RC4|DES", r["cipher"])]
+        if weak:
+            hi = any(re.search(r"NULL|EXP|RC4", r["cipher"]) for r in weak)
+            add("high" if hi else "medium", "Weak TLS cipher suites were chosen",
+                "; ".join("%s (%s): %s" % (r["server"], r["sni"] or "no SNI", r["cipher"]) for r in weak[:4]),
+                "Remove NULL, EXPORT, RC4 and 3DES/DES suites from these servers' cipher lists.")
+        seen = set()
+        for r in tls_rows:
+            c = r["cert"]
+            if not c: continue
+            for field, val, level, note in _TLS_DEFAULT_CERTS:
+                v = (c.get("cn") if field == "CN" else c.get("o")) or ""
+                if v.lower() == val and (val, r["server"]) not in seen:
+                    seen.add((val, r["server"]))
+                    add(level, "Default certificate: %s=%s" % (field, v), "%s:%d (%s)" % (r["server"], r["port"], r["sni"] or "no SNI"),
+                        note + (" Block the address and check every machine that talked to it." if level == "high" else ""))
+            if c.get("self_signed") and _ip_public(r["server"]) and ("self", r["server"]) not in seen:
+                seen.add(("self", r["server"]))
+                add("medium", "Self-signed certificate on a public server",
+                    "%s:%d (%s) presented %s" % (r["server"], r["port"], r["sni"] or "no SNI", c.get("cn") or "a certificate without a name"),
+                    "Malware control servers often use self-signed certificates; check who runs this server and why the client trusts it.")
+        long_names = sorted({k[0] for k in dnsq if len(k[0]) > 75 or any(len(x) >= 40 for x in k[0].split("."))})
+        if long_names:
+            add("medium", "Unusually long DNS names (possible tunneling or data exfiltration)",
+                "%d name%s, e.g. %s" % (len(long_names), "" if len(long_names) == 1 else "s", long_names[0][:120]),
+                "Data can be smuggled out inside DNS names; check which program asked for them.")
+        per_dom = defaultdict(set)
+        for (name, qt) in dnsq:
+            if len(per_dom) < 50_000: per_dom[_pcap_domain(name)].add(name)
+        for dom, ns in sorted(per_dom.items(), key=lambda x: -len(x[1]))[:3]:
+            labels = [x[:-len(dom) - 1].split(".")[0] for x in ns if len(x) > len(dom) + 1]
+            txt = sum(1 for n2 in ns if (n2, 16) in dnsq)
+            if len(ns) >= 50 and labels and statistics.mean(len(x) for x in labels) >= 15:
+                add("medium", "Many unique names under one domain (DNS tunneling pattern)",
+                    "%d different names under %s%s, e.g. %s" % (len(ns), dom, ", %d of them TXT lookups" % txt if txt else "",
+                                                                  sorted(ns)[0][:100]),
+                    "DNS tunnels (iodine, dnscat2, many RATs) encode data in random sub-names; check what asks for %s." % dom)
+        for client, bad in sorted(nx.items(), key=lambda x: -len(x[1]))[:3]:
+            if len(bad) >= 25:
+                add("medium", "Many failed lookups from one machine (DGA malware pattern)",
+                    "%s got NXDOMAIN for %d different names, e.g. %s" % (client, len(bad), ", ".join(sorted(bad)[:3])),
+                    "Malware that generates domain names tries many until one answers; check the programs running on %s." % client)
+        for ip, macs in sorted(arp_macs.items()):
+            if len(macs) > 1:
+                add("medium", "One IP address answered from several MAC addresses (ARP spoofing?)",
+                    "%s ← %s" % (ip, ", ".join(sorted(macs)[:4])),
+                    "A man-in-the-middle tool answers ARP for other machines; check which MAC really belongs to %s "
+                    "(often the router), or whether a device was simply replaced." % ip)
+        if len(dhcp_servers) > 1:
+            add("medium", "More than one DHCP server answered", ", ".join(sorted(dhcp_servers)[:5]),
+                "A rogue DHCP server can hand out a false gateway or DNS server. Unless these are a planned failover pair, "
+                "find the unexpected one and switch it off.")
+        scans = []
+        for (src, dst), ports in syn_ports.items():
+            ok = sum(1 for p in ports if (src, dst, p) in answered)
+            if len(ports) >= 100 or (len(ports) >= 20 and ok <= len(ports) * 0.4):
+                scans.append({"source": src, "target": dst, "kind": "ports on one host", "tried": len(ports), "answered": ok})
+        for (src, port), dsts in syn_hosts.items():
+            ok = sum(1 for d in dsts if (src, d, port) in answered)
+            if len(dsts) >= 20 and ok <= len(dsts) * 0.4:
+                scans.append({"source": src, "target": "port %d" % port, "kind": "hosts on one port", "tried": len(dsts), "answered": ok})
+        scans.sort(key=lambda x: -x["tried"])
+        if scans:
+            x = scans[0]
+            add("medium", "Port scanning", "%s tried %d %s (%s), %d answered%s" % (
+                x["source"], x["tried"], x["kind"], x["target"], x["answered"],
+                "; %d more scan pattern%s" % (len(scans) - 1, "" if len(scans) == 2 else "s") if len(scans) > 1 else ""),
+                "Scans map a network before an attack; check whether %s is an approved scanner or a compromised machine." % x["source"])
+        stealth = [(k, v) for k, v in odd.items() if v >= 10]
+        if stealth:
+            (s1, d1), v1 = max(stealth, key=lambda x: x[1])
+            add("medium", "Stealth-scan packets (NULL, FIN or Xmas TCP flags)", "%s → %s: %d packets with flag sets normal traffic never uses" % (s1, d1, v1),
+                "Tools such as nmap send these to slip past simple filters; find out who runs them from %s." % s1)
+        beacons = []
+        for (c, srv, port, proto), ts in starts.items():
+            if len(ts) < 6 or port in _PCAP_NOBEACON: continue
+            ts = sorted(ts)
+            iv = [b - a for a, b in zip(ts, ts[1:]) if b - a > 0.5]
+            if len(iv) < 5: continue
+            med = statistics.median(iv)
+            if med < 2: continue
+            close = sum(1 for x in iv if abs(x - med) <= max(0.1 * med, 1.0))
+            if close < 0.8 * len(iv): continue
+            jit = statistics.median([abs(x - med) for x in iv])
+            beacons.append({"client": c, "server": srv, "port": port, "proto": _PCAP_PROTO.get(proto, str(proto)),
+                            "name": ", ".join(sorted(names.get(srv, ()))[:2]), "count": len(ts), "every": round(med, 1),
+                            "jitter": round(100 * jit / med, 1), "first": _pcap_t(ts[0]), "last": _pcap_t(ts[-1]),
+                            "public": _ip_public(srv)})
+        beacons.sort(key=lambda x: (not x["public"], -x["count"]))
+        for x in beacons[:3]:
+            add("medium" if x["public"] else "low", "Regular call-backs (beaconing)",
+                "%s → %s:%d%s every %.1f s (±%.1f%%), %d connections from %s to %s" % (
+                    x["client"], x["server"], x["port"], " (%s)" % x["name"] if x["name"] else "", x["every"], x["jitter"],
+                    x["count"], x["first"], x["last"]),
+                "Malware calls home on a timer; updaters and sync tools do too. Find the program on %s that opens these "
+                "connections." % x["client"])
+        notable = Counter()
+        for f in flist:
+            if f[3] in _PCAP_NOTABLE and f[7] and f[9] and (f[4] != 6 or f[11] & 2 or f[9] > 1):
+                notable[f[3]] += 1
+        for port, cnt in sorted(notable.items()):
+            level, why = _PCAP_NOTABLE[port]
+            ex = next(f for f in flist if f[3] == port and f[7] and f[9])
+            add(level, "Traffic on notable port %d (%s)" % (port, _PCAP_PORTS.get(port, "")),
+                "%d connection%s, e.g. %s → %s:%d; %s" % (cnt, "" if cnt == 1 else "s", ex[0], ex[2], port, why),
+                "Check which program uses this port and whether it should.")
         order = {"high": 0, "medium": 1, "low": 2}
-        out["flags"] = [{"level": l, "message": m} for l, m in sorted(fl, key=lambda x: order[x[0]])]
+        fnd.sort(key=lambda x: order[x["level"]])
+        out["findings"] = fnd
+        out["flags"] = [{"level": x["level"], "message": "%s: %s" % (x["title"], x["evidence"])} for x in fnd]
+        # ── tables ──
+        secs = []
+
+        def sec(sid, title, cols, rows, note=""):
+            if rows: secs.append({"id": sid, "title": title, "cols": cols, "rows": rows[:_PCAP_ROWS], "total": len(rows), "note": note})
+        hrows = []
+        mac_name = {m: r.get("hostname", "") for m, r in dhcp.items()}
+        openp = defaultdict(set)
+        for f in flist:
+            if (f[4] == 6 and f[11] & 2) or (f[4] == 17 and f[9] and f[3] in _PCAP_PORTS): openp[f[2]].add(f[3])
+        for ip, h in sorted(hosts.items(), key=lambda x: -(x[1][1] + x[1][3])):
+            nm = sorted(names.get(ip, ()))
+            if h[4] and mac_name.get(h[4]): nm = [mac_name[h[4]]] + nm
+            hrows.append([ip, h[4] or "", ", ".join(nm[:4]), _pcap_ttl_guess(h[5]) if h[0] else "",
+                          " ".join(str(p) for p in sorted(openp.get(ip, ()))[:12]), h[0], h[1], h[2], h[3], _pcap_t(h[6]), _pcap_t(h[7])])
+        sec("hosts", "Hosts", ["IP", "MAC", "Names", "TTL guess", "Open ports", "Packets sent", "Bytes sent",
+                               "Packets received", "Bytes received", "First seen", "Last seen"], hrows,
+            "Names come from DNS answers, TLS SNI, HTTP Host and DHCP. The TTL guess reads the starting TTL (64 Linux/macOS, "
+            "128 Windows, 255 network gear): a hint, not proof. MAC addresses show only for local addresses.")
+        frows = []
+        for f in sorted(flist, key=lambda f: -(f[8] + f[10])):
+            svc = _PCAP_PORTS.get(f[3], "")
+            dur = round(f[6] - f[5], 3) if f[5] is not None and f[6] is not None else ""
+            frows.append([f[0], f[2], "%s/%d%s" % (_PCAP_PROTO.get(f[4], f[4]), f[3], " " + svc if svc else ""),
+                          ", ".join(sorted(names.get(f[2], ()))[:2]), f[7] + f[9], f[8] + f[10], f[8], f[10], _pcap_t(f[5]), dur])
+        sec("flows", "Connections", ["Client", "Server", "Service", "Server name", "Packets", "Bytes", "Bytes sent",
+                                     "Bytes received", "Start", "Seconds"], frows,
+            "Client is the side that opened the connection (or, when the start was not captured, the side on the higher port).")
+        drows = []
+        for (name, qt), r in sorted(dnsq.items(), key=lambda x: -(x[1][0] + x[1][1])):
+            res = ", ".join("%s%s" % (_PCAP_RCODES.get(c, str(c)), "" if v == 1 else " ×%d" % v) for c, v in r[2].most_common(2)) \
+                if r[1] else "no answer captured"
+            drows.append([name, _PCAP_DNS_TYPES.get(qt, str(qt)), ", ".join(r[3][:6]), res, r[0], " ".join(sorted(r[4])[:4])])
+        sec("dns", "DNS lookups", ["Name", "Type", "Answers", "Result", "Queries", "Asked by"], drows)
+        trows = [[r["time"], r["client"], r["server"], r["sni"], r["version"] + ("" if r["negotiated"] else " (offered)"),
+                  r["cipher"], r["alpn"], r["ja4"], r["ja3"], r["ja3s"],
+                  ("%s (by %s)%s" % (r["cert"]["cn"] or r["cert"]["o"] or "?", r["cert"]["issuer_cn"] or r["cert"]["issuer_o"] or "?",
+                                     ", self-signed" if r["cert"]["self_signed"] else "") if r["cert"] else "")] for r in tls_rows]
+        sec("tls", "TLS handshakes", ["Time", "Client", "Server", "SNI", "Version", "Cipher", "ALPN", "JA4", "JA3", "JA3S", "Certificate"],
+            trows, "TLS 1.3 encrypts the certificate, so it shows only for TLS 1.2 and older." +
+            (" %d QUIC connection%s (UDP 443) are encrypted from the first packet and not decoded." % (quic, "" if quic == 1 else "s") if quic else ""))
+        fprows = [[k, ", ".join(sorted(v["ja3"])[:2]), v["n"], " ".join(sorted(v["clients"])[:4]), ", ".join(sorted(v["sni"])[:4])]
+                  for k, v in sorted(fps.items(), key=lambda x: -x[1]["n"])]
+        sec("fingerprints", "TLS client fingerprints", ["JA4", "JA3", "Handshakes", "Clients", "SNI examples"], fprows,
+            "Each program's TLS library has its own fingerprint: an odd one on a machine points at an unusual program. "
+            "JA4 sorts the lists, so it stays stable when browsers shuffle their extensions; JA3 does not.")
+        sec("http", "HTTP requests", ["Time", "Client", "Server", "Method", "URL", "Status", "Content type", "Size", "User agent"],
+            [[r["time"], r["client"], r["server"], r["method"], r["url"], r["status"], r["ctype"], r["size"], r["ua"]] for r in http_rows],
+            "Only unencrypted HTTP can be read. Cookies and login headers are not read or shown.")
+        sec("files", "Files downloaded over HTTP", ["Time", "Client", "URL", "Type", "Size", "SHA-256", "Complete"],
+            [[x["time"], x["client"], x["url"], x["type"], x["size"], x["sha256"], "yes" if x["complete"] else "no (hash of the captured part)"]
+             for x in files], "Typed by their first bytes, not by the name. Look a hash up on VirusTotal to see whether the file is known.")
+        sec("banners", "Service banners", ["Server", "Port", "Side", "Banner"],
+            [[b["server"], b["port"], b["side"], b["banner"]] for b in banners],
+            "The first line of SSH, FTP, SMTP, POP3 and IMAP sessions: it names the software and often its version.")
+        sec("dhcp", "DHCP", ["MAC", "Host name", "Vendor class", "IP", "DHCP server", "Messages"],
+            [[m, r.get("hostname", ""), r.get("vendor", ""), r.get("ip", ""), r.get("server", ""), r.get("n", 0)]
+             for m, r in sorted(dhcp.items())])
+        sec("beacons", "Regular connections (beaconing)", ["Client", "Server", "Port", "Server name", "Connections", "Every (s)",
+                                                           "Jitter %", "First", "Last"],
+            [[x["client"], x["server"], x["port"], x["name"], x["count"], x["every"], x["jitter"], x["first"], x["last"]] for x in beacons],
+            "Six or more connections at a steady interval (80% within ±10%). Malware beacons look like this, and so do updaters.")
+        sec("scans", "Scans", ["Source", "Target", "Kind", "Tried", "Answered"],
+            [[x["source"], x["target"], x["kind"], x["tried"], x["answered"]] for x in scans])
+        out["sections"] = secs
+        # ── the short lists older clients read ──
+        talk = Counter({ip: h[1] for ip, h in hosts.items() if h[1]})
+        out["top_talkers"] = [{"value": k, "count": v} for k, v in talk.most_common(10)]
+        out["conversations"] = [{"value": "%s:%d -> %s:%d %s" % (f[0], f[1], f[2], f[3], _PCAP_PROTO.get(f[4], f[4])),
+                                 "packets": f[7] + f[9], "bytes": f[8] + f[10]} for f in sorted(flist, key=lambda f: -(f[8] + f[10]))[:12]]
+        dq = Counter()
+        for (name, qt), r in dnsq.items(): dq[name] += r[0] or r[1]
+        out["dns_queries"] = [{"value": k, "count": v} for k, v in dq.most_common(20)]
+        hh = Counter(r["host"] for r in http_rows if r["host"])
+        out["http_hosts"] = [{"value": k, "count": v} for k, v in hh.most_common(15)]
+        sp = Counter()
+        for f in flist:
+            if f[3] in _PCAP_PORTS: sp["%d (%s)" % (f[3], _PCAP_PORTS[f[3]])] += f[7] + f[9]
+        out["server_ports"] = [{"value": k, "count": v} for k, v in sp.most_common(12)]
+        out["counts"] = {"hosts": len(hosts), "flows": len(flist), "dns": len(dnsq), "tls": len(tls_rows), "http": len(http_rows),
+                         "files": len(files), "beacons": len(beacons), "scans": len(scans)}
         out["sha256"] = hashlib.sha256(data).hexdigest()
     except Exception as e:
         out["warnings"].append(f"Parse stopped: {type(e).__name__}: {e}")
     return out
 
 
-def action_pcap(data: bytes):
+def action_pcap(data: bytes) -> dict:
     header()
-    print(f"{C.BOLD}  PCAP ANALYZER{C.RESET} {C.GRAY}— conversations, protocols, DNS, HTTP hosts{C.RESET}\n")
+    print(f"{C.BOLD}  PCAP ANALYZER{C.RESET} {C.GRAY}— hosts, connections, DNS, TLS fingerprints, HTTP downloads, beaconing, scans{C.RESET}\n")
     d = analyze_pcap(data)
     if "error" in d:
-        warn(d["error"]); pause(); return
-    print(f"  {C.GRAY}Format:{C.RESET} {C.BOLD}{d['format']}{C.RESET}  "
-          f"{C.GRAY}Packets:{C.RESET} {C.BOLD}{d['packets']}{C.RESET}  {C.GRAY}Bytes:{C.RESET} {C.BOLD}{d['bytes']}{C.RESET}")
+        warn(d["error"]); pause(); return d
+    span = f"  {C.GRAY}{d['start']} → {d['end']} ({d['duration']} s){C.RESET}" if d.get("start") else ""
+    print(f"  {C.GRAY}Format:{C.RESET} {C.BOLD}{d['format']}{C.RESET}  {C.GRAY}Packets:{C.RESET} {C.BOLD}{d.get('packets', 0)}{C.RESET}  "
+          f"{C.GRAY}Bytes:{C.RESET} {C.BOLD}{d.get('bytes', 0)}{C.RESET}{span}")
+    for w in d.get("warnings", []):
+        print(f"  {C.YELLOW}! {w}{C.RESET}")
     if d.get("protocols"):
         print(f"\n  {C.BOLD}Protocols:{C.RESET} " + ", ".join(f"{p['proto']} {p['count']}" for p in d["protocols"]))
-    if d.get("top_talkers"):
-        print(f"\n  {C.BOLD}Top talkers:{C.RESET}")
-        for t in d["top_talkers"][:8]:
-            print(f"    {C.CYAN}{t['value']:<40}{C.RESET} {C.GRAY}{t['count']} bytes{C.RESET}")
-    if d.get("conversations"):
-        print(f"\n  {C.BOLD}Conversations:{C.RESET}")
-        for c in d["conversations"][:10]:
-            print(f"    {C.GRAY}{c['value']:<52}{C.RESET} {c['packets']} pkt / {c['bytes']} B")
-    if d.get("dns_queries"):
-        print(f"\n  {C.BOLD}DNS queries:{C.RESET}")
-        for q in d["dns_queries"][:12]:
-            print(f"    {C.CYAN}{q['value']}{C.RESET} {C.GRAY}×{q['count']}{C.RESET}")
-    if d.get("http_hosts"):
-        print(f"\n  {C.BOLD}HTTP hosts:{C.RESET} " + ", ".join(f"{h['value']} ×{h['count']}" for h in d["http_hosts"][:10]))
-    if d.get("flags"):
-        print(f"\n  {C.BOLD}Flags:{C.RESET}")
-        for f in d["flags"]:
-            col = C.RED if f["level"] == "high" else (C.YELLOW if f["level"] == "medium" else C.GRAY)
-            print(f"    {col}[{f['level']}]{C.RESET} {f['message']}")
+    fs = d.get("findings", [])
+    print(f"\n  {C.BOLD}Findings ({len(fs)}):{C.RESET}" if fs else f"\n  {C.GREEN}No finding: nothing matched the rules.{C.RESET}")
+    for f in fs:
+        col = C.RED if f["level"] == "high" else (C.YELLOW if f["level"] == "medium" else C.GRAY)
+        print(f"    {col}[{f['level']}]{C.RESET} {C.BOLD}{f['title']}{C.RESET}\n      {f['evidence']}\n      {C.GRAY}Fix: {f['fix']}{C.RESET}"
+              + (f"\n      {C.CYAN}{f['url']}{C.RESET}" if f.get("url") else ""))
+    for s in d.get("sections", []):
+        print(f"\n  {C.BOLD}{s['title']} ({s['total']}):{C.RESET}")
+        print("    " + C.GRAY + " | ".join(s["cols"]) + C.RESET)
+        for r in s["rows"][:25]:
+            print("    " + " | ".join(str(v) for v in r))
+        if s["total"] > 25:
+            print(f"    {C.GRAY}… and {s['total'] - 25} more{C.RESET}")
+        if s.get("note"):
+            print(f"    {C.GRAY}{s['note']}{C.RESET}")
     pause()
+    return d
 
 
 _PDF_KEYWORDS = {
@@ -13678,7 +14500,7 @@ nav.side button:hover{padding-left:16px}
 
 <section id="tab-pcap" hidden>
   <div class="sec-head"><h2>PCAP analyzer</h2>
-    <p>Upload a network capture (.pcap or .pcapng). It decodes Ethernet / IPv4 / IPv6 / TCP / UDP and summarises the conversations, protocol mix and top talkers, then pulls out the DNS queries and plaintext HTTP Host headers — the fast triage view of who talked to whom and what domains were resolved. It flags cleartext HTTP, suspiciously long DNS names (tunneling) and notable ports. Read-only; no packets are sent. The capture is parsed on your own local server. Large captures: use the CLI --pcap.</p></div>
+    <p>Upload a network capture (.pcap or .pcapng) for the overview NetworkMiner and Zeek give: every host with its names, MAC and a TTL-based OS hint; every connection; DNS lookups with their answers; TLS handshakes with SNI, certificate, <code>JA3</code>, <code>JA3S</code> and <code>JA4</code> fingerprints; plain HTTP requests, with each downloaded program typed by its first bytes and hashed for a VirusTotal lookup; SSH, FTP and mail banners; DHCP host names. Findings with a fix flag programs fetched over HTTP, downloads by PowerShell or certutil, weak or old TLS, default and self-signed certificates, DNS tunneling and DGA patterns, ARP conflicts, extra DHCP servers, scans, regular call-backs (beaconing) and notable ports. TCP streams are put back in order before they are read. Every table downloads as CSV. Read-only: no packet is sent, and passwords, cookies and message text are not pulled out. The capture is parsed on your own local server. Large captures: use the CLI --pcap.</p></div>
   <div class="panel">
     <label for="pcap-file">Capture (.pcap / .pcapng)</label>
     <input id="pcap-file" type="file" accept=".pcap,.pcapng,.cap,application/vnd.tcpdump.pcap,application/octet-stream">
@@ -18009,39 +18831,31 @@ async function loadPcap() {
   if (stale("pcap", t)) return;
   out.replaceChildren();
   if (d.error) { msg.className = "msg"; msg.textContent = d.error; return; }
-  const high = (d.flags || []).some((x) => x.level === "high");
-  msg.className = "msg " + (high ? "" : "okmsg");
-  msg.textContent = `${d.format} · ${d.packets} packets · ${fmtBytes(d.bytes)}`;
+  const fs = d.findings || [], secs = d.sections || [], n = d.counts || {};
+  const dur = (s) => s < 120 ? s.toFixed(1) + " s" : s < 7200 ? (s / 60).toFixed(1) + " min" : (s / 3600).toFixed(1) + " h";
+  msg.className = "msg " + (fs.some((x) => x.level === "high") ? "" : "okmsg");
+  msg.textContent = `${d.format} · ${d.packets} packets · ${fmtBytes(d.bytes)}` + (d.start ? ` · ${d.start} → ${d.end}` : "");
   const tiles = el("div", "stats");
-  tiles.append(stat(String(d.packets), "packets"), stat(fmtBytes(d.bytes), "captured"),
-    stat(String((d.protocols || []).length), "protocols"), stat(String((d.conversations || []).length), "conversations"));
+  tiles.append(stat(String(d.packets), "packets"), stat(d.duration == null ? "–" : dur(d.duration), "duration"),
+    stat(String(n.hosts || 0), "hosts"), stat(String(n.flows || 0), "connections"), stat(String(n.tls || 0), "TLS handshakes"),
+    stat(String(fs.length), fs.length === 1 ? "finding" : "findings"));
   out.appendChild(tiles);
-  if (d.flags && d.flags.length) {
-    const c = el("div", "card"); c.appendChild(el("div", "cat", "Flags"));
-    const ul = el("ul", "issues"); renderIssues(ul, d.flags, false);
-    c.appendChild(ul); out.appendChild(c);
+  for (const w of d.warnings || []) out.appendChild(el("p", "note", w));
+  for (const x of fs) out.appendChild(findingCard(x));
+  if (!fs.length && d.packets) out.appendChild(el("p", "note", "No finding: no rule matched (programs downloaded over HTTP, weak or old TLS, default or self-signed certificates, DNS tunneling and DGA patterns, ARP conflicts, extra DHCP servers, scans, beaconing, notable ports). That is not proof the traffic is clean."));
+  if (d.protocols && d.protocols.length) out.appendChild(el("p", "note", "Protocols: " + d.protocols.map((p) => `${p.proto} ${p.count}`).join(" · ")));
+  for (const s of secs) {
+    out.appendChild(el("div", "cat", `${s.title}${s.total > 1 ? ` (${s.total})` : ""}`));
+    const c = el("div", "card");
+    if (s.note) c.appendChild(el("p", "note", s.note));
+    c.appendChild(npTable(s.cols, s.rows));
+    if (s.total > s.rows.length) c.appendChild(el("p", "note", `The first ${s.rows.length} of ${s.total} are shown and in the CSV.`));
+    const acts = el("div", "acts"), dl = el("a", "btn small", "Download CSV");
+    dl.href = URL.createObjectURL(new Blob([csvText([s.cols].concat(s.rows))], {type: "text/csv"}));
+    dl.download = `${f.name.replace(/[^\w.-]+/g, "_").slice(-40)}-${s.id}.csv`;
+    acts.append(dl, noteBtn(`PCAP ${s.title} (${f.name}): ${s.total} rows, e.g. ${s.rows.slice(0, 3).map((r) => r.filter((x) => x !== "").slice(0, 3).join(" ")).join("; ")}`));
+    c.appendChild(acts); out.appendChild(c);
   }
-  if (d.protocols && d.protocols.length) {
-    const c = el("div", "card"); c.appendChild(el("div", "cat", "Protocols"));
-    c.appendChild(el("pre", "wrap", d.protocols.map((p) => `${p.proto} ${p.count}`).join("   ")));
-    out.appendChild(c);
-  }
-  const mk = (title, rows, fmt) => {
-    const c = el("div", "card kv"); const h = el("div", "cat", title); h.style.gridColumn = "1 / -1"; c.appendChild(h);
-    for (const r of rows) c.append(el("div", "k", r.value), el("div", "v", fmt(r)));
-    return c;
-  };
-  if (d.conversations && d.conversations.length)
-    out.appendChild(mk("Conversations", d.conversations, (r) => `${r.packets} pkt · ${fmtBytes(r.bytes)}`));
-  const grid = el("div", "sun-grid");
-  if (d.top_talkers && d.top_talkers.length) grid.appendChild(mk("Top talkers", d.top_talkers, (r) => fmtBytes(r.count)));
-  if (d.server_ports && d.server_ports.length) grid.appendChild(mk("Service ports", d.server_ports, (r) => String(r.count)));
-  if (grid.children.length) out.appendChild(grid);
-  if (d.dns_queries && d.dns_queries.length)
-    out.appendChild(mk("DNS queries", d.dns_queries, (r) => `×${r.count}`));
-  if (d.http_hosts && d.http_hosts.length)
-    out.appendChild(mk("HTTP hosts (plaintext)", d.http_hosts, (r) => `×${r.count}`));
-  if (d.warnings && d.warnings.length) out.appendChild(el("p", "note", d.warnings.join(" · ")));
 }
 async function loadDocument() {
   const inp = $("document-file"), out = $("document-out"), msg = $("document-msg"), t = ticket("document");
@@ -20580,10 +21394,9 @@ def cli_main():
                 with open(args[1], "rb") as fh: data = fh.read(256 * 1024 * 1024)
             except OSError as e:
                 err(f"Cannot read file: {e}"); return 1
-        action_pcap(data)
-        r = analyze_pcap(data)
+        r = action_pcap(data)
         if "error" in r: return 1
-        return 2 if any(f["level"] == "high" for f in r.get("flags", [])) else 0
+        return 2 if any(f["level"] == "high" for f in r.get("findings", [])) else 0
     if cmd in ("--doc", "--document"):
         if len(args) < 2: err("Usage: --doc <file.pdf|.docx|.xls|-> (PDF/Office static analysis)"); return 1
         if args[1:] == ["-"]:
