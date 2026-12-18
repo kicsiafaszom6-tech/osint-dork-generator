@@ -8561,12 +8561,12 @@ def _txt(data: str) -> str:
     return "".join(p.replace('\\"', '"') for p in parts) if parts else data
 
 
-def dns_query(name: str, rtype: str) -> dict:
+def dns_query(name: str, rtype: str, cache: bool = True) -> dict:
     """-> {"answers": [...], "ad": DNSSEC-validated, "nx": no such name} or {"error"}."""
     q = urllib.parse.quote(name.rstrip("."), safe=".-_")
     last = None
     for tpl, hdr in _DOH:
-        body, e = _http_get(tpl.format(n=q, t=rtype), timeout=10, limit=300000, headers=hdr)
+        body, e = _http_get(tpl.format(n=q, t=rtype), timeout=10, limit=300000, headers=hdr, cache=cache)
         if e: last = e; continue
         try:
             d = json.loads(body.decode("utf-8", "replace"))
@@ -8771,60 +8771,334 @@ _INTERESTING = re.compile(r"(?:^|[^a-z])(admin|administrator|dev|develop|test|te
                           r"citrix|owa|grafana|kibana|phpmyadmin|private|secret|config|debug|upload|db|sql|api)(?:[^a-z]|$)")
 
 
-def subdomains(domain: str) -> dict:
-    """Subdomains from certificate transparency logs (crt.sh): every name was in a real, public certificate."""
-    import datetime
-    source = f"https://crt.sh/?q=%25.{domain}"
-    body, e = _http_get(f"https://crt.sh/?q={urllib.parse.quote('%.' + domain)}&output=json", timeout=40, limit=25000000)
-    rows = None
-    if not e:
-        try:
-            rows = json.loads(body.decode("utf-8", "replace") or "[]")
-        except ValueError:
-            e = "crt.sh sent an invalid answer (it is often overloaded)."
-        if rows is not None and not isinstance(rows, list): rows, e = None, "crt.sh sent an unexpected answer."
-    if rows is None:     # self-healing: the second certificate-transparency source
-        rows, e2 = _certspotter(domain)
-        if rows is None: return {"error": f"{e} Fallback source (Cert Spotter): {e2}"}
-        source = f"https://sslmate.com/certspotter/?q={domain}"
-    names: dict = {}
+def _sub_clean(raw, domain: str):
+    """A host name from a source -> (name, wildcard) when it is the domain or a name under it, else (None, False)."""
+    if not isinstance(raw, str): return None, False
+    n = raw.strip().lower().rstrip(".")
+    wild = n.startswith("*.")
+    if wild: n = n[2:]
+    if len(n) > 253 or not (n == domain or n.endswith("." + domain)): return None, False
+    if not re.fullmatch(r"[a-z0-9._-]+", n) or any(not p or len(p) > 63 for p in n.split(".")): return None, False
+    return n, wild
+
+
+def _day(v) -> str:
+    """'2024-05-01T10:00:00Z', '20240501103000' or '2024-05-01' -> '2024-05-01'; anything else -> ''."""
+    s = str(v or "")
+    if re.match(r"(19|20)\d\d-[01]\d-[0-3]\d", s): return s[:10]
+    if re.fullmatch(r"(19|20)\d{6,12}", s): return f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+    return ""
+
+
+def _ip_ok(v) -> bool:
+    import ipaddress
+    try:
+        ipaddress.ip_address(str(v).strip())
+        return True
+    except ValueError:
+        return False
+
+
+def _src_json(url: str, timeout: float = 30.0, limit: int = 20000000):
+    body, e = _http_get(url, timeout=timeout, limit=limit)
+    if e: return None, e
+    try:
+        return json.loads(body.decode("utf-8", "replace") or "null"), None
+    except ValueError:
+        return None, "invalid answer"
+
+
+def _src_lines(url: str, timeout: float = 30.0, limit: int = 8000000):
+    """A plain-text source -> (lines, None); an HTML or JSON page instead (an error page, a block) -> (None, reason)."""
+    body, e = _http_get(url, timeout=timeout, limit=limit)
+    if e: return None, e
+    text = body.decode("utf-8", "replace").strip()
+    if text and text[0] in "<{[": return None, "unexpected answer (not a plain list)"
+    return text.splitlines(), None
+
+
+def _cert_rows(rows, domain: str) -> List[dict]:
+    """Certificate rows ({name_value, not_before, not_after}) -> one record per name and certificate."""
+    out = []
     for r in rows:
         if not isinstance(r, dict) or not isinstance(r.get("name_value"), str): continue
-        nb, na = str(r.get("not_before") or "")[:10], str(r.get("not_after") or "")[:10]
-        for n in r["name_value"].split("\n"):
-            n = n.strip().lower().rstrip(".")
-            wild = n.startswith("*.")
-            if wild: n = n[2:]
-            if len(n) > 253 or not (n == domain or n.endswith("." + domain)): continue
-            if not re.fullmatch(r"[a-z0-9._-]+", n): continue
-            d = names.setdefault(n, {"name": n, "first": nb, "last": na, "certs": 0, "wildcard": False})
-            d["certs"] += 1
-            d["wildcard"] = d["wildcard"] or wild
-            if nb and (not d["first"] or nb < d["first"]): d["first"] = nb
-            if na > d["last"]: d["last"] = na
+        nb, na = _day(r.get("not_before")), _day(r.get("not_after"))
+        here = {}
+        for raw in r["name_value"].split("\n"):
+            n, wild = _sub_clean(raw, domain)
+            if n: here[n] = here.get(n, False) or wild
+        out += [{"name": n, "wildcard": w, "cert": (nb, na)} for n, w in here.items()]
+    return out
+
+
+def _names(values, domain: str) -> List[dict]:
+    return [{"name": n} for n, _w in (_sub_clean(x, domain) for x in values) if n]
+
+
+def _subs_crtsh(domain: str):
+    d, e = _src_json(f"https://crt.sh/?q={urllib.parse.quote('%.' + domain)}&output=json", timeout=40, limit=25000000)
+    if e: return None, ("invalid answer (crt.sh is often overloaded)" if e == "invalid answer" else e), None
+    if not isinstance(d, list): return None, "unexpected answer", None
+    return _cert_rows(d, domain), None, None
+
+
+def _subs_certspotter(domain: str):
+    d, e = _src_json(f"https://api.certspotter.com/v1/issuances?domain={urllib.parse.quote(domain)}"
+                     "&include_subdomains=true&expand=dns_names", timeout=30)
+    if e: return None, e, None
+    if not isinstance(d, list): return None, "unexpected answer", None
+    rows = [{"name_value": "\n".join(x for x in (r.get("dns_names") if isinstance(r.get("dns_names"), list) else [])
+                                     if isinstance(x, str)),
+             "not_before": r.get("not_before"), "not_after": r.get("not_after")} for r in d if isinstance(r, dict)]
+    return _cert_rows(rows, domain), None, ("first page only (the free API returns one page)" if len(d) >= 100 else None)
+
+
+def _subs_hackertarget(domain: str):
+    lines, e = _src_lines(f"https://api.hackertarget.com/hostsearch/?q={urllib.parse.quote(domain)}", timeout=25)
+    if e: return None, e, None
+    if lines and "," not in lines[0]:
+        low = " ".join(lines[:3]).lower()
+        if "api count exceeded" in low: return None, "the free daily limit for this IP address is used up", None
+        if "no records" in low or "no dns" in low or "not found" in low: return [], None, None
+        return None, "unexpected answer: " + " ".join(lines[0].split())[:80], None
+    out = []
+    for line in lines[:200000]:
+        host, _, ip = line.partition(",")
+        n, _w = _sub_clean(host, domain)
+        if n: out.append(dict({"name": n}, **({"ip": ip.strip()} if _ip_ok(ip) else {})))
+    return out, None, None
+
+
+def _subs_otx(domain: str):
+    d, e = _src_json(f"https://otx.alienvault.com/api/v1/indicators/domain/{urllib.parse.quote(domain)}/passive_dns", timeout=30)
+    if e: return None, e, None
+    if not isinstance(d, dict) or not isinstance(d.get("passive_dns"), list): return None, "unexpected answer", None
+    out = []
+    for r in d["passive_dns"]:
+        if not isinstance(r, dict): continue
+        n, _w = _sub_clean(r.get("hostname"), domain)
+        if not n: continue
+        rec = {"name": n, "seen": (_day(r.get("first")), _day(r.get("last")))}
+        if r.get("record_type") in ("A", "AAAA") and _ip_ok(r.get("address")): rec["ip"] = str(r["address"]).strip()
+        out.append(rec)
+    return out, None, None
+
+
+def _subs_urlscan(domain: str):
+    d, e = _src_json(f"https://urlscan.io/api/v1/search/?q={urllib.parse.quote('domain:' + domain)}&size=100", timeout=25)
+    if e: return None, e, None
+    if not isinstance(d, dict) or not isinstance(d.get("results"), list): return None, "unexpected answer", None
+    out = []
+    for r in d["results"]:
+        if not isinstance(r, dict): continue
+        task = r.get("task") if isinstance(r.get("task"), dict) else {}
+        page = r.get("page") if isinstance(r.get("page"), dict) else {}
+        when = _day(task.get("time"))
+        for host, ip in ((page.get("domain"), page.get("ip")), (task.get("domain"), None)):
+            n, _w = _sub_clean(host, domain)
+            if n: out.append(dict({"name": n, "seen": (when, when)}, **({"ip": str(ip).strip()} if ip and _ip_ok(ip) else {})))
+    return out, None, ("the latest 100 scans only" if len(d["results"]) >= 100 else None)
+
+
+def _subs_anubis(domain: str):
+    d, e = _src_json(f"https://jldc.me/anubis/subdomains/{urllib.parse.quote(domain)}", timeout=25)
+    if e: return None, e, None
+    if not isinstance(d, list): return None, "unexpected answer", None
+    return _names(d, domain), None, None
+
+
+_WB_SUBS_MAX = 20000
+
+
+def _subs_wayback(domain: str):
+    """Host names in the URLs the Wayback Machine archived (the bare domain and www left out: they would fill the list)."""
+    skip = r"!original:https?://(www\.)?" + domain.replace(".", r"\.") + r"(:[0-9]+)?(/.*)?"
+    lines, e = _src_lines("https://web.archive.org/cdx/search/cdx?url=" + urllib.parse.quote("*." + domain) +
+                          f"&fl=timestamp,original&collapse=urlkey&limit={_WB_SUBS_MAX}&filter=" + urllib.parse.quote(skip),
+                          timeout=40, limit=8000000)
+    if e: return None, e, None
+    out = []
+    for line in lines:
+        ts, _, u = line.partition(" ")
+        try:
+            host = urllib.parse.urlsplit(u.strip()).hostname
+        except ValueError:
+            continue
+        n, _w = _sub_clean(host, domain)
+        if n: out.append({"name": n, "seen": (_day(ts), _day(ts))})
+    return out, None, (f"the first {_WB_SUBS_MAX:,} archived URLs only".replace(",", " ") if len(lines) >= _WB_SUBS_MAX else None)
+
+
+def _subs_threatminer(domain: str):
+    d, e = _src_json(f"https://api.threatminer.org/v2/domain.php?q={urllib.parse.quote(domain)}&rt=5", timeout=25)
+    if e: return None, e, None
+    if not isinstance(d, dict): return None, "unexpected answer", None
+    if str(d.get("status_code")) == "404": return [], None, None
+    if not isinstance(d.get("results"), list): return None, "unexpected answer", None
+    return _names(d["results"], domain), None, None
+
+
+def _subs_leakix(domain: str):
+    d, e = _src_json(f"https://leakix.net/api/subdomains/{urllib.parse.quote(domain)}", timeout=25)
+    if e: return None, e, None
+    if not isinstance(d, list): return None, "unexpected answer", None
+    out = []
+    for r in d:
+        if not isinstance(r, dict): continue
+        n, _w = _sub_clean(r.get("subdomain"), domain)
+        if n: out.append({"name": n, "seen": ("", _day(r.get("last_seen")))})
+    return out, None, None
+
+
+def _subs_center(domain: str):
+    d, e = _src_json(f"https://api.subdomain.center/?domain={urllib.parse.quote(domain)}", timeout=30)
+    if e: return None, e, None
+    if not isinstance(d, list): return None, "unexpected answer", None
+    return _names(d, domain), None, None
+
+
+def _subs_shrewdeye(domain: str):
+    lines, e = _src_lines(f"https://shrewdeye.app/domains/{urllib.parse.quote(domain)}.txt", timeout=25)
+    if e: return None, e, None
+    return _names(lines[:200000], domain), None, None
+
+
+def _hosts_in(obj, domain: str, out: list, depth: int = 0):
+    """Every string in a JSON answer that is, or is a URL on, a name under the domain."""
+    if depth > 8 or len(out) > 50000: return
+    if isinstance(obj, dict):
+        for v in obj.values(): _hosts_in(v, domain, out, depth + 1)
+    elif isinstance(obj, list):
+        for v in obj: _hosts_in(v, domain, out, depth + 1)
+    elif isinstance(obj, str) and len(obj) < 3000:
+        s = obj.strip()
+        if "://" not in s and "/" in s: s = s.split("/", 1)[0]
+        if "://" in s:
+            try:
+                s = urllib.parse.urlsplit(s).hostname or ""
+            except ValueError:
+                return
+        n, _w = _sub_clean(s, domain)
+        if n: out.append({"name": n})
+
+
+def _subs_hudsonrock(domain: str):
+    d, e = _src_json("https://cavalier.hudsonrock.com/api/json/v2/osint-tools/urls-by-domain?domain=" + urllib.parse.quote(domain),
+                     timeout=25)
+    if e: return None, e, None
+    if not isinstance(d, dict) or not isinstance(d.get("data"), (dict, list)): return None, "unexpected answer", None
+    out: list = []
+    _hosts_in(d["data"], domain, out)
+    return out, None, None
+
+
+# name, what kind of data, function, a page where the user can see the same data
+_SUB_SOURCES = (
+    ("crt.sh", "certificate logs", _subs_crtsh, lambda d: f"https://crt.sh/?q=%25.{d}"),
+    ("Cert Spotter", "certificate logs", _subs_certspotter,
+     lambda d: f"https://api.certspotter.com/v1/issuances?domain={d}&include_subdomains=true&expand=dns_names"),
+    ("HackerTarget", "DNS host records", _subs_hackertarget, lambda d: f"https://api.hackertarget.com/hostsearch/?q={d}"),
+    ("AlienVault OTX", "passive DNS", _subs_otx, lambda d: f"https://otx.alienvault.com/indicator/domain/{d}"),
+    ("urlscan.io", "web page scans", _subs_urlscan, lambda d: f"https://urlscan.io/search/#domain%3A{d}"),
+    ("Anubis", "aggregated", _subs_anubis, lambda d: f"https://jldc.me/anubis/subdomains/{d}"),
+    ("Wayback Machine", "archived URLs", _subs_wayback, lambda d: f"https://web.archive.org/web/*/*.{d}*"),
+    ("ThreatMiner", "aggregated", _subs_threatminer, lambda d: f"https://www.threatminer.org/domain.php?q={d}"),
+    ("LeakIX", "internet scans", _subs_leakix, lambda d: f"https://leakix.net/domain/{d}"),
+    ("subdomain.center", "aggregated", _subs_center, lambda d: f"https://api.subdomain.center/?domain={d}"),
+    ("ShrewdEye", "aggregated", _subs_shrewdeye, lambda d: f"https://shrewdeye.app/domains/{d}.txt"),
+    ("Hudson Rock", "infostealer logs, URLs only", _subs_hudsonrock,
+     lambda d: f"https://cavalier.hudsonrock.com/api/json/v2/osint-tools/urls-by-domain?domain={d}"),
+)
+_SUB_DNS_SOURCES = ("HackerTarget", "AlienVault OTX", "LeakIX")     # names seen in DNS, not only in a certificate
+_RESOLVE_MAX = 300
+
+
+def _run_source(fn, domain):
+    try:
+        r = fn(domain)
+        if isinstance(r, tuple) and len(r) == 3: return r
+        return None, "unexpected result", None
+    except Exception as e:       # one broken source must not take the others down
+        return None, f"failed: {type(e).__name__}", None
+
+
+def _resolve_names(names: List[str]) -> dict:
+    """name -> current IP addresses ([] = the name has no A/AAAA record), or None when the lookup itself failed."""
+    import concurrent.futures
+
+    def one(n):
+        r = dns_query(n, "A", cache=False)
+        if "error" in r: return n, None
+        if r["answers"] or r.get("nx"): return n, r["answers"]
+        r6 = dns_query(n, "AAAA", cache=False)
+        return n, (None if "error" in r6 else r6["answers"])
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        return dict(ex.map(one, names))
+
+
+def subdomains(domain: str, resolve: bool = False) -> dict:
+    """Subdomains from many public sources at once (certificate logs, passive DNS, scans, archives), merged.
+    resolve=True also asks DNS which of them exist right now."""
+    import concurrent.futures, datetime
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(_SUB_SOURCES)) as ex:
+        futs = [(s, ex.submit(_run_source, s[2], domain)) for s in _SUB_SOURCES]
+        results = [(s, f.result()) for s, f in futs]
+    names: dict = {}
+    status = []
+    for (label, kind, _fn, link), (recs, err, note) in results:
+        st = {"name": label, "kind": kind, "url": link(domain), "count": 0, "error": err, "note": note}
+        status.append(st)
+        if recs is None: continue
+        here, certs = set(), {}
+        for r in recs:
+            n = r["name"]
+            d = names.get(n)
+            if d is None:
+                d = names[n] = {"name": n, "first": "", "last": "", "certs": 0, "wildcard": False, "sources": [],
+                                "seen_first": "", "seen_last": "", "ips": []}
+            if label not in d["sources"]: d["sources"].append(label)
+            here.add(n)
+            if r.get("wildcard"): d["wildcard"] = True
+            if r.get("cert"):
+                nb, na = r["cert"]
+                certs[n] = certs.get(n, 0) + 1
+                if nb and (not d["first"] or nb < d["first"]): d["first"] = nb
+                if na > d["last"]: d["last"] = na
+            if r.get("seen"):
+                a, b = r["seen"]
+                for v in (a, b):
+                    if v and (not d["seen_first"] or v < d["seen_first"]): d["seen_first"] = v
+                    if v and v > d["seen_last"]: d["seen_last"] = v
+            ip = r.get("ip")
+            if ip and ip not in d["ips"] and len(d["ips"]) < 8: d["ips"].append(ip)
+        for n, k in certs.items(): names[n]["certs"] = max(names[n]["certs"], k)
+        st["count"] = len(here)
+    answered = [s for s in status if not s["error"]]
+    if not answered:
+        return {"error": "No source answered. " + "; ".join(f"{s['name']}: {s['error']}" for s in status[:4]),
+                "sources": status}
     today = datetime.date.today().isoformat()
     subs = sorted(names.values(), key=lambda d: list(reversed(d["name"].split("."))))
     for d in subs:
         d["active"] = d["last"] >= today
         m = _INTERESTING.search(d["name"][:-len(domain)] if d["name"] != domain else "")
         d["interesting"] = m.group(1) if m else None
-    return {"domain": domain, "total": len(subs), "active": sum(d["active"] for d in subs),
-            "interesting": sum(bool(d["interesting"]) for d in subs), "subdomains": subs,
-            "source": source}
-
-
-def _certspotter(domain: str):
-    """Cert Spotter issuances -> rows shaped like crt.sh's ({name_value, not_before, not_after}) or (None, reason)."""
-    body, e = _http_get(f"https://api.certspotter.com/v1/issuances?domain={urllib.parse.quote(domain)}"
-                        "&include_subdomains=true&expand=dns_names", timeout=30, limit=20000000)
-    if e: return None, e
-    try:
-        data = json.loads(body.decode("utf-8", "replace") or "[]")
-    except ValueError:
-        return None, "invalid answer"
-    if not isinstance(data, list): return None, "unexpected answer"
-    return [{"name_value": "\n".join(x for x in r.get("dns_names") or [] if isinstance(x, str)),
-             "not_before": r.get("not_before"), "not_after": r.get("not_after")} for r in data if isinstance(r, dict)], None
+        d["resolves"], d["dns"] = None, []
+    out = {"domain": domain, "total": len(subs), "active": sum(d["active"] for d in subs),
+           "interesting": sum(bool(d["interesting"]) for d in subs), "subdomains": subs,
+           "source": f"https://crt.sh/?q=%25.{domain}", "sources": status, "answered": len(answered), "resolved": None}
+    if resolve and subs:
+        order = sorted(subs, key=lambda d: (not d["interesting"], not d["active"], not d["seen_last"], d["name"]))
+        todo = [d["name"] for d in order][:_RESOLVE_MAX]
+        got = _resolve_names(todo)
+        for d in subs:
+            if d["name"] in got and got[d["name"]] is not None:
+                d["dns"] = got[d["name"]][:8]
+                d["resolves"] = bool(d["dns"])
+        out["resolved"] = {"checked": sum(v is not None for v in got.values()), "resolving": sum(bool(v) for v in got.values()),
+                           "failed": sum(v is None for v in got.values()), "skipped": max(0, len(subs) - len(todo)),
+                           "limit": _RESOLVE_MAX}
+    return out
 
 
 def _cdx(params: str):
@@ -8953,23 +9227,42 @@ def robots_check(raw: str, allow_private: bool = False, timeout: float = 8.0) ->
     return out
 
 
-def action_subdomains(domain: Optional[str] = None):
+def action_subdomains(domain: Optional[str] = None, resolve: bool = False, r: Optional[dict] = None):
     header()
-    print(f"{C.BOLD}  SUBDOMAIN FINDER{C.RESET} {C.GRAY}— from certificate logs (crt.sh), real data only{C.RESET}\n")
+    print(f"{C.BOLD}  SUBDOMAIN FINDER{C.RESET} {C.GRAY}— certificate logs, passive DNS, scans and archives at once; "
+          f"real data only{C.RESET}\n")
     if domain is None:
         raw = prompt("Domain (e.g. example.com, 0 = back):")
         if raw in ("0", ""): return
         domain = normalize_domain(raw)
         if not domain: err("Invalid domain."); pause(); return
-    print(f"  {C.GRAY}Looking up: crt.sh … (10–40 seconds){C.RESET}\n")
-    r = subdomains(domain)
+        resolve = prompt(f"Also check which names resolve now (one DNS lookup per name, at most {_RESOLVE_MAX})? [y/N]:"
+                         ).strip().lower() in ("y", "yes")
+    if r is None:
+        print(f"  {C.GRAY}Asking {len(_SUB_SOURCES)} sources at once … (10–40 seconds){C.RESET}\n")
+        r = subdomains(domain, resolve=resolve)
     if "error" in r: err(r["error"]); pause(); return
-    print(f"  {C.BOLD}{r['total']} names{C.RESET}, {r['active']} with a valid certificate, {r['interesting']} interesting\n")
     for d in r["subdomains"]:
-        mark = f"{C.YELLOW}★ {d['interesting']}{C.RESET} " if d["interesting"] else ""
-        act = f"{C.GREEN}active{C.RESET}" if d["active"] else f"{C.GRAY}expired{C.RESET}"
-        print(f"  {d['name']:<45} {act} {C.GRAY}{d['first']} → {d['last']}{' *' if d['wildcard'] else ''}{C.RESET} {mark}")
-    print()
+        mark = f" {C.YELLOW}★ {d['interesting']}{C.RESET}" if d["interesting"] else ""
+        cert = ((f"{C.GREEN}cert valid{C.RESET}  " if d["active"] else f"{C.GRAY}cert expired{C.RESET}")
+                if d["certs"] else f"{C.GRAY}no cert{C.RESET}     ")
+        dns = "" if d["resolves"] is None else (f" {C.GREEN}resolves{C.RESET}" if d["resolves"] else f" {C.GRAY}no DNS  {C.RESET}")
+        when = (f"{d['first']} → {d['last']}" if d["certs"] else
+                f"seen {d['seen_first'] or '?'} → {d['seen_last']}" if d["seen_last"] else "")
+        parts = [when + (" (*.)" if d["wildcard"] else ""), ", ".join(d["sources"]) if len(d["sources"]) < 3 else
+                 f"{len(d['sources'])} sources", ", ".join((d["dns"] or d["ips"])[:2])]
+        print(f"  {d['name']:<45} {cert}{dns} {C.GRAY}{' · '.join(p for p in parts if p.strip())}{C.RESET}{mark}")
+    print(f"\n  {C.BOLD}Sources ({r['answered']} of {len(r['sources'])} answered){C.RESET}")
+    for s in r["sources"]:
+        if s["error"]: print(f"   {C.GRAY}–  {s['name']:<17} no answer: {s['error']}{C.RESET}")
+        else: print(f"   {C.GREEN}✓{C.RESET}  {s['name']:<17} {s['count']:>5} {'name ' if s['count'] == 1 else 'names'} "
+                    f"{C.GRAY}({s['kind']}{'; ' + s['note'] if s['note'] else ''}){C.RESET}")
+    res = r.get("resolved")
+    line = f"{r['total']} names, {r['active']} with a valid certificate, {r['interesting']} interesting"
+    if res:
+        line += f", {res['resolving']} of {res['checked']} checked resolve now"
+        if res["skipped"]: line += f" ({res['skipped']} not checked: limit {res['limit']})"
+    print(f"\n  {C.BOLD}{line}{C.RESET}\n")
     links = [(d["name"], "https://" + d["name"]) for d in r["subdomains"] if d["interesting"]][:30]
     if links and not CLI_MODE:
         print_links(links); print(); pick_links(links)
@@ -10145,12 +10438,18 @@ def action_textinspect(text: Optional[str] = None):
 
 
 # ── standalone attacker-view tools: takeover over all subdomains, favicon, e-mail address check ──
-def takeover_scan(domain: str, limit: int = 40) -> dict:
-    """Every active subdomain from the certificate logs, checked for a dangling CNAME (in parallel)."""
-    import concurrent.futures
+def takeover_scan(domain: str, limit: int = 80) -> dict:
+    """Subdomains that may still be in use, checked for a dangling CNAME (in parallel): first the names with a valid
+    certificate, then names seen in DNS (passive DNS, host records), then names whose certificate expired in the last
+    two years - a forgotten name often lost its certificate when the service behind it was shut down."""
+    import concurrent.futures, datetime
     s = subdomains(domain)
     if "error" in s: return {"error": s["error"]}
-    names = [domain] + [d["name"] for d in s["subdomains"] if d["active"] and d["name"] != domain and not d["wildcard"]]
+    cut = (datetime.date.today() - datetime.timedelta(days=730)).isoformat()
+    subs = [d for d in s["subdomains"] if d["name"] != domain and not d["wildcard"]]
+    names = ([domain] + [d["name"] for d in subs if d["active"]] +
+             [d["name"] for d in subs if set(d.get("sources") or ()) & set(_SUB_DNS_SOURCES)] +
+             [d["name"] for d in subs if not d["active"] and (d.get("last") or "") >= cut])
     names = list(dict.fromkeys(names))[:limit]
     found, errors = [], 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
@@ -12185,7 +12484,8 @@ nav.side button:hover{padding-left:16px}
     <p>Every subdomain that has ever had a public TLS certificate issued (certificate transparency, crt.sh). Real data, not guesswork: ★ marks the often-sensitive names (admin, dev, vpn, staging…).</p></div>
   <form class="panel" id="subs-form"><label for="subs-q">Domain</label>
     <div class="inline"><input id="subs-q" placeholder="example.com" autocomplete="off" spellcheck="false" inputmode="url">
-      <button type="submit" class="btn primary" id="subs-go">Search</button></div></form>
+      <button type="submit" class="btn primary" id="subs-go">Search</button></div>
+    <label class="opt"><input type="checkbox" id="subs-resolve"><span>Also check which names resolve now<small>One DNS lookup per name (at most 300) through dns.google: slower, but shows which names still exist.</small></span></label></form>
   <p class="msg" id="subs-msg"></p>
   <div id="subs-out"></div>
 </section>
@@ -13338,7 +13638,7 @@ async function runWebcheck(ev) {
 }
 
 // ── network lookups: subdomains, archive, robots ──
-async function lookup(key, route, ev, render) {
+async function lookup(key, route, ev, render, extra) {
   if (ev) ev.preventDefault();
   const q = $(key + "-q").value.trim(), out = $(key + "-out"), msg = $(key + "-msg"), go = $(key + "-go"), t = ticket(key);
   out.replaceChildren();
@@ -13346,7 +13646,8 @@ async function lookup(key, route, ev, render) {
   msg.className = "msg okmsg"; msg.textContent = "Looking up… (can take 10–40 seconds)";
   go.disabled = true;
   try {
-    const d = await api(`/api/${route}?q=${enc(q)}`);
+    const more = extra ? extra() : "";
+    const d = await api(`/api/${route}?q=${enc(q)}${more ? "&" + more : ""}`);
     if (stale(key, t)) return;
     msg.textContent = ""; render(d, out);
   } catch (e) { if (!stale(key, t)) { msg.className = "msg"; msg.textContent = e.message; } }
@@ -13360,28 +13661,63 @@ function row(href, text, tags, meta) {
   if (meta) r.appendChild(el("span", "meta", meta));
   return r;
 }
+function subsCsv(d) {
+  const cell = (v) => { v = String(v == null ? "" : v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return /[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+  const rows = [["name", "sources", "cert_first", "cert_last", "cert_valid_now", "seen_first", "seen_last", "seen_ips", "resolves_now", "dns_now", "wildcard", "interesting"]];
+  for (const x of d.subdomains) rows.push([x.name, x.sources.join(" "), x.first, x.last, x.certs ? x.active : "", x.seen_first, x.seen_last,
+    x.ips.join(" "), x.resolves === null ? "" : x.resolves, x.dns.join(" "), x.wildcard, x.interesting || ""]);
+  return rows.map((r) => r.map(cell).join(",")).join("\n") + "\n";
+}
 function renderSubs(d, out) {
-  const st = el("div", "stats");
-  st.append(stat(d.total, "subdomains"), stat(d.active, "with a valid certificate"), stat(d.interesting, "★ interesting"));
+  const st = el("div", "stats"), res = d.resolved;
+  st.append(stat(d.total, "subdomains"), stat(d.active, "with a valid certificate"));
+  if (res) st.appendChild(stat(res.resolving, `resolve now (of ${res.checked} checked)`));
+  st.append(stat(d.interesting, "★ interesting"), stat(`${d.answered}/${d.sources.length}`, "sources answered"));
   out.append(st, caution());
   const a = el("div", "acts"), cp = copyBtn(d.subdomains.map((x) => x.name).join("\n")); cp.textContent = "Copy all";
-  a.append(cp, extLink(d.source, "Source: crt.sh", "btn small"), noteBtn(`Subdomains (${d.domain}): ${d.total}, interesting: ` + d.subdomains.filter((x) => x.interesting).map((x) => x.name).join(", ")));
+  const csv = el("a", "btn small", "Download CSV");
+  csv.href = URL.createObjectURL(new Blob([subsCsv(d)], {type: "text/csv"})); csv.download = `subdomains-${d.domain}.csv`;
+  a.append(cp, csv, noteBtn(`Subdomains (${d.domain}): ${d.total} from ${d.answered} sources, interesting: ` + d.subdomains.filter((x) => x.interesting).map((x) => x.name).join(", ")));
   out.appendChild(a);
+  out.appendChild(el("div", "cat", `Sources (${d.answered} of ${d.sources.length} answered)`));
+  const sb = el("div", "links");
+  for (const s of d.sources) {
+    const r = row(s.url, s.name, s.error ? [["dim", "no answer"]] : [["ok", s.count + (s.count === 1 ? " name" : " names")]],
+                  s.error ? s.error : s.kind + (s.note ? " · " + s.note : ""));
+    sb.appendChild(r);
+  }
+  const sc = el("div", "card"); sc.appendChild(sb); out.appendChild(sc);
+  if (res && res.skipped) out.appendChild(el("p", "note", `DNS was asked about ${res.checked + res.failed} names (the limit is ${res.limit}); ${res.skipped} were not checked.`));
+  if (!d.total) { out.appendChild(el("p", "note", "None of the sources that answered knows any name under this domain.")); return; }
+  const flt = el("input"); flt.type = "search"; flt.placeholder = "Filter names (e.g. dev, vpn, api)…"; flt.setAttribute("aria-label", "Filter names");
+  flt.style.margin = "12px 0 0"; out.appendChild(flt);
+  const rows = [], counts = [];
   const groups = [["★ Interesting", d.subdomains.filter((x) => x.interesting)], ["All", d.subdomains]];
   for (const [title, list] of groups) {
     if (!list.length) continue;
-    out.appendChild(el("div", "cat", `${title} (${list.length})`));
+    const head = el("div", "cat", `${title} (${list.length})`); out.appendChild(head); counts.push([head, title, list.length]);
     const box = el("div", "links");
     for (const x of list.slice(0, 1500)) {
       const tags = [];
       if (x.interesting) tags.push(["warn", "★ " + x.interesting]);
-      tags.push(x.active ? ["ok", "active"] : ["dim", "expired"]);
+      if (x.certs) tags.push(x.active ? ["ok", "cert valid"] : ["dim", "cert expired"]);
+      if (x.resolves === true) tags.push(["ok", "resolves"]); else if (x.resolves === false) tags.push(["dim", "no DNS"]);
       if (x.wildcard) tags.push(["dim", "*."]);
-      box.appendChild(row("https://" + x.name, x.name, tags, `${x.first} → ${x.last}`));
+      tags.push(["dim", x.sources.length === 1 ? x.sources[0] : x.sources.length + " sources"]);
+      const ips = (x.dns.length ? x.dns : x.ips).slice(0, 2).join(", ");
+      const when = x.certs ? `cert ${x.first} → ${x.last}` : x.seen_last ? `seen ${x.seen_first || "?"} → ${x.seen_last}` : "";
+      const r = row("https://" + x.name, x.name, tags, [when, ips].filter(Boolean).join(" · "));
+      r.title = "Found by: " + x.sources.join(", ") + (x.ips.length ? "\nAddresses seen: " + x.ips.join(", ") : "");
+      r.dataset.n = x.name; r.dataset.g = title; rows.push(r); box.appendChild(r);
     }
     const c = el("div", "card"); c.appendChild(box); out.appendChild(c);
+    if (list.length > 1500) out.appendChild(el("p", "note", `Showing the first 1500 of ${list.length}; Copy all and the CSV have every name.`));
   }
-  if (!d.total) out.appendChild(el("p", "note", "crt.sh has no certificate with this name."));
+  flt.addEventListener("input", () => {
+    const q = flt.value.trim().toLowerCase();
+    for (const r of rows) r.hidden = !!q && !r.dataset.n.includes(q);
+    for (const [head, title, n] of counts) head.textContent = q ? `${title} (${rows.filter((r) => r.dataset.g === title && !r.hidden).length} of ${n})` : `${title} (${n})`;
+  });
 }
 function renderArchive(d, out) {
   const st = el("div", "stats");
@@ -17549,7 +17885,7 @@ async function init() {
   $("typo-domain").addEventListener("input", () => debounce("typo", loadTypo));
   $("time-q").addEventListener("input", () => debounce("time", loadTime));
   $("wc-form").addEventListener("submit", runWebcheck);
-  $("subs-form").addEventListener("submit", (e) => lookup("subs", "subdomains", e, renderSubs));
+  $("subs-form").addEventListener("submit", (e) => lookup("subs", "subdomains", e, renderSubs, () => ($("subs-resolve").checked ? "resolve=1" : "")));
   $("dns-form").addEventListener("submit", (e) => lookup("dns", "dns", e, renderDns));
   $("mailsec-form").addEventListener("submit", (e) => lookup("mailsec", "mailsec", e, renderMail));
   $("whois-form").addEventListener("submit", lookupWhois);
@@ -17972,7 +18308,7 @@ def web_route(path: str):
         if not _EXT_SLOTS.acquire(blocking=False):
             return bad("Too many lookups are running at once; wait a few seconds.", 429)
         try:
-            if route == "/api/subdomains": r = subdomains(target)
+            if route == "/api/subdomains": r = subdomains(target, resolve=arg("resolve") == "1")
             elif route == "/api/wayback": r = wayback(target)
             else: r = robots_check(target, allow_private=os.environ.get("OSINT_VAULT_WEBCHECK_PRIVATE") == "1")
         finally:
@@ -19194,9 +19530,13 @@ def cli_main():
             action_robots(args[1]); return 0
         d = normalize_domain(args[1])
         if not d: err(f"Invalid domain: {args[1]}"); return 1
-        r = subdomains(d) if cmd == "--subdomains" else wayback(d)
+        if cmd == "--subdomains":
+            r = subdomains(d, resolve="--resolve" in args[2:])
+            if "error" in r: err(r["error"]); return 1
+            action_subdomains(d, r=r); return 0
+        r = wayback(d)
         if "error" in r: err(r["error"]); return 1
-        (action_subdomains if cmd == "--subdomains" else action_wayback)(d); return 0
+        action_wayback(d); return 0
     if cmd == "--password":
         action_password(); return 0 if sys.stdin.isatty() else (2 if _LAST_PW.get("pwned") else 0)
     if cmd == "--mailheaders":
