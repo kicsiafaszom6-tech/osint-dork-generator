@@ -109,7 +109,7 @@ class ChunkSock:
 
 def prop(rnd):
     """One random property that must always hold. Returns None or a failure message."""
-    k = rnd.randrange(13)
+    k = rnd.randrange(14)
     if k == 0:
         t = "".join(rnd.choice(LETTERS + LETTERS.upper() + " .,!0123") for _ in range(rnd.randint(0, 60)))
         key = "".join(rnd.choice(LETTERS) for _ in range(rnd.randint(1, 12)))
@@ -255,6 +255,50 @@ def prop(rnd):
         if any(w.startswith("Parse stopped") for w in d.get("warnings", [])): return "pcap: " + d["warnings"][-1][:120]
         if not all(x["level"] in ("high", "medium", "low") and x["fix"] for x in d.get("findings", [])): return "pcap finding shape"
         json.dumps(d)
+    elif k == 12:      # YARA: string searches agree with a byte-by-byte count; random rules never crash the engine
+        data = bytes(rnd.choice(b"abcAB\x00 .xyz") for _ in range(rnd.randint(0, 160)))
+        lit = bytes(rnd.choice(b"abAB\x00x") for _ in range(rnd.randint(1, 4)))
+        esc = "".join("\\x%02x" % c for c in lit)
+        hexs = " ".join("%02X" % c for c in lit)
+        rx = "".join("\\x%02x" % c for c in lit)
+        count = lambda hay, ndl: sum(1 for i in range(len(hay)) if hay.startswith(ndl, i))
+        wide = b"".join(bytes((c, 0)) for c in lit)
+        want = (count(data, lit), count(data.lower(), lit.lower()), count(data, wide), count(data, lit), count(data, lit))
+        rules = ('rule t0 { strings: $a = "%s" condition: #a == %d }' % (esc, want[0]) +
+                 ' rule t1 { strings: $a = "%s" nocase condition: #a == %d }' % (esc, want[1]) +
+                 ' rule t2 { strings: $a = "%s" wide condition: #a == %d }' % (esc, want[2]) +
+                 ' rule t3 { strings: $a = { %s } condition: #a == %d }' % (hexs, want[3]) +
+                 ' rule t4 { strings: $a = /%s/ condition: #a == %d }' % (rx, want[4]))
+        r = dork.yara_scan(rules, data)
+        if r.get("errors") or r["match_count"] != 5:
+            return "yara count: %r in %r → %r" % (lit, data[:60], [x["matched"] for x in r.get("rules", [])] or r)
+        atoms = ("true", "false", "$a", "#a > 1", "filesize > 3", "$a at 0", "any of them", "$b", "#b == 0",
+                 "for any i in (1..#a) : (@a[i] >= 0)", "for all of them : ($ in (0..filesize))", "1 of ($a, $b)")
+
+        def ex(d):
+            if d <= 0 or rnd.random() < 0.3: return rnd.choice(atoms)
+            c = rnd.randrange(3)
+            if c == 0: return "(" + ex(d - 1) + rnd.choice((" and ", " or ")) + ex(d - 1) + ")"
+            if c == 1: return "not " + ex(d - 1)
+            return "(" + ex(d - 1) + ")"
+        e = ex(4)
+        rr = ('rule ok { strings: $a = "%s" $b = "q" condition: ((%s) or not (%s)) and (any of them or true) }' % (esc, e, e) +
+              ' rule no { strings: $a = "%s" $b = "q" condition: ((%s) and not (%s)) and (any of them or true) }' % (esc, e, e))
+        r = dork.yara_scan(rr, data)
+        if r.get("errors") or [x["matched"] for x in r["rules"]] != [True, False]:
+            return "yara excluded middle: %s → %r" % (e, r.get("errors") or [x["matched"] for x in r["rules"]])
+        pieces = ("rule ", "r1 ", "r2 ", "{ ", "} ", "strings: ", "$a ", "$b ", "= ", '"abc" ', "{ 61 ?? [1-2] 63 } ", "/a.c/ ",
+                  "/[a-", "condition: ", "and ", "or ", "not ", "#a ", "@a[1] ", "!a ", "of ", "them ", "for ", "all ", "any ",
+                  "in ", "( ", ") ", ".. ", "1 ", "0x10 ", "-1 ", "filesize ", "uint8(0) ", "== ", "< ", "+ ", "* ", "\\ ",
+                  "% ", 'import "pe" ', 'import "math" ', "pe.sections[0].name ", "math.entropy(0,filesize) ", "true ",
+                  "false ", "private ", "global ", "nocase ", "wide ", "xor ", "base64 ", "fullword ", ": ", ", ", "[ ", "] ",
+                  "i ", "\n", "1.5 ", '"\\x', "/* ", "*/ ", "// ", "matches ", "contains ", "defined ", "$ ", "# ", "@ ")
+        junk = "".join(rnd.choice(pieces) for _ in range(rnd.randint(0, 30)))
+        r = dork.yara_scan(junk, data, timeout=5)
+        json.dumps(r)
+        if "error" not in r and r["match_count"] != sum(1 for x in r["rules"] if x["matched"] and not x["private"]):
+            return "yara match_count"
+        if not all(set(x) == {"rule", "error"} for x in r.get("errors", [])): return "yara error shape"
     else:
         data = bytes(rnd.randrange(256) for _ in range(rnd.randint(0, 3000)))
         if rnd.random() < 0.5: data = rnd.choice((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF89a", b"%PDF-1.4")) + data

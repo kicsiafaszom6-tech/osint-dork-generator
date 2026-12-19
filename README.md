@@ -86,6 +86,25 @@ python3 dork.py --help   # all options
 | `--doctor` | 72 | **system health / doctor**: a self-test of all 8 external sources (DNS, fallback DNS, crt.sh, Cert Spotter, Wayback, RDAP, HIBP, GitHub) and the internal functions, with automatic repair (`--no-fix`: check only). Exit code: 2 if something is not working |
 | `--totp-setup` | – | the two-factor login key for the web interface (see below) |
 
+
+### Forensics (DFIR)
+
+These read a file you give them; nothing is uploaded and none of them opens a network connection.
+
+| Option | What it does |
+|---|---|
+| `--yara <rules.yar> <file> [-d name=value]` | **YARA scanner**, written from scratch in Python following libyara 4.5: text, hex and regex strings with every modifier (`nocase`, `wide`, `ascii`, `fullword`, `private`, `xor`, `base64`, `base64wide`), the whole condition language (counts, offsets, lengths, `at`/`in`, `N of`, `for … of`, loops, rule sets, undefined values), private and global rules, tags and meta, external variables (`-d`, like `yara -d`), and the `pe`, `elf`, `math`, `hash`, `string`, `time` and `console` modules. Errors name the rule and the line, warnings the rule. Checked against YARA's own test files: 862 of the 878 rule tests it can run (98%), all math and string tests, 72 of 77 pe tests, 30 of 31 elf tests. Not supported: the `dotnet`, `magic`, `cuckoo`, `macho`, `dex` and `lnk` modules, Authenticode signature fields, `elf.telfhash()`, `include`, and scanning process memory; regular expressions run on Python's `re`, so it is much slower than YARA itself. Exit code: 2 if a rule matched |
+| `--pe <file>` | Windows EXE/DLL static analysis: headers, sections with entropy, imports, imphash, ASLR/DEP/CFG flags |
+| `--lnk <file>` | Windows shortcut: target, arguments, timestamps, machine id, flags |
+| `--pcap <file>` | pcap/pcapng capture: hosts, conversations, DNS answers, TLS (SNI, certificate, JA3/JA3S/JA4), HTTP downloads with their type and hash, service banners, DHCP, beaconing, scans, ARP. It does not dissect every protocol the way Wireshark does and does not carve files |
+| `--doc <file>` | PDF and Office documents: macros, auto-run, JavaScript, DDE, external links |
+| `--sqlite <file>` | SQLite: schema, browser history and cookie artifacts, row preview |
+| `--regf <hive>` | Windows registry hive: decoded artifacts (USB devices, ShimCache, UserAssist, SAM, autostart …) and suspicious settings |
+| `--evtx <file>` | Windows Event Log: decodes the EVTX records and flags notable security events |
+| `--psdeobf <text\|->` | PowerShell deobfuscation: Base64/`-enc`, Gzip, string concatenation, `[char]`, backticks |
+| `--weblog <file>` | Apache/Nginx access log: attacks (SQLi, XSS, path traversal), busiest IPs |
+| `--hunt <indicator>` | Sigma, KQL and SPL hunting queries for one indicator |
+
 Examples:
 
 ```bash
@@ -106,6 +125,7 @@ python3 dork.py --puzzle "Uryyb jbeyq"                     # -> ROT13: Hello wor
 python3 dork.py --puzzle - < secret.txt --key cicada
 python3 dork.py --runes "A WARNING BELIEVE NOTHING"         # runes + prime sum
 python3 dork.py --stego suspicious-image.png
+python3 dork.py --yara rules.yar sample.bin -d filename=sample.bin
 python3 dork.py --emailcheck someone@example.com
 python3 dork.py --doctor
 ```

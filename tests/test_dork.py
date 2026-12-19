@@ -2372,11 +2372,16 @@ class TestRegf(unittest.TestCase):
 class TestYara(unittest.TestCase):
     DATA = b"MZ\x90\x00 this file mentions PowerShell and \xde\xad\x00\x00\xbe\xef and http://10.0.0.1/c2"
 
-    def _res(self, rules, data=None):
-        return dork.yara_scan(rules, self.DATA if data is None else data)
+    def _res(self, rules, data=None, **kw):
+        return dork.yara_scan(rules, self.DATA if data is None else data, **kw)
+
+    def _m(self, rules, data=None, **kw):
+        r = self._res(rules, data, **kw)
+        self.assertEqual(r.get("errors"), [], r)
+        return r["match_count"]
 
     def test_text_hex_regex_and(self):
-        rules = r'''
+        rules = r"""
 rule Combo {
   strings:
     $a = "powershell" nocase
@@ -2384,45 +2389,157 @@ rule Combo {
     $re = /https?:\/\/[0-9.]+\/c2/
   condition:
     $a and $hex and $re
-}'''
+}"""
         rr = self._res(rules)["rules"][0]
         self.assertTrue(rr["matched"])
         self.assertEqual({s["id"] for s in rr["strings"]}, {"a", "hex", "re"})
+        a = [s for s in rr["strings"] if s["id"] == "a"][0]
+        self.assertEqual((a["offsets"], a["lengths"], a["first"]["text"]), (["0x18"], [10], "PowerShell"))
 
     def test_of_them_and_counts(self):
-        rules = '''
+        rules = """
 rule Nof {
   strings:
     $x = "powershell" nocase
     $y = "absent-string"
     $z = "MZ"
   condition:
-    2 of them
-}'''
-        self.assertTrue(self._res(rules)["rules"][0]["matched"])
+    2 of them and #z == 1 and none of ($y)
+}"""
+        self.assertEqual(self._m(rules), 1)
+        self.assertEqual(self._m('rule p { strings: $a = "s" condition: 50% of them and #a in (0..22) == 2 }'), 1)
 
     def test_uint_and_filesize(self):
-        rules = "rule MZ { condition: uint16(0) == 0x5A4D and filesize > 10 }"
-        self.assertTrue(self._res(rules)["rules"][0]["matched"])
-        rules2 = "rule Big { condition: filesize > 10MB }"
-        self.assertFalse(self._res(rules2)["rules"][0]["matched"])
+        self.assertEqual(self._m("rule MZ { condition: uint16(0) == 0x5A4D and filesize > 10 }"), 1)
+        self.assertEqual(self._m("rule Big { condition: filesize > 10MB }"), 0)
+        self.assertEqual(self._m("rule BE { condition: uint16be(0) == 0x4D5A and int8(2) == -112 }"), 1)
 
     def test_wide_and_fullword(self):
         data = b"\x00" + "SECRET".encode("utf-16-le") + b" wordboundary "
-        rules = 'rule W { strings: $w = "SECRET" wide condition: $w }'
-        self.assertTrue(self._res(rules, data)["rules"][0]["matched"])
-        # fullword: "boundary" is a full word, "bound" is not
-        self.assertTrue(self._res('rule F { strings: $f = "wordboundary" fullword condition: $f }', data)["rules"][0]["matched"])
-        self.assertFalse(self._res('rule F { strings: $f = "word" fullword condition: $f }', data)["rules"][0]["matched"])
+        self.assertEqual(self._m('rule W { strings: $w = "SECRET" wide condition: $w }', data), 1)
+        self.assertEqual(self._m('rule F { strings: $f = "wordboundary" fullword condition: $f }', data), 1)
+        self.assertEqual(self._m('rule F { strings: $f = "word" fullword condition: $f }', data), 0)
 
-    def test_unsupported_feature_reported(self):
+    def test_positional_operators(self):
+        r = 'rule p { strings: $a = "PowerShell" condition: $a at 24 and @a[1] == 24 and !a[1] == 10 and $a in (20..30) }'
+        self.assertEqual(self._m(r), 1)
+        self.assertEqual(self._m('rule p { strings: $a = "PowerShell" condition: $a at 23 }'), 0)
+
+    def test_loops_and_undefined(self):
+        d = b"abc abc abc"
+        self.assertEqual(self._m('rule l { strings: $a = "abc" condition: for all i in (1..#a) : (@a[i] % 4 == 0) }', d), 1)
+        self.assertEqual(self._m('rule l { strings: $a = "abc" condition: for any i in (1..3) : (uint8(@a[i] + 1) == 0x62) }', d), 1)
+        # a loop with no iterations is false; an undefined value is not true and not false
+        self.assertEqual(self._m('rule l { strings: $a = "zzz" condition: for all i in (1..#a) : (true) }', d), 0)
+        self.assertEqual(self._m("rule u { condition: not defined uint32(100) and ((uint8(500) == 0) or true) }", d), 1)
+        self.assertEqual(self._m("rule u { condition: not (uint8(500) == 0) }", d), 0)     # not undefined = undefined
+        self.assertEqual(self._m('rule s { strings: $a = "abc" condition: for 2 of ($a) : ($ at 0) or for all of them : (# == 3) }', d), 1)
+
+    def test_xor_and_base64(self):
+        import base64
+        secret = b"http://evil.example/payload"
+        data = b"junk" + bytes(c ^ 0x5A for c in secret) + b"junk" + base64.b64encode(b"xx" + secret + b"yy")
+        self.assertEqual(self._m('rule x { strings: $s = "evil.example" xor condition: $s }', data), 1)
+        self.assertEqual(self._m('rule x { strings: $s = "evil.example" xor(0x01-0x10) condition: $s }', data), 0)
+        self.assertEqual(self._m('rule b { strings: $s = "evil.example/payload" base64 condition: $s }', data), 1)
+
+    def test_rule_references_private_and_global(self):
+        rules = """
+private rule IsMZ { condition: uint16(0) == 0x5A4D }
+rule UsesIt : tag1 tag2 { meta: author = "x" score = 7 condition: IsMZ and 1 of (IsM*) }
+"""
+        r = self._res(rules)
+        self.assertEqual(r["match_count"], 1)                   # the private rule is not counted
+        self.assertEqual(r["rules"][1]["tags"], ["tag1", "tag2"])
+        self.assertEqual(r["rules"][1]["meta"], [["author", "x"], ["score", 7]])
+        g = self._res("global rule G { condition: filesize > 1MB } rule R { condition: true }")
+        self.assertEqual(g["match_count"], 0)                   # a failed global rule switches the others off
+
+    def test_externals(self):
+        rules = 'rule e { condition: fname iendswith ".EXE" and size_limit > 10 and is_mail and ratio > 0.5 }'
+        ext = {"fname": "invoice.exe", "size_limit": 20, "is_mail": True, "ratio": 0.75}
+        self.assertEqual(self._m(rules, externals=ext), 1)
+        self.assertEqual(dork.yara_parse_externals(["a=1", "b=true", "c=0x10", "d=1.5", 'e="x y"', "f=text"]),
+                         ({"a": 1, "b": True, "c": 16, "d": 1.5, "e": "x y", "f": "text"}, []))
+        self.assertTrue(dork.yara_parse_externals(["novalue"])[1])
+
+    def test_modules_hash_math_pe(self):
+        import hashlib
+        data = TestPE.make_pe()
+        md5 = hashlib.md5(data).hexdigest()
+        rules = """
+import "pe"
+import "hash"
+import "math"
+rule M {
+  condition:
+    pe.is_pe and pe.number_of_sections == 1 and pe.sections[0].name == ".text" and
+    pe.imports("kernel32.dll", "ExitProcess") and pe.imphash() == "f9ade0aa18f660a34a4fa23392e21838" and
+    pe.machine == pe.MACHINE_I386 and not pe.is_dll() and
+    hash.md5(0, filesize) == "%s" and math.entropy(0, filesize) < 8.0
+}""" % md5
+        self.assertEqual(self._m(rules, data), 1)
+        # on a file that is not a PE every pe value is undefined, so the rule is simply false
+        self.assertEqual(self._m('import "pe" rule p { condition: pe.number_of_sections > 0 }', b"not a pe"), 0)
+
+    def test_errors_and_warnings(self):
         r = self._res("rule PE { condition: pe.number_of_sections > 2 }")
-        self.assertEqual(r["rules"], [])
-        self.assertEqual(len(r["errors"]), 1)
-        self.assertIn("unsupported", r["errors"][0]["error"])
+        self.assertIn("No rule compiled", r["error"])
+        self.assertIn('import "pe"', r["errors"][0]["error"])
+        r = self._res('rule ok { condition: true }\nrule bad {\n condition: foo }\nrule ok2 { condition: true }')
+        self.assertEqual(r["match_count"], 2)                   # one bad rule does not stop the others
+        self.assertEqual(r["errors"][0]["rule"], "bad")
+        self.assertIn("line 3", r["errors"][0]["error"])
+        self.assertIn('undefined identifier "foo"', r["errors"][0]["error"])
+        r = self._res('rule w { strings: $a = "x" condition: 0 of them }')
+        self.assertTrue(any("none" in w for w in r["warnings"]))
+        for bad in ('rule u { strings: $a = "x" $b = "y" condition: $a }',          # unreferenced string
+                    "rule o { condition: 0x7FFFFFFFFFFFFFFF + 1 > 0 }",            # constant overflow
+                    "rule r { strings: $a = /(|abc)ef/ condition: $a }",           # empty alternative
+                    "rule r { strings: $a = /((((((((a){4}){4}){4}){4}){4}){4}){4}){4}/ condition: $a }",
+                    "rule d { condition: true } rule d { condition: true }"):
+            self.assertTrue(self._res(bad)["errors"], bad)
+
+    def test_regex_semantics(self):
+        self.assertEqual(self._m(r"rule r { strings: $a = /\babc/ wide condition: $a }",
+                                 b"x\x00a\x00b\x00c\x00"), 0)              # libyara's wide \b
+        self.assertEqual(self._m(r"rule r { strings: $a = /\babc/ wide condition: $a }",
+                                 b" \x00a\x00b\x00c\x00"), 1)
+        self.assertEqual(self._m(r"rule r { strings: $a = /[\w-z]+q/ condition: $a }", b"wxyzq"), 1)
+        self.assertEqual(self._m(r"rule r { strings: $a = /((((a{0}){4}){4}){4})b/ condition: $a }", b"b"), 1)
+        self.assertEqual(self._m(r'rule m { condition: "Hello" matches /^hel+o$/i }'), 1)
+
+    def test_libyara_test_vectors(self):
+        # (rule, data, rules expected to match) — taken from YARA's tests/test-rules.c
+        cases = [
+            ("rule test { condition: 2 + 3 * 2 == 8 and 7 \\ 2 == 3 and -7 % 3 == -1 }", None, 1),
+            ("rule test { condition: 1 << 64 == 0 and 0x10 >> 4 == 1 and ~0 == -1 }", None, 1),
+            ("rule test { condition: 1.5 + 1 == 2.5 and 1 \\ 2.0 == 0.5 }", None, 1),
+            ('rule test { condition: "abc" contains "b" and "abc" iendswith "BC" and "ab" iequals "AB" }', None, 1),
+            ('rule test { strings: $a = "ssi" condition: #a == 2 }', b"mississippi", 1),
+            ('rule test { strings: $a = "ssi" condition: @a[2] == 5 }', b"mississippi", 1),
+            ('rule test { strings: $a = { 6D [1-3] 73 } condition: !a == 3 }', b"mississippi", 1),
+            ('rule test { strings: $a = { 69 ( 73 | 70 ) } condition: #a == 3 }', b"mississippi", 1),
+            ('rule test { strings: $a = /s{2}i/ condition: $a at 2 }', b"mississippi", 1),
+            ("rule test { condition: for any i in (1, 2, 3) : (i == 2) }", None, 1),
+            ("rule test { condition: for 3 i in (1..5) : (i > 2) }", None, 1),
+            ("rule test { condition: for all i in (1..3) : (for any j in (i..3) : (j == 3)) }", None, 1),
+            ("rule a { condition: true } rule b { condition: 1 of (a) }", None, 2),
+            ("rule a { condition: false } rule b { condition: none of (a) }", None, 1),
+            ("rule a1 { condition: true } rule a2 { condition: false } rule b { condition: 50% of (a*) }", None, 2),
+            ("rule test { condition: uint32(0) == 0x6D6D7564 }", None, 1),      # "dummy"
+            ("rule test { condition: not defined uint8(99) and (uint8(99) == 0 or true) }", None, 1),
+            ("rule test { condition: not uint8(99) == 0 }", None, 0),
+        ]
+        for rule, data, want in cases:
+            with self.subTest(rule=rule):
+                self.assertEqual(self._m(rule, b"dummy" if data is None else data), want)
 
     def test_no_rules(self):
-        self.assertIn("error", self._res("this is not a rule"))
+        self.assertIn("No rules found", self._res("")["error"])
+        r = self._res("this is not a rule")
+        self.assertIn("No rule compiled", r["error"])
+        self.assertIn('found "this"', r["errors"][0]["error"])
 
     def test_route_post_framed(self):
         import json as _json, struct
@@ -2432,11 +2549,36 @@ rule Nof {
         self.assertEqual(st, 200)
         self.assertEqual(_json.loads(resp)["match_count"], 1)
 
+    def test_route_post_externals(self):
+        import json as _json, struct
+        rules = b'rule E { condition: tag == "abc" and n == 3 }'
+        body = struct.pack("<I", len(rules)) + rules + self.DATA
+        st, ct, resp, _ = dork.web_route_post("/api/yara?d=tag%3Dabc&d=n%3D3", body)
+        self.assertEqual((st, _json.loads(resp)["match_count"]), (200, 1))
+        st, ct, resp, _ = dork.web_route_post("/api/yara?d=broken", body)
+        self.assertEqual(st, 400)
+
     def test_route_post_no_rules(self):
         import json as _json, struct
         st, ct, resp, _ = dork.web_route_post("/api/yara", struct.pack("<I", 0) + b"somefiledata")
         self.assertEqual(st, 400)
         self.assertIn("error", _json.loads(resp))
+
+    def test_cli_exit_codes(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            rp, fp = os.path.join(td, "r.yar"), os.path.join(td, "f.bin")
+            with open(rp, "w") as fh:
+                fh.write('rule t { condition: uint16(0) == 0x5A4D and flag }')
+            with open(fp, "wb") as fh:
+                fh.write(self.DATA)
+            rcs = []
+            for argv in (["--yara", rp, fp, "-d", "flag=true"], ["--yara", rp, fp, "-dflag=false"], ["--yara", rp]):
+                buf = io.StringIO()
+                with mock.patch.object(sys, "argv", ["dork.py"] + argv), redirect_stdout(buf), redirect_stderr(io.StringIO()):
+                    rcs.append(dork.cli_main())
+                dork.CLI_MODE = False
+            self.assertEqual(rcs, [2, 0, 1])
 
 
 def _build_evtx_fixture():

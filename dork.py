@@ -764,11 +764,11 @@ def action_help():
         ("--weblog <access.log|->", "Apache/Nginx access log: attacks (SQLi, XSS, traversal), top IPs"),
         ("--pe <file.exe|.dll|->", "PE static analysis: headers, sections+entropy, imports, imphash, flags"),
         ("--lnk <shortcut.lnk|->", "Windows .lnk: target, arguments, timestamps, machine id, flags"),
-        ("--pcap <capture.pcap|->", "pcap/pcapng: conversations, protocols, DNS queries, HTTP hosts"),
+        ("--pcap <capture.pcap|->", "pcap/pcapng: hosts, conversations, DNS, TLS (JA3/JA4), HTTP downloads, beaconing, scans"),
         ("--doc <file.pdf|.docx|->", "PDF/Office static analysis: macros, auto-run, JavaScript, DDE"),
         ("--sqlite <file.db|->", "SQLite: schema, browser-history/cookie artifacts, row preview"),
         ("--regf <hive|->", "Windows registry hive: keys, values, persistence/execution artifacts"),
-        ("--yara <rules.yar> <file>", "YARA-lite: match a file against YARA rules (strings + subset of conditions)"),
+        ("--yara <rules.yar> <file> [-d name=value]", "YARA: match a file against YARA rules (full rule language; pe, elf, math, hash, string, time, console modules)"),
         ("--evtx <log.evtx|->", "Windows Event Log: decode EVTX records, flag notable security events"),
         ("--defang / --refang", "defang / refang indicators"),
         ("--ip <address|CIDR>", "IP type, network math, recon links"),
@@ -5725,324 +5725,3927 @@ class YaraError(Exception):
     pass
 
 
-def _yara_hex_to_regex(hexbody):
-    import re
-    s = re.sub(r"\s+", "", hexbody)
-    i, out = 0, []
-    while i < len(s):
-        ch = s[i]
-        if ch == "?":
-            out.append(b"."); i += 1
-            if i < len(s) and s[i] == "?": i += 1
-            continue
-        if ch == "[":
-            j = s.find("]", i)
-            if j < 0: raise YaraError("unterminated jump [ in hex string")
-            m = re.fullmatch(r"(\d+)(-(\d*))?", s[i + 1:j])
-            if not m: raise YaraError(f"bad hex jump [{s[i+1:j]}]")
-            lo = int(m.group(1))
-            rng = "{%d}" % lo if m.group(2) is None else ("{%d,}" % lo if m.group(3) == "" else "{%d,%d}" % (lo, int(m.group(3))))
-            out.append(b"(?s:.)" + rng.encode()); i = j + 1
-            continue
-        if ch in "()|":
-            out.append(ch.encode()); i += 1
-            continue
-        if i + 1 >= len(s): raise YaraError("odd hex nibble in hex string")
-        hi, lo = s[i], s[i + 1]; i += 2
-        if hi == "?" and lo == "?":
-            out.append(b".")
-        elif hi == "?":
-            vals = [k * 16 + int(lo, 16) for k in range(16)]
-            out.append(b"[" + b"".join(re.escape(bytes([v])) for v in vals) + b"]")
-        elif lo == "?":
-            base = int(hi, 16) * 16
-            out.append(b"[" + re.escape(bytes([base])) + b"-" + re.escape(bytes([base + 15])) + b"]")
-        else:
-            out.append(re.escape(bytes([int(hi + lo, 16)])))
+# ── YARA engine ──────────────────────────────────────────────────────────────
+# Written from scratch (no libyara, no yara-python). It implements the YARA rule
+# language — text, hex and regex strings with the nocase / wide / ascii /
+# fullword / private / xor / base64 / base64wide modifiers; every condition
+# operator, for-loops, string and rule sets, the positional operators (@ ! at in),
+# rule references, private and global rules — and the pe, elf, math, hash,
+# string, time and console modules. Semantics follow libyara 4.5: undefined
+# values, loops with zero iterations are false, C-style 64-bit integer maths.
+# Regular expressions run on Python's engine (same syntax, translated).
+
+import struct as _ys
+import hashlib as _yh
+import math as _ym
+import zlib as _yz
+import bisect as _yb
+import time as _yt
+import operator as _yop
+
+
+class _YaraStop(Exception):
+    """The scan time budget ran out."""
+
+
+class _YUndefined:
+    __slots__ = ()
+
+    def __repr__(self):
+        return "undefined"
+
+    def __bool__(self):
+        return False
+
+
+_YU = _YUndefined()
+_YMASK = 0xFFFFFFFFFFFFFFFF
+_YARA_MAX_MATCHES = 1000000
+_YARA_RE_MAX_RANGE = 32767
+_YARA_MAX_LOOP_NESTING = 4
+
+_YARA_KEYWORDS = frozenset((
+    "all and any ascii at base64 base64wide condition contains defined endswith entrypoint false "
+    "filesize for fullword global icontains iendswith iequals import in include int16 int16be int32 "
+    "int32be int8 int8be istartswith matches meta nocase none not of or private rule startswith "
+    "strings them true uint16 uint16be uint32 uint32be uint8 uint8be wide xor").split())
+_YARA_INT_FUNCS = {"uint8": ("<B", 1), "uint16": ("<H", 2), "uint32": ("<I", 4),
+                   "int8": ("<b", 1), "int16": ("<h", 2), "int32": ("<i", 4),
+                   "uint8be": (">B", 1), "uint16be": (">H", 2), "uint32be": (">I", 4),
+                   "int8be": (">b", 1), "int16be": (">h", 2), "int32be": (">i", 4)}
+_YARA_STR_MODS = ("nocase", "wide", "ascii", "fullword", "private", "xor", "base64", "base64wide")
+_YARA_STR_OPS = ("contains", "icontains", "startswith", "istartswith", "endswith", "iendswith", "iequals")
+_YARA_B64_STD = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+_YARA_TYPE_NAMES = {"i": "integer", "f": "float", "s": "string", "b": "boolean", "r": "regexp"}
+
+
+def _yi64(v):
+    v &= _YMASK
+    return v - 0x10000000000000000 if v & 0x8000000000000000 else v
+
+
+def _yara_md5(b):
     try:
-        return re.compile(b"".join(out), re.DOTALL)
-    except re.error as e:
-        raise YaraError(f"invalid hex pattern: {e}")
+        return _yh.md5(b, usedforsecurity=False)
+    except TypeError:                                   # Python < 3.9
+        return _yh.md5(b)
 
 
-def _yara_unescape(s):
-    out, i = [], 0
-    while i < len(s):
-        c = s[i]
-        if c == "\\" and i + 1 < len(s):
-            n = s[i + 1]
-            if n == "x" and i + 4 <= len(s):
-                try:
-                    out.append(chr(int(s[i + 2:i + 4], 16))); i += 4; continue
-                except ValueError:
-                    pass
-            out.append({"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "0": "\0"}.get(n, n))
-            i += 2; continue
-        out.append(c); i += 1
-    return "".join(out)
+def _yara_wide(b):
+    return b.decode("latin-1").encode("utf-16-le")
 
 
-def _yara_text_variants(text, mods):
-    variants = []
-    if "ascii" in mods or "wide" not in mods:
-        variants.append(text.encode("latin-1", "replace"))
-    if "wide" in mods:
-        variants.append(text.encode("utf-16-le", "replace"))
-    return variants
+# ── lexer ────────────────────────────────────────────────────────────────────
+_YARA_NUM_RE = re.compile(r"0x[0-9a-fA-F]+|0o[0-7]+|[0-9]+\.[0-9]+|[0-9]+(?:KB|MB)?")
+_YARA_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_YARA_SIGIL_RE = re.compile(r"[A-Za-z0-9_]*")
+_YARA_HEX2_RE = re.compile(r"[0-9a-fA-F]{2}")
+_YARA_STR_ESC = {"n": b"\n", "t": b"\t", "r": b"\r", '"': b'"', "\\": b"\\"}
+_YARA_TWO_OPS = ("..", "==", "!=", "<=", ">=", "<<", ">>")
+_YARA_ONE_OPS = frozenset("<>+-*\\%&|^~()[]{},:=.")
 
 
-def _yara_fullword(data, start, length):
-    def alnum(b): return (0x30 <= b <= 0x39) or (0x41 <= b <= 0x5A) or (0x61 <= b <= 0x7A) or b == 0x5F
-    before = data[start - 1] if start > 0 else None
-    after = data[start + length] if start + length < len(data) else None
-    return not (before is not None and alnum(before)) and not (after is not None and alnum(after))
-
-
-def _yara_find_text(data, text, mods):
-    offs, nocase, fullword = [], "nocase" in mods, "fullword" in mods
-    hay = data.lower() if nocase else data
-    for pat in _yara_text_variants(text, mods):
-        needle = pat.lower() if nocase else pat
-        if not needle: continue
-        start = 0
-        while len(offs) < 2000:
-            k = hay.find(needle, start)
-            if k < 0: break
-            if not fullword or _yara_fullword(data, k, len(needle)):
-                offs.append(k)
-            start = k + 1
-    return sorted(set(offs))
-
-
-def _yara_find_regex(data, pattern, mods):
-    import re
-    flags = re.DOTALL | (re.IGNORECASE if "nocase" in mods else 0)
-    try:
-        rx = re.compile(pattern.encode("latin-1", "replace"), flags)
-    except re.error as e:
-        raise YaraError(f"invalid regex /{pattern}/: {e}")
-    return [m.start() for m in list(rx.finditer(data))[:2000]]
-
-
-_YARA_STR_LINE = __import__("re").compile(r'\$([A-Za-z0-9_]+)\s*=\s*(.+)')
-
-
-def _yara_parse_strings(block):
-    import re
-    strings = {}
-    for raw in block.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("//"): continue
-        m = _YARA_STR_LINE.match(line)
-        if not m: continue
-        sid, rest = m.group(1), re.sub(r"\s*//.*$", "", m.group(2).strip()).strip()
-        if rest.startswith('"'):
-            end = rest.rfind('"')
-            strings[sid] = ("text", _yara_unescape(rest[1:end]), rest[end + 1:].split())
-        elif rest.startswith("{"):
-            strings[sid] = ("hex", _yara_hex_to_regex(rest[1:rest.rfind("}")]), [])
-        elif rest.startswith("/"):
-            end = rest.rfind("/")
-            mods = rest[end + 1:].split()
-            strings[sid] = ("regex", rest[1:end], ["nocase"] if "i" in mods else [])
-        else:
-            raise YaraError(f"unrecognised string definition for ${sid}")
-    return strings
-
-
-def _yara_scan_strings(data, strings):
-    matches = {}
-    for sid, (kind, body, mods) in strings.items():
-        if kind == "text": matches[sid] = _yara_find_text(data, body, mods)
-        elif kind == "hex": matches[sid] = [m.start() for m in list(body.finditer(data))[:2000]]
-        else: matches[sid] = _yara_find_regex(data, body, mods)
-    return matches
-
-
-_YARA_TOKEN = __import__("re").compile(
-    r"\s*(\(|\)|<=|>=|==|!=|<|>|\band\b|\bor\b|\bnot\b|\ball\b|\bany\b|\bof\b|\bthem\b|"
-    r"\bfilesize\b|\btrue\b|\bfalse\b|uint8|uint16|uint32|#[A-Za-z0-9_]+|"
-    r"\$[A-Za-z0-9_]*\*?|0x[0-9A-Fa-f]+|\d+\s*(?:KB|MB)?|,|\*)")
-
-
-def _yara_tokenize(cond):
-    for bad in ("pe.", "elf.", "math.", "hash.", "cuckoo.", "dotnet.", " for ", " at ", " in ", "@", "!", ".."):
-        if bad in " " + cond + " ":
-            raise YaraError(f"unsupported condition feature '{bad.strip()}' — YARA-lite covers string ids, "
-                            f"#count, of/them, filesize, uint8/16/32 and boolean logic")
-    toks, pos = [], 0
-    while pos < len(cond):
-        if cond[pos].isspace(): pos += 1; continue
-        m = _YARA_TOKEN.match(cond, pos)
-        if not m: raise YaraError(f"cannot parse condition near: {cond[pos:pos+20]!r}")
-        toks.append(m.group(1).strip()); pos = m.end()
+def _yara_lex(src):
+    """Tokens are (kind, value, position). Kinds: ID KW STR RE HEX INT FLT SID SIDW
+    SCNT SOFF SLEN OP ERR EOF. A lexing problem becomes an ERR token so that the
+    parser can blame the rule it sits in and carry on with the next rule."""
+    toks, i, n = [], 0, len(src)
+    add = toks.append
+    while i < n:
+        c = src[i]
+        if c in " \t\r\n\f\v":
+            i += 1
+            continue
+        if c == "/":
+            if src.startswith("//", i):
+                j = src.find("\n", i)
+                i = n if j < 0 else j + 1
+                continue
+            if src.startswith("/*", i):
+                j = src.find("*/", i + 2)
+                if j < 0:
+                    add(("ERR", "unterminated comment", i))
+                    break
+                i = j + 2
+                continue
+            j, buf = i + 1, []
+            while j < n and src[j] not in "/\n":
+                if src[j] == "\\" and j + 1 < n and src[j + 1] != "\n":
+                    buf.append("/" if src[j + 1] == "/" else src[j:j + 2])
+                    j += 2
+                else:
+                    buf.append(src[j])
+                    j += 1
+            if j >= n or src[j] != "/":
+                add(("ERR", "missing terminating / for regular expression", i))
+                i = j
+                continue
+            k = j + 1
+            if k < n and src[k] == "i":
+                k += 1
+            if k < n and src[k] == "s":
+                k += 1
+            add(("ERR", "empty regular expression", i) if not buf else ("RE", ("".join(buf), src[j + 1:k]), i))
+            i = k
+            continue
+        if c == '"':
+            j, out, bad = i + 1, bytearray(), None
+            while j < n and src[j] != '"' and src[j] != "\n":
+                ch = src[j]
+                if ch == "\\":
+                    e = src[j + 1] if j + 1 < n else ""
+                    if e in _YARA_STR_ESC and e:
+                        out += _YARA_STR_ESC[e]
+                        j += 2
+                        continue
+                    if e == "x" and _YARA_HEX2_RE.fullmatch(src[j + 2:j + 4]):
+                        out.append(int(src[j + 2:j + 4], 16))
+                        j += 4
+                        continue
+                    bad = bad or "illegal escape sequence in string"
+                    j += 2
+                    continue
+                out += _yara_enc(ch)
+                j += 1
+            if j >= n or src[j] != '"':
+                add(("ERR", "unterminated string", i))
+                i = j
+                continue
+            add(("ERR", bad, i) if bad else ("STR", bytes(out), i))
+            i = j + 1
+            continue
+        if c == "{" and toks and toks[-1][0] == "OP" and toks[-1][1] == "=":
+            j, buf = i + 1, []
+            while j < n and src[j] != "}":
+                if src.startswith("//", j):
+                    k = src.find("\n", j)
+                    j = n if k < 0 else k
+                    continue
+                if src.startswith("/*", j):
+                    k = src.find("*/", j + 2)
+                    if k < 0:
+                        j = n
+                        break
+                    j = k + 2
+                    buf.append(" ")
+                    continue
+                buf.append(src[j])
+                j += 1
+            if j >= n:
+                add(("ERR", "unterminated hex string", i))
+                break
+            add(("HEX", "".join(buf), i))
+            i = j + 1
+            continue
+        if "0" <= c <= "9":
+            m = _YARA_NUM_RE.match(src, i)
+            t = m.group(0)
+            i = m.end()
+            if "." in t:
+                add(("FLT", float(t), m.start()) if len(t) < 400 else ("ERR", "number too long", m.start()))
+                continue
+            digits = t[2:] if t[:2] in ("0x", "0o") else t.rstrip("KMB")
+            if len(digits) > 22:
+                add(("ERR", "integer overflow", m.start()))
+                continue
+            if t[:2] == "0x":
+                v = int(digits, 16)
+            elif t[:2] == "0o":
+                v = int(digits, 8)
+            else:
+                v = int(digits) * (1024 if t.endswith("KB") else 1048576 if t.endswith("MB") else 1)
+            add(("INT", v, m.start()) if v <= 0x7FFFFFFFFFFFFFFF else ("ERR", "integer overflow", m.start()))
+            continue
+        if c == "_" or "a" <= c <= "z" or "A" <= c <= "Z":
+            m = _YARA_IDENT_RE.match(src, i)
+            w = m.group(0)
+            add(("KW" if w in _YARA_KEYWORDS else "ID", w, i))
+            i = m.end()
+            continue
+        if c in "$#@!":
+            if c == "!" and src.startswith("!=", i):
+                add(("OP", "!=", i))
+                i += 2
+                continue
+            m = _YARA_SIGIL_RE.match(src, i + 1)
+            j = m.end()
+            if c == "$" and j < n and src[j] == "*":
+                add(("SIDW", m.group(0), i))
+                i = j + 1
+                continue
+            add(({"$": "SID", "#": "SCNT", "@": "SOFF", "!": "SLEN"}[c], m.group(0), i))
+            i = j
+            continue
+        two = src[i:i + 2]
+        if two in _YARA_TWO_OPS:
+            add(("OP", two, i))
+            i += 2
+            continue
+        if c in _YARA_ONE_OPS:
+            add(("OP", c, i))
+            i += 1
+            continue
+        add(("ERR", "unexpected character %r" % c, i))
+        i += 1
+    toks.append(("EOF", None, n))
     return toks
 
 
-class _YaraCond:
-    def __init__(self, toks, ctx): self.toks, self.i, self.ctx = toks, 0, ctx
-    def peek(self): return self.toks[self.i] if self.i < len(self.toks) else None
-    def next(self):
-        t = self.peek(); self.i += 1; return t
-
-    def parse(self):
-        v = self.or_expr()
-        if self.i != len(self.toks): raise YaraError(f"trailing tokens in condition: {self.toks[self.i:]}")
-        return v
-
-    def or_expr(self):
-        v = self.and_expr()
-        while self.peek() == "or": self.next(); v = self.and_expr() or v
-        return v
-
-    def and_expr(self):
-        v = self.not_expr()
-        while self.peek() == "and": self.next(); r = self.not_expr(); v = v and r
-        return v
-
-    def not_expr(self):
-        if self.peek() == "not": self.next(); return not self.not_expr()
-        return self.primary()
-
-    def _set_ids(self):
-        t = self.next()
-        if t == "them": return list(self.ctx["strings"].keys())
-        if t == "(":
-            ids = []
-            while True:
-                item = self.next()
-                if item is None: raise YaraError("unterminated set in condition")
-                ids.extend(self._expand(item))
-                nx = self.next()
-                if nx == ")": break
-                if nx != ",": raise YaraError("expected , or ) in set")
-            return ids
-        raise YaraError("expected 'them' or '(' after 'of'")
-
-    def _expand(self, item):
-        if not item.startswith("$"): raise YaraError(f"expected string id in set, got {item!r}")
-        body = item[1:]
-        if body.endswith("*"):
-            pre = body[:-1]
-            return [s for s in self.ctx["strings"] if s.startswith(pre)]
-        return [body]
-
-    def _count(self, ids): return sum(1 for s in ids if self.ctx["matches"].get(s))
-
-    def primary(self):
-        t = self.peek()
-        if t == "(":
-            self.next(); v = self.or_expr()
-            if self.next() != ")": raise YaraError("missing )")
-            return v
-        if t in ("all", "any"):
-            kw = self.next()
-            if self.next() != "of": raise YaraError("expected 'of'")
-            ids = self._set_ids(); n = self._count(ids)
-            return (n == len(ids) and len(ids) > 0) if kw == "all" else (n >= 1)
-        if t == "filesize":
-            self.next(); op = self.next(); return self._cmp(self.ctx["filesize"], op, self._num(self.next()))
-        if t in ("uint8", "uint16", "uint32"):
-            self.next()
-            if self.next() != "(": raise YaraError("expected ( after uint")
-            off = self._num(self.next())
-            if self.next() != ")": raise YaraError("expected ) after uint offset")
-            op = self.next(); num = self._num(self.next())
-            size = {"uint8": 1, "uint16": 2, "uint32": 4}[t]; data = self.ctx["data"]
-            val = int.from_bytes(data[off:off + size], "little") if 0 <= off and off + size <= len(data) else -1
-            return self._cmp(val, op, num)
-        if t == "true": self.next(); return True
-        if t == "false": self.next(); return False
-        if t and t.startswith("#"):
-            self.next(); op = self.next()
-            return self._cmp(len(self.ctx["matches"].get(t[1:], [])), op, self._num(self.next()))
-        if t and t.startswith("$"):
-            self.next(); return bool(self.ctx["matches"].get(t[1:]))
-        if t and t.isdigit():
-            kw = self.next()
-            if self.next() != "of": raise YaraError("expected 'of' after number")
-            return self._count(self._set_ids()) >= int(kw)
-        if t is None: raise YaraError("the condition is incomplete: it ends where a value or a string such as $a is expected")
-        raise YaraError(f"unexpected token in condition: {t!r}")
-
-    def _num(self, t):
-        if t is None: raise YaraError("expected a number")
-        t = t.strip(); mult = 1
-        if t.endswith("KB"): mult, t = 1024, t[:-2].strip()
-        elif t.endswith("MB"): mult, t = 1024 * 1024, t[:-2].strip()
-        if t.lower().startswith("0x"): return int(t, 16) * mult
-        if not t.isdigit(): raise YaraError(f"expected number, got {t!r}")
-        return int(t) * mult
-
-    def _cmp(self, a, op, b):
-        return {"<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b, "==": a == b, "!=": a != b}[op]
+# ── regular expressions: YARA syntax → libyara's AST → Python's re ───────────
+# The pattern is lexed and parsed with the rules of libyara's re_lexer.l and
+# re_grammar.y, so the same patterns are accepted and refused. libyara's code
+# generator is then replayed to count code bytes and split instructions, which
+# gives its "too large" and "too complex" errors. Finally the AST is written as
+# an equivalent pattern for Python's re module, which does the matching.
+_YRE_HEX = frozenset(b"0123456789abcdefABCDEF")
+_YRE_ESCV = {0x6E: 10, 0x74: 9, 0x72: 13, 0x66: 12, 0x61: 7}
+_YRE_RANGE_RE = re.compile(rb"\{([0-9]*) *, *([0-9]*)\}|\{([0-9]+)\}")
+_YRE_SPECIAL = frozenset(b"()|$.^+*?")
+_YRE_PERL = {0x77: "word", 0x57: "nword", 0x73: "space", 0x53: "nspace", 0x64: "digit", 0x44: "ndigit",
+             0x62: "wb", 0x42: "nwb"}
+_YRE_PY = {"word": "\\w", "nword": "\\W", "space": "\\s", "nspace": "\\S", "digit": "\\d", "ndigit": "\\D",
+           "any": "."}
+_YRE_ALL = (1 << 256) - 1
+_YRE_MAX_DEPTH = 150            # group nesting this engine translates (libyara stops at 2000 groups)
+_YRE_W = "[0-9A-Za-z_]\\x00"    # a word character in a wide string
+_YRE_WB_WIDE = "(?:(?<=%s)(?!%s)|(?<!%s)(?=%s))" % ((_YRE_W,) * 4)
+_YRE_NWB_WIDE = "(?:(?<=%s)(?=%s)|(?<!%s)(?!%s))" % ((_YRE_W,) * 4)
 
 
-_YARA_RULE_RE = __import__("re").compile(r"rule\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^\{]+)?\{", __import__("re").M)
+def _yre_bits(chars):
+    b = 0
+    for c in chars:
+        b |= 1 << c
+    return b
 
 
-def _yara_split_rules(text):
-    rules = []
-    for m in _YARA_RULE_RE.finditer(text):
-        depth, i = 0, m.end() - 1
-        while i < len(text):
-            if text[i] == "{": depth += 1
-            elif text[i] == "}":
-                depth -= 1
-                if depth == 0: break
+_YRE_WORD = _yre_bits(b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_")
+_YRE_SPACE = _yre_bits(b"\t\n\x0b\x0c\r ")
+_YRE_DIGIT = _yre_bits(b"0123456789")
+_YRE_CLASS_ESC = {0x77: _YRE_WORD, 0x57: _YRE_ALL & ~_YRE_WORD, 0x73: _YRE_SPACE,
+                  0x53: _YRE_ALL & ~_YRE_SPACE, 0x64: _YRE_DIGIT, 0x44: _YRE_ALL & ~_YRE_DIGIT}
+
+
+def _yara_enc(s):
+    """Rule text → bytes. Text decoded with errors="surrogateescape" gets its bytes back."""
+    try:
+        return s.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        return s.encode("utf-8", "replace")
+
+
+def _yre_num(s):
+    return int(s) if len(s) <= 18 else 10 ** 18
+
+
+def _yre_esc(p, j):
+    """libyara's read_escaped_char: p[j] follows a backslash → (byte, next index) or None."""
+    if j >= len(p) or p[j] == 0:
+        return None
+    c = p[j]
+    if c == 0x78:                                                    # \xHH
+        h = p[j + 1:j + 3]
+        if len(h) < 2 or h[0] not in _YRE_HEX or h[1] not in _YRE_HEX:
+            return None
+        return int(h, 16), j + 3
+    return _YRE_ESCV.get(c, c), j + 1
+
+
+def _yre_class(p, i):
+    """A character class at p[i] == "[" → ((bitmap, negated), next index)."""
+    n, j = len(p), i + 1
+    neg = j < n and p[j] == 0x5E
+    if neg:
+        j += 1
+    bits = 0
+    if j < n and p[j] == 0x5D:                                       # "[]…" and "[^]…" hold a ]
+        bits |= 1 << 0x5D
+        j += 1
+    while True:
+        if j >= n:
+            raise YaraError("missing terminating ] for character class")
+        c = p[j]
+        if c == 0x5D:
+            return (bits, neg), j + 1
+        lo = end = None                                               # a range "a-z", "\x41-\x5a", "\.-a"
+        if c == 0x5C:
+            if (j + 5 < n and p[j + 1] == 0x78 and p[j + 2] in _YRE_HEX and p[j + 3] in _YRE_HEX
+                    and p[j + 4] == 0x2D and p[j + 5] != 0x5D):
+                lo, end, k = int(p[j + 2:j + 4], 16), p[j + 5], j + 6
+            elif j + 3 < n and p[j + 1] != 0x0A and p[j + 2] == 0x2D and p[j + 3] != 0x5D:
+                if p[j + 1] == 0x78:
+                    raise YaraError("illegal escape sequence")
+                lo, end, k = _YRE_ESCV.get(p[j + 1], p[j + 1]), p[j + 3], j + 4
+        elif j + 2 < n and p[j + 1] == 0x2D and p[j + 2] != 0x5D:
+            lo, end, k = c, p[j + 2], j + 3
+        if lo is not None:
+            if end == 0x5C:
+                r = _yre_esc(p, k)
+                if r is None:
+                    raise YaraError("illegal escape sequence")
+                end, k = r
+            if end < lo:
+                raise YaraError("bad character range")
+            bits |= ((1 << (end + 1)) - 1) ^ ((1 << lo) - 1)
+            j = k
+            continue
+        if c == 0x5C:
+            d = p[j + 1] if j + 1 < n else -1
+            if d in _YRE_CLASS_ESC:
+                bits |= _YRE_CLASS_ESC[d]
+                j += 2
+                continue
+            r = _yre_esc(p, j + 1)
+            if r is None:
+                raise YaraError("illegal escape sequence")
+            bits |= 1 << r[0]
+            j = r[1]
+            continue
+        if c != 0x0A:                                                 # (libyara's lexer skips a newline)
+            if not 32 <= c < 127:
+                raise YaraError("non-ascii character in a character class")
+            bits |= 1 << c
+        j += 1
+
+
+def _yre_lex(p):
+    """Pattern bytes → tokens (kind, value): c (a byte), cls, rng, the escapes in
+    _YRE_PERL by name, and the operators ( ) | $ . ^ + * ? as themselves."""
+    toks, i, n = [], 0, len(p)
+    while i < n:
+        c = p[i]
+        if c == 0x7B:
+            m = _YRE_RANGE_RE.match(p, i)
+            if m:
+                g1, g2, g3 = m.groups()
+                if g3 is not None:
+                    lo = hi = _yre_num(g3)
+                else:
+                    lo = _yre_num(g1) if g1 else 0
+                    hi = _yre_num(g2) if g2 else _YARA_RE_MAX_RANGE
+                if hi > _YARA_RE_MAX_RANGE:
+                    raise YaraError("repeat interval too large")
+                if hi < lo:
+                    raise YaraError("bad repeat interval")
+                toks.append(("rng", (lo, hi)))
+                i = m.end()
+                continue
+        elif c == 0x5B:
+            cls, i = _yre_class(p, i)
+            toks.append(("cls", cls))
+            continue
+        elif c == 0x5C:
+            d = p[i + 1] if i + 1 < n else -1
+            if d in _YRE_PERL:
+                toks.append((_YRE_PERL[d], None))
+                i += 2
+                continue
+            if 0x30 <= d <= 0x39:
+                raise YaraError("backreferences are not allowed")
+            r = _yre_esc(p, i + 1)
+            if r is None:
+                raise YaraError("illegal escape sequence")
+            toks.append(("c", r[0]))
+            i = r[1]
+            continue
+        elif c in _YRE_SPECIAL:
+            toks.append((chr(c), None))
             i += 1
-        rules.append((m.group(1), text[m.end():i]))
-    return rules
+            continue
+        toks.append(("c", c))
+        i += 1
+    return toks
 
 
-def yara_scan(rule_text: str, data: bytes) -> dict:
-    """YARA-lite: match a file against a subset of YARA — text/hex/regex strings
-    (nocase, wide, ascii, fullword; hex wildcards and [n-m] jumps) and conditions
-    with string ids, #count, of/them, filesize, uint8/16/32 and boolean logic.
-    Rules using unsupported features (modules, loops, positional ops) are reported."""
-    import re, hashlib
-    out = {"size": len(data), "rules": [], "errors": []}
-    rules = _yara_split_rules(rule_text)
-    if not rules:
-        return {"error": "No rules found. Expected: rule name { strings: ... condition: ... }"}
-    for name, body in rules:
-        try:
-            cond_m = re.search(r"\bcondition\s*:\s*(.+?)\s*$", body, re.S)
-            if not cond_m: raise YaraError("no condition section")
-            str_m = re.search(r"\bstrings\s*:\s*(.*?)\bcondition\s*:", body, re.S)
-            strings = _yara_parse_strings(str_m.group(1)) if str_m else {}
-            matches = _yara_scan_strings(data, strings)
-            cond = re.sub(r"//.*", "", cond_m.group(1)).strip()
-            matched = _YaraCond(_yara_tokenize(cond),
-                                {"strings": strings, "matches": matches, "filesize": len(data), "data": data}).parse()
-            hits = [{"id": sid, "count": len(offs), "offsets": [hex(o) for o in offs[:10]]}
-                    for sid, offs in matches.items() if offs]
-            out["rules"].append({"rule": name, "matched": bool(matched), "strings": hits})
-        except YaraError as e:
-            out["errors"].append({"rule": name, "error": str(e)})
-        except Exception as e:
-            out["errors"].append({"rule": name, "error": f"{type(e).__name__}: {e}"})
-    out["match_count"] = sum(1 for r in out["rules"] if r["matched"])
-    out["sha256"] = hashlib.sha256(data).hexdigest()
+def _yre_parse(toks):
+    """libyara's re_grammar.y without recursion → (AST, used greedy, used lazy). Nodes:
+    (lit b) (any) (cls bits neg) (word) … (wb) (nwb) (start) (end) (empty) (cat [..])
+    (alt a b) (star x greedy) (plus x greedy) (range x lo hi greedy) (rany lo hi greedy)."""
+    stack, alts, cur = [], [], []        # cur: [(node, "s" single | "r" repeat | "a" assertion)]
+    events = 0                           # groups + alternations; libyara refuses more than 2001
+    greedy = lazy = False
+
+    def close(alts, cur):
+        if cur:
+            branches = alts + [("cat", [x[0] for x in cur])]
+        elif alts:
+            branches = alts + [("empty",)]
+        else:
+            raise YaraError("syntax error in regular expression: empty pattern or group")
+        node = branches[0]
+        for b in branches[1:]:
+            node = ("alt", node, b)
+        return node, len(branches) - 1
+
+    i, n = 0, len(toks)
+    while i < n:
+        k, v = toks[i]
+        if k == "(":
+            stack.append((alts, cur))
+            if len(stack) > _YRE_MAX_DEPTH:
+                raise YaraError("regular expression nests groups more than %d deep, which this engine "
+                                "does not translate" % _YRE_MAX_DEPTH)
+            alts, cur = [], []
+        elif k == ")":
+            if not stack:
+                raise YaraError('syntax error in regular expression: unexpected ")"')
+            node, nalt = close(alts, cur)
+            events += 1 + nalt
+            alts, cur = stack.pop()
+            cur.append((node, "s"))
+        elif k == "|":
+            if not alts and not cur:
+                raise YaraError('syntax error in regular expression: nothing before "|"')
+            alts.append(("cat", [x[0] for x in cur]) if cur else ("empty",))
+            cur = []
+        elif k in ("*", "+", "?", "rng"):
+            if not cur or cur[-1][1] != "s":
+                raise YaraError('syntax error in regular expression: nothing to repeat before "%s"'
+                                % ("{%d,%d}" % v if k == "rng" else k))
+            lz = i + 1 < n and toks[i + 1][0] == "?"
+            x = cur[-1][0]
+            if k == "*":
+                q = ("star", x, not lz)
+            elif k == "+":
+                q = ("plus", x, not lz)
+            else:
+                lo, hi = (0, 1) if k == "?" else v
+                q = ("rany", lo, hi, not lz) if x[0] == "any" else ("range", x, lo, hi, not lz)
+            if lz:
+                lazy = True
+            else:
+                greedy = True
+            cur[-1] = (q, "r")
+            i += 2 if lz else 1
+            continue
+        elif k in ("wb", "nwb"):
+            cur.append(((k,), "a"))
+        elif k == "^":
+            cur.append((("start",), "a"))
+        elif k == "$":
+            cur.append((("end",), "a"))
+        elif k == "c":
+            cur.append((("lit", v), "s"))
+        elif k == "cls":
+            cur.append((("cls", v[0], v[1]), "s"))
+        elif k == ".":
+            cur.append((("any",), "s"))
+        else:
+            cur.append(((k,), "s"))
+        i += 1
+    if stack:
+        raise YaraError("missing ) in regular expression")
+    root, nalt = close(alts, cur)
+    events += nalt
+    if events > 2001:
+        raise YaraError("regular expression is too complex")
+    return root, greedy, lazy
+
+
+_YRE_SIZE = {"lit": 2, "nlit": 2, "mlit": 3, "nmlit": 3, "cls": 34, "rany": 5, "any": 1, "word": 1,
+             "nword": 1, "space": 1, "nspace": 1, "digit": 1, "ndigit": 1, "wb": 1, "nwb": 1, "start": 1,
+             "end": 1}
+
+
+def _yre_check_size(root, backwards=False):
+    """Replay libyara's _yr_re_emit, counting code bytes and split instructions, to
+    raise the errors libyara raises (RE_MAX_CODE_SIZE 32768, RE_MAX_SPLIT_ID 128)."""
+    st = [0, 0]
+
+    def too_large():
+        raise YaraError("regular expression is too large")
+
+    def split():
+        if st[1] == 128:
+            raise YaraError("regular expression is too complex")
+        st[1] += 1
+        st[0] += 4
+
+    def emit(node):                              # → True if it emitted an instruction
+        if st[0] > 32768:
+            too_large()
+        t = node[0]
+        if t in _YRE_SIZE:
+            st[0] += _YRE_SIZE[t]
+            return True
+        if t == "empty":
+            return False
+        if t == "cat":
+            r = False
+            for ch in (reversed(node[1]) if backwards else node[1]):
+                r = emit(ch) or r
+            return r
+        if t == "plus":
+            s0 = st[0]
+            if not emit(node[1]):
+                return False
+            if st[0] - s0 > 32768:
+                too_large()
+            split()
+            return True
+        if t == "star":
+            s0 = st[0]
+            split()
+            emit(node[1])
+            if st[0] - s0 > 32768:
+                too_large()
+            st[0] += 3
+            if st[0] - s0 > 32767:
+                too_large()
+            return True
+        if t == "alt":
+            s0 = st[0]
+            split()
+            emit(node[1])
+            st[0] += 3
+            j0 = st[0] - 3
+            if st[0] - s0 > 32767:
+                too_large()
+            emit(node[2])
+            if st[0] - j0 > 32767:
+                too_large()
+            return True
+        ch, lo, hi = node[1], node[2], node[3]                     # range
+        r = False
+        if lo > 0:
+            r = emit(ch)
+            if not r:
+                return False
+        if hi > lo + 1 or hi > 2:
+            st[0] += 9
+            emit(ch)
+            st[0] += 9
+            r = True
+        if hi > lo:
+            b0 = st[0]
+            split()
+            r = True
+        if hi > lo or hi > 1:
+            r = emit(ch) or r
+        if hi > lo and st[0] - b0 > 32767:
+            too_large()
+        return r
+
+    emit(root)
+
+
+def _yre_zero_width(node):
+    """True if the node can only match the empty string (assertions included)."""
+    t = node[0]
+    if t in ("wb", "nwb", "start", "end", "empty"):
+        return True
+    if t == "cat":
+        return all(_yre_zero_width(c) for c in node[1])
+    if t == "alt":
+        return _yre_zero_width(node[1]) and _yre_zero_width(node[2])
+    if t in ("star", "plus"):
+        return _yre_zero_width(node[1])
+    if t == "range":
+        return node[3] == 0 or _yre_zero_width(node[1])
+    if t == "rany":
+        return node[2] == 0
+    return False
+
+
+def _yre_class_py(bits, neg):
+    if bits == 0:
+        return "[\\x00-\\xff]" if neg else "[^\\x00-\\xff]"
+    out, c = [], 0
+    while c < 256:
+        if bits >> c & 1:
+            d = c
+            while d < 255 and bits >> (d + 1) & 1:
+                d += 1
+            out.append("\\x%02x" % c if c == d else "\\x%02x-\\x%02x" % (c, d))
+            c = d + 1
+        else:
+            c += 1
+    return "[" + ("^" if neg else "") + "".join(out) + "]"
+
+
+def _yre_py(node, wide):
+    """AST → Python pattern text. wide: every character is followed by a 0x00 byte, and
+    \\b / \\B look at whole two-byte characters, as libyara does for wide strings."""
+    t = node[0]
+    if t == "lit":
+        a = "\\x%02x" % node[1]
+    elif t == "cls":
+        a = _yre_class_py(node[1], node[2])
+    else:
+        a = _YRE_PY.get(t)
+    if a is not None:
+        return "(?:%s\\x00)" % a if wide else a
+    if t == "wb":
+        return _YRE_WB_WIDE if wide else "\\b"
+    if t == "nwb":
+        return _YRE_NWB_WIDE if wide else "\\B"
+    if t == "start":
+        return "^"
+    if t == "end":
+        return "\\Z"
+    if t == "empty":
+        return ""
+    if t == "cat":
+        return "".join(_yre_py(c, wide) for c in node[1])
+    if t == "alt":
+        branches, x = [], node
+        while x[0] == "alt":
+            branches.append(x[2])
+            x = x[1]
+        branches.append(x)
+        return "(?:" + "|".join(_yre_py(b, wide) for b in reversed(branches)) + ")"
+    if t == "rany":
+        lo, hi, g = node[1], node[2], node[3]
+        if hi == 0:
+            return ""
+        inner = "(?:.\\x00)" if wide else "."
+        q = "{%d,%d}" % (lo, hi)
+    else:
+        x = node[1]
+        if t == "range" and node[3] == 0:
+            return ""
+        if _yre_zero_width(x):           # an assertion repeated: it holds once or is optional
+            must = t == "plus" or (t == "range" and node[2] > 0)
+            return _yre_py(x, wide) if must else ""
+        inner = _yre_py(x, wide)
+        if not (x[0] in ("lit", "cls", "any") or x[0] in _YRE_PY) or wide:
+            inner = "(?:" + inner + ")"
+        q = "*" if t == "star" else "+" if t == "plus" else "{%d,%d}" % (node[2], node[3])
+        g = node[-1]
+    return inner + q + ("" if g else "?")
+
+
+def _yre_unbounded_dot(node):
+    """libyara warns about .*, .+ and .{x,} in strings."""
+    t = node[0]
+    if t in ("star", "plus"):
+        return node[1][0] == "any" or _yre_unbounded_dot(node[1])
+    if t == "rany":
+        return node[2] == _YARA_RE_MAX_RANGE
+    if t == "cat":
+        return any(_yre_unbounded_dot(c) for c in node[1])
+    if t == "alt":
+        return _yre_unbounded_dot(node[1]) or _yre_unbounded_dot(node[2])
+    if t == "range":
+        return _yre_unbounded_dot(node[1])
+    return False
+
+
+def _yara_re_ast(pat, for_string=False):
+    """Parse and check a YARA regular expression → AST (YaraError like libyara's)."""
+    root, greedy, lazy = _yre_parse(_yre_lex(_yara_enc(pat)))
+    if for_string and greedy and lazy:
+        raise YaraError("greedy and ungreedy quantifiers can't be mixed in a regular expression")
+    _yre_check_size(root)
+    if for_string:
+        _yre_check_size(root, True)
+    return root
+
+
+def _yara_re_build(root, flags="", nocase=False, wide=False):
+    f = re.DOTALL if "s" in flags else 0
+    if "i" in flags or nocase:
+        f |= re.IGNORECASE
+    try:
+        return re.compile(_yre_py(root, wide).encode("latin-1"), f)
+    except (re.error, OverflowError, RecursionError, ValueError) as e:
+        raise YaraError("this engine cannot translate the regular expression: %s" % e)
+
+
+def _yara_re_compile(pat, flags="", nocase=False, wide=False):
+    return _yara_re_build(_yara_re_ast(pat), flags, nocase, wide)
+
+
+# ── hex strings ──────────────────────────────────────────────────────────────
+_YARA_HEXD = "0123456789abcdefABCDEF"
+_YARA_JUMP_RE = re.compile(r"([0-9]*)(-?)([0-9]*)")
+
+
+def _yara_hex_lex(body):
+    toks, i, n = [], 0, len(body)
+    while i < n:
+        c = body[i]
+        if c in " \t\r\n":
+            i += 1
+            continue
+        if c in "()|":
+            toks.append((c, None))
+            i += 1
+            continue
+        if c == "[":
+            j = body.find("]", i)
+            if j < 0:
+                raise YaraError("unterminated jump in hex string")
+            inner = "".join(body[i + 1:j].split())
+            m = _YARA_JUMP_RE.fullmatch(inner)
+            if not m or (not m.group(1) and inner != "-"):
+                raise YaraError("invalid character in hex string jump")
+            a, dash, b = m.groups()
+            if max(len(a), len(b)) > 10 or (a and int(a) > 0x7FFFFFFF) or (b and int(b) > 0x7FFFFFFF):
+                raise YaraError("jump length too large")
+            if not dash:
+                toks.append(("jump", ("fixed", int(a), int(a))))
+            elif b:
+                toks.append(("jump", ("range", int(a), int(b))))
+            else:
+                toks.append(("jump", ("open", int(a) if a else 0, None)))
+            i = j + 1
+            continue
+        neg = c == "~"
+        if neg:
+            i += 1
+        pair = body[i:i + 2]
+        if len(pair) == 2 and all(ch in _YARA_HEXD or ch == "?" for ch in pair):
+            if neg and pair == "??":
+                raise YaraError("invalid not operator (~) in hex string")
+            toks.append(("byte", (pair.lower(), neg)))
+            i += 2
+            continue
+        if neg:
+            raise YaraError("invalid not operator (~) in hex string")
+        if c in _YARA_HEXD:
+            raise YaraError("uneven number of digits in hex string")
+        raise YaraError("invalid character %r in hex string" % c)
+    return toks
+
+
+def _yara_hex_byte(pair, neg):
+    a, b = pair
+    if a == "?" and b == "?":
+        return "."
+    if a != "?" and b != "?":
+        return ("[^\\x%s]" % pair) if neg else ("\\x" + pair)
+    if b == "?":
+        return "[%s\\x%s0-\\x%sf]" % ("^" if neg else "", a, a)
+    return "[%s%s]" % ("^" if neg else "", "".join("\\x%x%s" % (k, b) for k in range(16)))
+
+
+def _yara_hex_to_py(body):
+    toks = _yara_hex_lex(body)
+    pos = [0]
+
+    def peek():
+        return toks[pos[0]] if pos[0] < len(toks) else (None, None)
+
+    def seq(inside_or):
+        items = []
+        while True:
+            k, v = peek()
+            if k == "byte":
+                pos[0] += 1
+                items.append(("t", _yara_hex_byte(*v)))
+            elif k == "(":
+                pos[0] += 1
+                alts = [seq(True)]
+                while peek()[0] == "|":
+                    pos[0] += 1
+                    alts.append(seq(True))
+                if peek()[0] != ")":
+                    raise YaraError("missing ) in hex string alternation")
+                pos[0] += 1
+                items.append(("t", "(?:" + "|".join(alts) + ")"))
+            elif k == "jump":
+                pos[0] += 1
+                kind, lo, hi = v
+                if kind == "fixed":
+                    if lo <= 0:
+                        raise YaraError("invalid jump length")
+                    if inside_or and lo > 200:
+                        raise YaraError("jumps over 200 bytes are not allowed inside alternation (|)")
+                    items.append(("j", "." if lo == 1 else ".{%d}" % lo))
+                elif kind == "range":
+                    if lo > hi:
+                        raise YaraError("invalid jump range")
+                    if inside_or and hi > 200:
+                        raise YaraError("jumps over 200 bytes are not allowed inside alternation (|)")
+                    items.append(("j", ".{%d,%d}?" % (lo, hi)))
+                else:
+                    if inside_or:
+                        raise YaraError("unbounded jumps are not allowed inside alternation (|)")
+                    items.append(("j", ".{%d,}?" % lo if lo else ".*?"))
+            else:
+                break
+        if not items:
+            raise YaraError("empty hex string or alternative")
+        if items[0][0] == "j" or items[-1][0] == "j":
+            raise YaraError("a hex string cannot start or end with a jump")
+        return "".join(r for _, r in items)
+
+    py = seq(False)
+    if pos[0] != len(toks):
+        raise YaraError("unexpected %r in hex string" % (toks[pos[0]][0],))
+    try:
+        return re.compile(py.encode("latin-1"), re.DOTALL)
+    except (re.error, OverflowError, RecursionError, ValueError) as e:
+        raise YaraError("invalid hex string: %s" % e)
+
+
+# ── string definitions → searchers ───────────────────────────────────────────
+def _yara_b64_variants(s, alphabet, wide_out):
+    """YARA's base64 modifier: the three encodings of s (one per alignment inside a
+    larger plaintext), with the characters that depend on unknown neighbours cut."""
+    import base64
+    table = bytes.maketrans(_YARA_B64_STD, alphabet)
+    out = []
+    for i in range(3):
+        if i == 1 and len(s) == 1:
+            continue
+        src = b"A" * i + s
+        enc = base64.b64encode(src).translate(table)
+        pad = (3 - len(src) % 3) % 3
+        lead = i + 1 if i else 0
+        trail = pad + 1 if pad else 0
+        sub = enc[lead:len(enc) - trail]
+        out.append(_yara_wide(sub) if wide_out else sub)
     return out
 
 
-def action_yara(rule_text: str, data: bytes):
+def _yara_compile_string(kind, value, mods):
+    """→ list of searchers: ("lit", bytes, wide) | ("re", compiled, wide) |
+    ("xor", bytes, lo, hi, wide)."""
+    wide = "wide" in mods
+    ascii_ = "ascii" in mods or not wide
+    if kind == "hex":
+        return [("re", _yara_hex_to_py(value), False)]
+    if kind == "regex":
+        pat, flags = value
+        root = _yara_re_ast(pat, True)
+        out = []
+        if ascii_:
+            out.append(("re", _yara_re_build(root, flags, "nocase" in mods, False), False))
+        if wide:
+            out.append(("re", _yara_re_build(root, flags, "nocase" in mods, True), True))
+        return out
+    if not value:
+        raise YaraError("empty string")
+    forms = ([(value, False)] if ascii_ else []) + ([(_yara_wide(value), True)] if wide else [])
+    if "base64" in mods or "base64wide" in mods:
+        out = []
+        bases = ([_yara_wide(value)] if wide else []) + ([value] if ascii_ else [])
+        for b in bases:
+            for key, w in (("base64", False), ("base64wide", True)):
+                if key in mods:
+                    out += [("lit", v, w) for v in _yara_b64_variants(b, mods[key], w)]
+        return out
+    if "xor" in mods:
+        lo, hi = mods["xor"]
+        return [("xor", f, lo, hi, w) for f, w in forms]
+    if "nocase" in mods:
+        return [("re", re.compile(re.escape(f), re.IGNORECASE), w) for f, w in forms]
+    return [("lit", f, w) for f, w in forms]
+
+
+def _yara_isalnum(c):
+    return 48 <= c <= 57 or 65 <= c <= 90 or 97 <= c <= 122
+
+
+def _yara_fullword(data, s, ln, wide):
+    n = len(data)
+    if wide:
+        if s >= 2 and data[s - 1] == 0 and _yara_isalnum(data[s - 2]):
+            return False
+        if s + ln + 1 < n and data[s + ln + 1] == 0 and _yara_isalnum(data[s + ln]):
+            return False
+    else:
+        if s >= 1 and _yara_isalnum(data[s - 1]):
+            return False
+        if s + ln < n and _yara_isalnum(data[s + ln]):
+            return False
+    return True
+
+
+def _yara_xor_diff(data):
+    """d[0] = data[0], d[i] = data[i] ^ data[i-1]: single-byte XOR cancels out in
+    neighbouring differences, so one search finds the string under every key."""
+    n = len(data)
+    out = bytearray(n)
+    step = 1 << 22
+    for a in range(0, n, step):
+        b = min(n, a + step)
+        if a == 0:
+            x = int.from_bytes(data[0:b], "big")
+            out[0:b] = (x ^ (x >> 8)).to_bytes(b, "big")
+        else:
+            x = int.from_bytes(data[a - 1:b], "big")
+            out[a:b] = (x ^ (x >> 8)).to_bytes(b - a + 1, "big")[1:]
+    return bytes(out)
+
+
+def _yara_search(st, ctx):
+    """All matches of one string as a sorted list of (offset, length)."""
+    data = ctx.data
+    found = {}
+    fw = st["fullword"]
+    cap = _YARA_MAX_MATCHES
+    tick = 0
+    for sr in st["searchers"]:
+        if len(found) >= cap:
+            break
+        kind = sr[0]
+        if kind == "lit":
+            pat, wide = sr[1], sr[2]
+            ln = len(pat)
+            pos = data.find(pat)
+            while pos >= 0:
+                if not fw or _yara_fullword(data, pos, ln, wide):
+                    if pos not in found:
+                        found[pos] = ln
+                        if len(found) >= cap:
+                            break
+                tick += 1
+                if not tick & 4095:
+                    ctx.check()
+                pos = data.find(pat, pos + 1)
+        elif kind == "re":
+            rx, wide = sr[1], sr[2]
+            end = len(data)
+            m = rx.search(data)
+            while m:
+                s, e = m.span()
+                if s >= end:
+                    break
+                if not fw or _yara_fullword(data, s, e - s, wide):
+                    if s not in found:
+                        found[s] = e - s
+                        if len(found) >= cap:
+                            break
+                tick += 1
+                if not tick & 1023:
+                    ctx.check()
+                m = rx.search(data, s + 1)
+        else:
+            pat, lo, hi, wide = sr[1], sr[2], sr[3], sr[4]
+            ln = len(pat)
+            if ln == 1:
+                for key in range(lo, hi + 1):
+                    b = bytes((pat[0] ^ key,))
+                    pos = data.find(b)
+                    while pos >= 0 and len(found) < cap:
+                        if (not fw or _yara_fullword(data, pos, 1, wide)) and pos not in found:
+                            found[pos] = 1
+                        tick += 1
+                        if not tick & 4095:
+                            ctx.check()
+                        pos = data.find(b, pos + 1)
+                continue
+            diff = ctx.xor_diff()
+            pd = bytes(pat[k] ^ pat[k - 1] for k in range(1, ln))
+            p0 = pat[0]
+            q = diff.find(pd, 1)
+            while q >= 0:
+                s = q - 1
+                if lo <= (data[s] ^ p0) <= hi and (not fw or _yara_fullword(data, s, ln, wide)):
+                    if s not in found:
+                        found[s] = ln
+                        if len(found) >= cap:
+                            break
+                tick += 1
+                if not tick & 4095:
+                    ctx.check()
+                q = diff.find(pd, q + 1)
+    offs = sorted(found)
+    if len(offs) >= cap:
+        ctx.warn('string $%s in rule "%s" reached %d matches; further matches are ignored (as YARA does)'
+                 % (st["id"], st["rule"], cap))
+        offs = offs[:cap]
+    return offs, [found[o] for o in offs]
+
+
+# ── parser ───────────────────────────────────────────────────────────────────
+def _yara_tdesc(t):
+    k, v = t[0], t[1]
+    if k == "EOF":
+        return "end of input"
+    if k in ("ID", "KW", "OP"):
+        return '"%s"' % v
+    if k == "STR":
+        return "a text string"
+    if k == "RE":
+        return "a regular expression"
+    if k == "HEX":
+        return "a hex string"
+    if k in ("INT", "FLT"):
+        return "the number %s" % v
+    if k in ("SID", "SIDW"):
+        return '"$%s%s"' % (v, "*" if k == "SIDW" else "")
+    if k == "SCNT":
+        return '"#%s"' % v
+    if k == "SOFF":
+        return '"@%s"' % v
+    if k == "SLEN":
+        return '"!%s"' % v
+    return repr(v)
+
+
+class _YaraParser:
+    def __init__(self, src, externals=None):
+        self.src = src
+        self.toks = _yara_lex(src)
+        self.i = 0
+        self.imports = []
+        self.rules = []
+        self.rule_index = {}
+        self.externals = externals or {}
+        self.wildcards = set()
+        self.errors = []
+        self.warnings = []
+        self.cur = None
+        self.loops = []
+
+    # token helpers
+    def peek(self, k=0):
+        return self.toks[min(self.i + k, len(self.toks) - 1)]
+
+    def next(self):
+        t = self.toks[self.i]
+        if t[0] != "EOF":
+            self.i += 1
+        if t[0] == "ERR":
+            self.err(t[1], t)
+        return t
+
+    def line(self, pos):
+        return self.src.count("\n", 0, pos) + 1
+
+    def err(self, msg, tok=None):
+        tok = tok or self.peek()
+        raise YaraError("line %d: %s" % (self.line(tok[2]), msg))
+
+    def warn(self, msg):
+        name = self.cur["name"] if self.cur else None
+        m = ('rule "%s": %s' % (name, msg)) if name else msg
+        if m not in self.warnings and len(self.warnings) < 200:
+            self.warnings.append(m)
+
+    def is_op(self, op, k=0):
+        t = self.peek(k)
+        return t[0] == "OP" and t[1] == op
+
+    def is_kw(self, kw, k=0):
+        t = self.peek(k)
+        return t[0] == "KW" and t[1] == kw
+
+    def expect_op(self, op):
+        t = self.peek()
+        if t[0] == "ERR":
+            self.next()
+        if not (t[0] == "OP" and t[1] == op):
+            self.err('expected "%s" but found %s' % (op, _yara_tdesc(t)), t)
+        return self.next()
+
+    def expect_kw(self, kw):
+        t = self.peek()
+        if t[0] == "ERR":
+            self.next()
+        if not (t[0] == "KW" and t[1] == kw):
+            self.err('expected "%s" but found %s' % (kw, _yara_tdesc(t)), t)
+        return self.next()
+
+    # top level
+    def rule_name_ahead(self):
+        k = 0
+        while self.peek(k)[0] == "KW" and self.peek(k)[1] in ("private", "global"):
+            k += 1
+        if self.is_kw("rule", k) and self.peek(k + 1)[0] == "ID":
+            return self.peek(k + 1)[1]
+        return None
+
+    def at_rule_start(self):
+        k = 0
+        while self.peek(k)[0] == "KW" and self.peek(k)[1] in ("private", "global"):
+            k += 1
+        return self.is_kw("rule", k)
+
+    def parse(self):
+        while self.peek()[0] != "EOF":
+            t = self.peek()
+            start = self.i
+            name = None
+            try:
+                if t[0] == "KW" and t[1] == "import":
+                    self.next()
+                    s = self.next()
+                    if s[0] != "STR":
+                        self.err('expected a module name in quotes after "import"', s)
+                    mod = s[1].decode("latin-1")
+                    if mod in _YARA_UNSUPPORTED_MODULES:
+                        self.err('the "%s" module is not supported by this engine (supported: %s)'
+                                 % (mod, ", ".join(sorted(_YARA_MODULES))), s)
+                    if mod not in _YARA_MODULES:
+                        self.err('unknown module "%s"' % mod, s)
+                    if mod not in self.imports:
+                        self.imports.append(mod)
+                elif t[0] == "KW" and t[1] == "include":
+                    self.err('"include" is not supported: paste the included rules into the same text', t)
+                elif self.at_rule_start():
+                    name = self.rule_name_ahead()
+                    self.parse_rule()
+                else:
+                    self.err("expected a rule or an import but found %s" % _yara_tdesc(t), t)
+            except YaraError as e:
+                self.errors.append({"rule": name or "(rules file)", "error": str(e)})
+                if name is not None and self.rule_index.get(name) == len(self.rules):
+                    del self.rule_index[name]
+                self.cur, self.loops = None, []
+                self.i = max(self.i, start + 1)
+                while self.peek()[0] != "EOF" and not (self.at_rule_start() or self.is_kw("import")
+                                                       or self.is_kw("include")):
+                    self.i += 1
+        return self
+
+    def parse_rule(self):
+        flags = set()
+        while self.peek()[0] == "KW" and self.peek()[1] in ("private", "global"):
+            flags.add(self.next()[1])
+        self.expect_kw("rule")
+        t = self.next()
+        if t[0] != "ID":
+            self.err("expected a rule name but found %s" % _yara_tdesc(t), t)
+        name = t[1]
+        if len(name) > 128:
+            self.err("rule name is longer than 128 characters", t)
+        if name in self.rule_index or name in self.externals:
+            self.err('duplicated identifier "%s"' % name, t)
+        for w in sorted(self.wildcards):
+            if name.startswith(w):
+                self.err('rule "%s" matches the wildcard "%s*" used by an earlier rule; '
+                         'declare it before that rule' % (name, w), t)
+        if name in self.imports:
+            self.warnings.append('rule "%s" has the name of an imported module; "%s" in a condition '
+                                 'means the module' % (name, name))
+        tags = []
+        if self.is_op(":"):
+            self.next()
+            while self.peek()[0] == "ID":
+                tg = self.next()
+                if tg[1] in tags:
+                    self.err('duplicated tag "%s"' % tg[1], tg)
+                tags.append(tg[1])
+            if not tags:
+                self.err("expected tag names after \":\"")
+        self.expect_op("{")
+        meta = []
+        if self.is_kw("meta"):
+            self.next()
+            self.expect_op(":")
+            if not (self.peek()[0] == "ID" and self.is_op("=", 1)):
+                self.err("expected meta declarations after \"meta:\"")
+            while self.peek()[0] == "ID" and self.is_op("=", 1):
+                k = self.next()[1]
+                self.next()
+                v = self.next()
+                if v[0] == "STR":
+                    val = v[1].decode("utf-8", "replace")
+                elif v[0] == "INT":
+                    val = v[1]
+                elif v[0] == "OP" and v[1] == "-" and self.peek()[0] == "INT":
+                    val = -self.next()[1]
+                elif v[0] == "KW" and v[1] in ("true", "false"):
+                    val = v[1] == "true"
+                else:
+                    self.err("a meta value must be a string, an integer, true or false; found %s"
+                             % _yara_tdesc(v), v)
+                meta.append([k, val])
+        strings, sindex = [], {}
+        if self.is_kw("strings"):
+            self.next()
+            self.expect_op(":")
+            if self.peek()[0] != "SID":
+                self.err('expected string definitions after "strings:"')
+            while self.peek()[0] == "SID":
+                self.parse_string(name, strings, sindex)
+        self.expect_kw("condition")
+        self.expect_op(":")
+        self.cur = {"name": name, "strings": strings, "sindex": sindex, "refs": set(), "forof": False,
+                    "wild": set()}
+        self.rule_index[name] = len(self.rules)
+        node, typ = self.parse_expr()
+        node = self.to_bool(node, typ, "condition")
+        if not self.is_op("}"):
+            self.err('expected "}" or an operator but found %s' % _yara_tdesc(self.peek()))
+        self.next()
+        for k, s in enumerate(strings):
+            if k not in self.cur["refs"] and not s["id"].startswith("_"):
+                self.err('unreferenced string "$%s"' % s["id"], s["tok"])
+        for s in strings:
+            del s["tok"]
+        self.wildcards |= self.cur["wild"]
+        self.cur = None
+        self.rules.append({"name": name, "tags": tags, "meta": meta, "private": "private" in flags,
+                           "global": "global" in flags, "strings": strings, "cond": node})
+
+    def parse_string(self, rule, strings, sindex):
+        t = self.next()
+        sid = t[1]
+        if sid and sid in sindex:
+            self.err('duplicated string identifier "$%s"' % sid, t)
+        self.expect_op("=")
+        v = self.next()
+        if v[0] == "STR":
+            kind, allowed = "text", _YARA_STR_MODS
+        elif v[0] == "HEX":
+            kind, allowed = "hex", ("private",)
+        elif v[0] == "RE":
+            kind, allowed = "regex", ("nocase", "wide", "ascii", "fullword", "private")
+        else:
+            self.err("expected a text string, a hex string or a regular expression after \"$%s =\"" % sid, v)
+        mods = {}
+        while self.peek()[0] == "KW" and self.peek()[1] in _YARA_STR_MODS:
+            m = self.next()
+            mk = m[1]
+            if mk not in allowed:
+                self.err('the "%s" modifier cannot be used with %s strings' % (mk, kind), m)
+            if mk in mods:
+                self.err('duplicated modifier "%s"' % mk, m)
+            arg = None
+            if mk == "xor":
+                arg = (0, 255)
+                if self.is_op("("):
+                    self.next()
+                    a = self.next()
+                    if a[0] != "INT":
+                        self.err("expected a number in xor(...)", a)
+                    lo = hi = a[1]
+                    if self.is_op("-"):
+                        self.next()
+                        b = self.next()
+                        if b[0] != "INT":
+                            self.err("expected a number in xor(...)", b)
+                        hi = b[1]
+                        if hi > 255:
+                            self.err("upper bound for xor range exceeded (max: 255)", b)
+                        if lo > hi:
+                            self.err("xor lower bound exceeds upper bound", b)
+                    elif lo > 255:
+                        self.err("invalid xor range", a)
+                    self.expect_op(")")
+                    arg = (lo, hi)
+            elif mk in ("base64", "base64wide"):
+                arg = _YARA_B64_STD
+                if self.is_op("("):
+                    self.next()
+                    a = self.next()
+                    if a[0] != "STR":
+                        self.err("expected an alphabet string in %s(...)" % mk, a)
+                    if len(a[1]) != 64:
+                        self.err("length of base64 alphabet must be 64", a)
+                    self.expect_op(")")
+                    arg = a[1]
+                other = mods.get("base64wide" if mk == "base64" else "base64")
+                if other is not None and other != arg:
+                    self.err("can not specify multiple alphabets", m)
+            mods[mk] = arg
+        for a, b in (("xor", "nocase"), ("base64", "nocase"), ("base64wide", "nocase"), ("base64", "fullword"),
+                     ("base64wide", "fullword"), ("base64", "xor"), ("base64wide", "xor")):
+            if a in mods and b in mods:
+                self.err("invalid modifier combination: %s %s" % (a, b), t)
+        try:
+            searchers = _yara_compile_string(kind, v[1], mods)
+            if kind == "regex" and _yre_unbounded_dot(_yara_re_ast(v[1][0])):
+                self.warnings.append('rule "%s": $%s contains .*, .+ or .{x,}; consider .{,N}, .{1,N} or '
+                                     '{x,N} with a reasonable N' % (rule, sid))
+        except YaraError as e:
+            self.err('string "$%s": %s' % (sid, e), v)
+        if sid:
+            sindex[sid] = len(strings)
+        strings.append({"id": sid, "kind": kind, "searchers": searchers, "fullword": "fullword" in mods,
+                        "private": "private" in mods, "rule": rule, "tok": t,
+                        "mods": sorted(mods)})
+
+    # expressions: every parse_* returns (node, type)
+    def parse_expr(self):
+        a, ta = self.p_and()
+        while self.is_kw("or"):
+            self.next()
+            b, tb = self.p_and()
+            a, ta = ("or", self.to_bool(a, ta, "or"), self.to_bool(b, tb, "or")), "b"
+        return a, ta
+
+    def p_and(self):
+        a, ta = self.p_not()
+        while self.is_kw("and"):
+            self.next()
+            b, tb = self.p_not()
+            a, ta = ("and", self.to_bool(a, ta, "and"), self.to_bool(b, tb, "and")), "b"
+        return a, ta
+
+    def p_not(self):
+        if self.is_kw("not"):
+            self.next()
+            a, ta = self.p_not()
+            return ("not", self.to_bool(a, ta, "not")), "b"
+        if self.is_kw("defined"):
+            self.next()
+            a, ta = self.p_not()
+            self.to_bool(a, ta, "defined")
+            return ("defined", a), "b"
+        return self.p_eq()
+
+    def to_bool(self, node, typ, what):
+        if typ == "s":
+            if node[0] == "const":
+                self.warn('using literal string "%s" in a boolean operation'
+                          % node[1][:60].decode("latin-1"))
+            return ("s2b", node)
+        if typ in ("b", "i", "f"):
+            return node
+        self.err('wrong type %s for "%s"' % (self.tname(typ), what))
+
+    @staticmethod
+    def tname(t):
+        if isinstance(t, tuple):
+            return {"struct": "structure", "array": "array", "dict": "dictionary", "func": "function"}[t[0]]
+        return _YARA_TYPE_NAMES.get(t, str(t))
+
+    def p_eq(self):
+        a, ta = self.p_rel()
+        t = self.peek()
+        if t[0] == "OP" and t[1] in ("==", "!="):
+            self.next()
+            b, tb = self.p_rel()
+            return self.compare(t, a, ta, b, tb), "b"
+        if t[0] == "KW" and t[1] == "matches":
+            self.next()
+            r = self.peek()
+            if r[0] != "RE":
+                self.err('expected a regular expression after "matches"', r)
+            self.next()
+            if ta != "s":
+                self.err('wrong type %s for "matches" (it needs a string)' % self.tname(ta), t)
+            try:
+                rx = _yara_re_compile(r[1][0], r[1][1])
+            except YaraError as e:
+                self.err(str(e), r)
+            return ("matches", a, rx), "b"
+        if t[0] == "KW" and t[1] in _YARA_STR_OPS:
+            self.next()
+            b, tb = self.p_rel()
+            if ta != "s" or tb != "s":
+                self.err('wrong type for "%s" (both sides must be strings)' % t[1], t)
+            return ("strop", t[1], a, b), "b"
+        return a, ta
+
+    def compare(self, t, a, ta, b, tb):
+        if ta in ("i", "f") and tb in ("i", "f") or (ta == "s" and tb == "s"):
+            return ("cmp", t[1], a, b)
+        self.err('wrong types for "%s" (%s and %s)' % (t[1], self.tname(ta), self.tname(tb)), t)
+
+    def p_rel(self):
+        a, ta = self.p_bor()
+        if self.is_kw("of"):
+            return self.p_of(("n", a, ta))
+        if self.is_op("%") and self.is_kw("of", 1):
+            self.next()
+            return self.p_of(("pct", a, ta))
+        t = self.peek()
+        if t[0] == "OP" and t[1] in ("<", "<=", ">", ">="):
+            self.next()
+            b, tb = self.p_bor()
+            return self.compare(t, a, ta, b, tb), "b"
+        return a, ta
+
+    def binop(self, ops, sub, kind):
+        a, ta = sub()
+        while True:
+            t = self.peek()
+            if not (t[0] == "OP" and t[1] in ops):
+                return a, ta
+            if t[1] == "%" and self.is_kw("of", 1):
+                return a, ta
+            self.next()
+            b, tb = sub()
+            a, ta = self.arith(t, a, ta, b, tb, kind)
+
+    def p_bor(self):
+        return self.binop(("|",), self.p_bxor, "bit")
+
+    def p_bxor(self):
+        return self.binop(("^",), self.p_band, "bit")
+
+    def p_band(self):
+        return self.binop(("&",), self.p_shift, "bit")
+
+    def p_shift(self):
+        return self.binop(("<<", ">>"), self.p_add, "bit")
+
+    def p_add(self):
+        return self.binop(("+", "-"), self.p_mul, "num")
+
+    def p_mul(self):
+        return self.binop(("*", "\\", "%"), self.p_unary, "num")
+
+    def arith(self, t, a, ta, b, tb, kind):
+        op = t[1]
+        if kind == "bit" or op == "%":
+            if ta != "i" or tb != "i":
+                self.err('wrong type for "%s" (it needs integers; found %s and %s)'
+                         % (op, self.tname(ta), self.tname(tb)), t)
+            rt = "i"
+        else:
+            if ta not in ("i", "f") or tb not in ("i", "f"):
+                self.err('wrong type for "%s" (it needs numbers; found %s and %s)'
+                         % (op, self.tname(ta), self.tname(tb)), t)
+            rt = "f" if "f" in (ta, tb) else "i"
+        # compile-time checks on constant integers, as libyara's grammar does them
+        ca = a[1] if a[0] == "const" and ta == "i" else None
+        cb = b[1] if b[0] == "const" and tb == "i" else None
+        if cb is not None and ta == "i":
+            if op in ("\\", "%") and cb == 0:
+                self.err("division by zero", t)
+            if op in ("<<", ">>") and cb < 0:
+                self.err('invalid operand: negative shift count in "%s"' % op, t)
+            if ca is not None:
+                mx, mn = 0x7FFFFFFFFFFFFFFF, -0x8000000000000000
+                if op == "+":
+                    bad = (cb > 0 and ca > mx - cb) or (cb < 0 and ca < mn - cb)
+                elif op == "-":
+                    bad = (cb < 0 and ca > mx + cb) or (cb > 0 and ca < mn + cb)
+                elif op == "*":
+                    bad = cb != 0 and abs(ca) > mx // abs(cb)
+                elif op == "\\":
+                    bad = ca == mn and cb == -1
+                else:
+                    bad = False
+                if bad:
+                    self.err("integer overflow in %d %s %d" % (ca, op, cb), t)
+        node = ("bin", op, a, b)
+        if a[0] == "const" and b[0] == "const":
+            v = _yara_binop(op, a[1], b[1])
+            if v is not _YU:
+                node = ("const", v)
+        return node, rt
+
+    def p_unary(self):
+        if self.is_op("-"):
+            t = self.next()
+            a, ta = self.p_unary()
+            if ta not in ("i", "f"):
+                self.err('wrong type %s for unary "-"' % self.tname(ta), t)
+            if a[0] == "const":
+                return ("const", -a[1] if ta == "f" else _yi64(-a[1])), ta
+            return ("neg", a), ta
+        if self.is_op("~"):
+            t = self.next()
+            a, ta = self.p_unary()
+            if ta != "i":
+                self.err('wrong type %s for "~"' % self.tname(ta), t)
+            if a[0] == "const":
+                return ("const", _yi64(~a[1])), "i"
+            return ("bnot", a), "i"
+        return self.p_postfix()
+
+    def p_postfix(self):
+        node, typ = self.p_primary()
+        while isinstance(typ, tuple):
+            if self.is_op(".") and typ[0] == "struct":
+                self.next()
+                f = self.next()
+                if f[0] not in ("ID", "KW") or f[1] not in typ[1]:
+                    self.err('invalid field name %s' % _yara_tdesc(f), f)
+                node, typ = ("attr", node, f[1]), typ[1][f[1]]
+            elif self.is_op("[") and typ[0] in ("array", "dict"):
+                t = self.next()
+                idx, ti = self.parse_expr()
+                self.expect_op("]")
+                if typ[0] == "array" and ti != "i":
+                    self.err("array index must be an integer", t)
+                if typ[0] == "dict" and ti != "s":
+                    self.err("dictionary key must be a string", t)
+                node, typ = ("index", node, idx), typ[1]
+            elif self.is_op("(") and typ[0] == "func":
+                t = self.next()
+                args, sig = [], ""
+                if not self.is_op(")"):
+                    while True:
+                        e, te = self.parse_expr()
+                        if te not in ("i", "f", "s", "r", "b"):
+                            self.err("invalid function argument", t)
+                        args.append(e)
+                        sig += te
+                        if self.is_op(","):
+                            self.next()
+                            continue
+                        break
+                self.expect_op(")")
+                if sig not in typ[1]:
+                    self.err('wrong arguments (%s) for function "%s"; it takes %s'
+                             % (", ".join(self.tname(c) for c in sig) or "none", node[-1] if node[0] == "attr" else "?",
+                                " or ".join("(" + (", ".join(self.tname(c) for c in s) or "no arguments") + ")"
+                                            for s in typ[1])), t)
+                node, typ = ("call", node, sig, args), typ[1][sig]
+            else:
+                break
+        return node, typ
+
+    def p_primary(self):
+        t = self.peek()
+        k, v = t[0], t[1]
+        if k == "ERR":
+            self.next()
+        if k == "OP" and v == "(":
+            self.next()
+            e, te = self.parse_expr()
+            self.expect_op(")")
+            return e, te
+        if k == "INT":
+            self.next()
+            return ("const", v), "i"
+        if k == "FLT":
+            self.next()
+            return ("const", v), "f"
+        if k == "STR":
+            self.next()
+            return ("const", v), "s"
+        if k == "RE":
+            self.next()
+            try:
+                return ("const", _yara_re_compile(v[0], v[1])), "r"
+            except YaraError as e:
+                self.err(str(e), t)
+        if k == "KW":
+            if v in ("true", "false"):
+                self.next()
+                return ("const", 1 if v == "true" else 0), "b"
+            if v == "filesize":
+                self.next()
+                return ("filesize",), "i"
+            if v == "entrypoint":
+                self.next()
+                if "entrypoint" not in self.warnings:
+                    self.warnings.append("entrypoint")
+                return ("entrypoint",), "i"
+            if v in _YARA_INT_FUNCS:
+                self.next()
+                self.expect_op("(")
+                e, te = self.p_bor()
+                self.expect_op(")")
+                if te != "i":
+                    self.err('wrong type %s for %s() (it needs an integer offset)' % (self.tname(te), v), t)
+                return ("rd", _YARA_INT_FUNCS[v][0], _YARA_INT_FUNCS[v][1], e), "i"
+            if v in ("all", "any", "none"):
+                self.next()
+                return self.p_of((v,))
+            if v == "for":
+                return self.p_for()
+        if k == "SID":
+            self.next()
+            idx = self.sid(v, t)
+            if self.is_kw("at"):
+                self.next()
+                e, te = self.p_bor()
+                if te != "i":
+                    self.err('"at" needs an integer offset', t)
+                return ("sat", idx, e), "b"
+            if self.is_kw("in"):
+                self.next()
+                lo, hi = self.p_range()
+                return ("sin", idx, lo, hi), "b"
+            return ("sid", idx), "b"
+        if k == "SCNT":
+            self.next()
+            idx = self.sid(v, t)
+            if self.is_kw("in"):
+                self.next()
+                lo, hi = self.p_range()
+                return ("cntin", idx, lo, hi), "i"
+            return ("cnt", idx), "i"
+        if k in ("SOFF", "SLEN"):
+            self.next()
+            idx = self.sid(v, t)
+            if self.is_op("["):
+                self.next()
+                e, te = self.parse_expr()
+                self.expect_op("]")
+                if te != "i":
+                    self.err("the index of %s must be an integer" % _yara_tdesc(t), t)
+            else:
+                e = ("const", 1)
+            return ("off" if k == "SOFF" else "len", idx, e), "i"
+        if k == "SIDW":
+            self.err('a wildcard like "$%s*" can only be used inside a set, e.g. any of ($%s*)' % (v, v), t)
+        if k == "ID":
+            self.next()
+            for scope in reversed(self.loops):
+                if v in scope:
+                    return ("var", v), scope[v]
+            if v in self.externals:
+                et, ev = self.externals[v]
+                return ("sext" if et == "s" else "const", ev), et
+            if v in self.imports:
+                return ("module", v), ("struct", _YARA_SCHEMAS[v])
+            if v in self.rule_index:
+                return ("rule", self.rule_index[v]), "b"
+            if v in _YARA_MODULES:
+                self.err('undefined identifier "%s" — add  import "%s"  at the top' % (v, v), t)
+            self.err('undefined identifier "%s"' % v, t)
+        self.err("unexpected %s" % _yara_tdesc(t), t)
+
+    def sid(self, name, t):
+        cur = self.cur
+        if name == "":
+            if not cur["forof"]:
+                self.err('"%s" without a name can only be used inside "for ... of"' % _yara_tdesc(t).strip('"'), t)
+            return None
+        idx = cur["sindex"].get(name)
+        if idx is None:
+            self.err('undefined string identifier "$%s"' % name, t)
+        cur["refs"].add(idx)
+        return idx
+
+    def p_range(self):
+        t = self.expect_op("(")
+        lo, tl = self.p_bor()
+        self.expect_op("..")
+        hi, th = self.p_bor()
+        self.expect_op(")")
+        if tl != "i":
+            self.err("wrong type for range's lower bound", t)
+        if th != "i":
+            self.err("wrong type for range's upper bound", t)
+        if lo[0] == "const" and hi[0] == "const":
+            if lo[1] > hi[1]:
+                self.err("range lower bound must be less than upper bound", t)
+            if lo[1] < 0:
+                self.err("range lower bound can not be negative", t)
+        return lo, hi
+
+    def quant(self, q, t):
+        if q[0] in ("all", "any", "none"):
+            return q
+        kind, node, typ = q
+        if typ != "i":
+            self.err("the quantifier before \"of\" must be an integer, all, any or none", t)
+        if kind == "pct":
+            if node[0] == "const" and not 1 <= node[1] <= 100:
+                self.err("percentage must be between 1 and 100 (inclusive)", t)
+        elif node[0] == "const" and node[1] < 0:
+            self.err("the quantifier can not be negative", t)
+        elif node[0] == "const" and node[1] == 0:
+            self.warn('consider using the "none" keyword, it is less ambiguous than 0')
+        return (kind, node)
+
+    def string_set(self):
+        cur = self.cur
+        t = self.peek()
+        if self.is_kw("them"):
+            self.next()
+            if not cur["strings"]:
+                self.err('"them" used but the rule has no strings', t)
+            idxs = list(range(len(cur["strings"])))
+            cur["refs"].update(idxs)
+            return idxs
+        self.expect_op("(")
+        idxs = []
+        while True:
+            e = self.next()
+            if e[0] == "SID":
+                if e[1] == "":
+                    self.err('an anonymous "$" cannot be used in a set; use them or ($*)', e)
+                idx = self.sid(e[1], e)
+                if idx not in idxs:
+                    idxs.append(idx)
+            elif e[0] == "SIDW":
+                hit = [k for k, s in enumerate(cur["strings"]) if s["id"].startswith(e[1])]
+                if not hit:
+                    self.err('no string matches "$%s*"' % e[1], e)
+                cur["refs"].update(hit)
+                idxs += [k for k in hit if k not in idxs]
+            else:
+                self.err("expected a string identifier but found %s" % _yara_tdesc(e), e)
+            if self.is_op(","):
+                self.next()
+                continue
+            self.expect_op(")")
+            return idxs
+
+    def p_of(self, q):
+        t = self.expect_kw("of")
+        quant = self.quant(q, t)
+        if self.is_op("(") and self.peek(1)[0] == "ID":
+            self.next()
+            rules = []
+            while True:
+                e = self.next()
+                if e[0] != "ID":
+                    self.err("expected a rule name but found %s" % _yara_tdesc(e), e)
+                if self.is_op("*"):
+                    self.next()
+                    hit = sorted(k for n, k in self.rule_index.items() if n.startswith(e[1]))
+                    if not hit:
+                        self.err('undefined identifier "%s*": no rule defined so far matches it' % e[1], e)
+                    self.cur["wild"].add(e[1])
+                    rules += [h for h in hit if h not in rules]
+                else:
+                    if e[1] not in self.rule_index:
+                        self.err('undefined rule "%s" (a rule can only use rules defined above it)' % e[1], e)
+                    if self.rule_index[e[1]] not in rules:
+                        rules.append(self.rule_index[e[1]])
+                if self.is_op(","):
+                    self.next()
+                    continue
+                self.expect_op(")")
+                break
+            self.always_false(quant, len(rules))
+            return ("of", quant, "rules", rules, None), "b"
+        idxs = self.string_set()
+        self.always_false(quant, len(idxs))
+        where = None
+        if self.is_kw("in"):
+            self.next()
+            where = ("in",) + self.p_range()
+        elif self.is_kw("at"):
+            at = self.next()
+            e, te = self.p_bor()
+            if te != "i":
+                self.err("at expression must be an integer", at)
+            where = ("at", e)
+            if ((quant[0] == "n" and quant[1][0] == "const" and quant[1][1] > 1)
+                    or (quant[0] == "all" and len(idxs) > 1)):
+                self.warn("multiple strings at an offset is usually false")
+        return ("of", quant, "strings", idxs, where), "b"
+
+    def always_false(self, quant, count):
+        if quant[0] == "n" and quant[1][0] == "const" and quant[1][1] > count:
+            self.warn("expression always false - requesting %d of %d" % (quant[1][1], count))
+
+    def p_for(self):
+        t = self.next()
+        if len(self.loops) + (1 if self.cur["forof"] else 0) >= _YARA_MAX_LOOP_NESTING:
+            self.err("loop nesting limit exceeded", t)
+        if self.peek()[0] == "KW" and self.peek()[1] in ("all", "any", "none"):
+            q = (self.next()[1],)
+        else:
+            e, te = self.p_bor()
+            q = ("n", e, te)
+        quant = self.quant(q, t)
+        if self.is_kw("of"):
+            self.next()
+            if self.cur["forof"]:
+                self.err('nested "for ... of" loops are not allowed', t)
+            idxs = self.string_set()
+            self.expect_op(":")
+            self.expect_op("(")
+            self.cur["forof"] = True
+            body, tb = self.parse_expr()
+            self.cur["forof"] = False
+            self.expect_op(")")
+            return ("forof", quant, idxs, self.to_bool(body, tb, "for")), "b"
+        names = []
+        while True:
+            v = self.next()
+            if v[0] != "ID":
+                self.err("expected a loop variable name but found %s" % _yara_tdesc(v), v)
+            if v[1] in names or any(v[1] in s for s in self.loops) or v[1] in _YARA_MODULES:
+                self.err('duplicated loop identifier "%s"' % v[1], v)
+            names.append(v[1])
+            if self.is_op(","):
+                self.next()
+                continue
+            break
+        if len(names) > 2:
+            self.err("too many loop variables", t)
+        self.expect_kw("in")
+        if self.is_op("("):
+            p = self.next()
+            a, ta = self.p_bor()
+            if self.is_op(".."):
+                self.next()
+                b, tb = self.p_bor()
+                self.expect_op(")")
+                if ta != "i":
+                    self.err("wrong type for range's lower bound", p)
+                if tb != "i":
+                    self.err("wrong type for range's upper bound", p)
+                if a[0] == "const" and b[0] == "const":
+                    if a[1] > b[1]:
+                        self.err("range lower bound must be less than upper bound", p)
+                    if a[1] < 0:
+                        self.err("range lower bound can not be negative", p)
+                it, vtypes = ("range", a, b), ["i"]
+            else:
+                items = [a]
+                while self.is_op(","):
+                    self.next()
+                    e, te = self.p_bor()
+                    if te != ta:
+                        self.err("all items in an enumeration must have the same type", p)
+                    items.append(e)
+                self.expect_op(")")
+                if ta not in ("i", "s"):
+                    self.err("enumerations can only hold integers or strings", p)
+                it, vtypes = ("list", items), [ta]
+        else:
+            p = self.peek()
+            a, ta = self.p_postfix()
+            if not (isinstance(ta, tuple) and ta[0] in ("array", "dict")):
+                self.err("expected a range, an enumeration, an array or a dictionary after \"in\"", p)
+            it = ("obj", a, ta[0])
+            vtypes = [ta[1]] if ta[0] == "array" else ["s", ta[1]]
+        if len(names) != len(vtypes):
+            self.err("this iterator gives %d value%s per step but %d loop variable%s were named"
+                     % (len(vtypes), "" if len(vtypes) == 1 else "s", len(names), "" if len(names) == 1 else "s"), t)
+        self.expect_op(":")
+        self.expect_op("(")
+        self.loops.append(dict(zip(names, vtypes)))
+        try:
+            body, tb = self.parse_expr()
+        finally:
+            self.loops.pop()
+        self.expect_op(")")
+        return ("forin", quant, names, it, self.to_bool(body, tb, "for")), "b"
+
+
+# ── evaluation ───────────────────────────────────────────────────────────────
+def _yara_div(a, b):
+    if b == 0 or (a == -0x8000000000000000 and b == -1):
+        return _YU
+    q = abs(a) // abs(b)
+    return q if (a < 0) == (b < 0) else -q
+
+
+def _yara_mod(a, b):
+    if b == 0 or (a == -0x8000000000000000 and b == -1):
+        return _YU
+    r = abs(a) % abs(b)
+    return -r if a < 0 else r
+
+
+def _yara_fdiv(a, b):
+    try:
+        return a / b
+    except ZeroDivisionError:
+        if a != a or a == 0:
+            return float("nan")
+        return _ym.copysign(float("inf"), a) * _ym.copysign(1.0, b)
+
+
+def _yara_binop(op, a, b):
+    if a is _YU or b is _YU:
+        return _YU
+    fl = isinstance(a, float) or isinstance(b, float)
+    if op == "+":
+        return a + b if fl else _yi64(a + b)
+    if op == "-":
+        return a - b if fl else _yi64(a - b)
+    if op == "*":
+        return a * b if fl else _yi64(a * b)
+    if op == "\\":
+        return _yara_fdiv(float(a), float(b)) if fl else _yara_div(a, b)
+    if op == "%":
+        return _yara_mod(a, b)
+    if op == "&":
+        return a & b
+    if op == "|":
+        return a | b
+    if op == "^":
+        return a ^ b
+    if op == "<<":
+        return _YU if b < 0 else (_yi64(a << b) if b < 64 else 0)
+    if op == ">>":
+        return _YU if b < 0 else (a >> b if b < 64 else 0)
+    raise YaraError("bad operator " + op)
+
+
+def _yara_truth(v):
+    return v is not _YU and bool(v)
+
+
+class _YaraCtx:
+    def __init__(self, data, deadline):
+        self.data = data
+        self.size = len(data)
+        self.deadline = deadline
+        self.matches = {}
+        self.rule_results = {}
+        self.modules = {}
+        self.imports = ()
+        self.console = []
+        self.warnings = []
+        self._xd = None
+        self.rule = None
+        self.cache = {}
+
+    def check(self):
+        if _yt.monotonic() > self.deadline:
+            raise _YaraStop()
+
+    def warn(self, msg):
+        if msg not in self.warnings and len(self.warnings) < 50:
+            self.warnings.append(msg)
+
+    def xor_diff(self):
+        if self._xd is None:
+            self._xd = _yara_xor_diff(self.data)
+        return self._xd
+
+    def module(self, name):
+        m = self.modules.get(name)
+        if m is None:
+            m = self.modules[name] = _YARA_MODULE_LOADERS[name](self)
+        return m
+
+    def strmatch(self, idx):
+        m = self.matches.get(idx)
+        if m is None:
+            m = self.matches[idx] = _yara_search(self.rule["strings"][idx], self)
+        return m
+
+
+def _yara_cur(idx, env):
+    return env["$"] if idx is None else idx
+
+
+def _yev(node, ctx, env):
+    op = node[0]
+    if op == "const" or op == "sext":
+        return node[1]
+    if op == "and":
+        if not _yara_truth(_yev(node[1], ctx, env)):
+            return 0
+        return 1 if _yara_truth(_yev(node[2], ctx, env)) else 0
+    if op == "or":
+        if _yara_truth(_yev(node[1], ctx, env)):
+            return 1
+        return 1 if _yara_truth(_yev(node[2], ctx, env)) else 0
+    if op == "not":
+        v = _yev(node[1], ctx, env)
+        return _YU if v is _YU else (0 if v else 1)
+    if op == "sid":
+        return 1 if ctx.strmatch(_yara_cur(node[1], env))[0] else 0
+    if op == "cmp":
+        a = _yev(node[2], ctx, env)
+        if a is _YU:
+            return _YU
+        b = _yev(node[3], ctx, env)
+        if b is _YU:
+            return _YU
+        o = node[1]
+        if o == "==":
+            return 1 if a == b else 0
+        if o == "!=":
+            return 1 if a != b else 0
+        if o == "<":
+            return 1 if a < b else 0
+        if o == "<=":
+            return 1 if a <= b else 0
+        if o == ">":
+            return 1 if a > b else 0
+        return 1 if a >= b else 0
+    if op == "bin":
+        a = _yev(node[2], ctx, env)
+        if a is _YU:
+            return _YU
+        return _yara_binop(node[1], a, _yev(node[3], ctx, env))
+    if op == "filesize":
+        return ctx.size
+    if op == "cnt":
+        return len(ctx.strmatch(_yara_cur(node[1], env))[0])
+    if op == "var":
+        return env.get(node[1], _YU)
+    if op in ("sat", "sin", "cntin"):
+        offs = ctx.strmatch(_yara_cur(node[1], env))[0]
+        if op == "sat":
+            p = _yev(node[2], ctx, env)
+            if p is _YU:
+                return _YU
+            k = _yb.bisect_left(offs, p)
+            return 1 if k < len(offs) and offs[k] == p else 0
+        lo = _yev(node[2], ctx, env)
+        hi = _yev(node[3], ctx, env)
+        if lo is _YU or hi is _YU:
+            return _YU
+        n = _yb.bisect_right(offs, hi) - _yb.bisect_left(offs, lo) if lo <= hi else 0
+        return n if op == "cntin" else (1 if n > 0 else 0)
+    if op in ("off", "len"):
+        offs, lens = ctx.strmatch(_yara_cur(node[1], env))
+        i = _yev(node[2], ctx, env)
+        if i is _YU or not 1 <= i <= len(offs):
+            return _YU
+        return offs[i - 1] if op == "off" else lens[i - 1]
+    if op == "rd":
+        p = _yev(node[3], ctx, env)
+        if p is _YU or p < 0 or p + node[2] > ctx.size:
+            return _YU
+        return _ys.unpack_from(node[1], ctx.data, p)[0]
+    if op == "defined":
+        return 0 if _yev(node[1], ctx, env) is _YU else 1
+    if op == "s2b":
+        v = _yev(node[1], ctx, env)
+        return _YU if v is _YU else (1 if len(v) else 0)
+    if op == "neg":
+        v = _yev(node[1], ctx, env)
+        return _YU if v is _YU else (-v if isinstance(v, float) else _yi64(-v))
+    if op == "bnot":
+        v = _yev(node[1], ctx, env)
+        return _YU if v is _YU else _yi64(~v)
+    if op == "strop":
+        a = _yev(node[2], ctx, env)
+        b = _yev(node[3], ctx, env)
+        if a is _YU or b is _YU:
+            return _YU
+        o = node[1]
+        if o[0] == "i":
+            a, b, o = a.lower(), b.lower(), o[1:]
+        if o == "contains":
+            return 1 if b in a else 0
+        if o == "startswith":
+            return 1 if a.startswith(b) else 0
+        if o == "endswith":
+            return 1 if a.endswith(b) else 0
+        return 1 if a == b else 0                      # (i)equals
+    if op == "matches":
+        a = _yev(node[1], ctx, env)
+        if a is _YU:
+            return _YU
+        return 1 if node[2].search(a) else 0
+    if op == "of":
+        return _yara_of(node, ctx, env)
+    if op == "forof":
+        return _yara_loop(node[1], [{"$": i} for i in node[2]], node[3], ctx, env)
+    if op == "forin":
+        return _yara_forin(node, ctx, env)
+    if op == "rule":
+        return 1 if ctx.rule_results.get(node[1]) else 0
+    if op == "module":
+        return ctx.module(node[1])
+    if op == "attr":
+        b = _yev(node[1], ctx, env)
+        v = b.get(node[2], _YU) if isinstance(b, dict) else _YU
+        return _YU if isinstance(v, float) and v != v else v
+    if op == "index":
+        b = _yev(node[1], ctx, env)
+        k = _yev(node[2], ctx, env)
+        if k is _YU:
+            return _YU
+        if isinstance(b, list):
+            v = b[k] if 0 <= k < len(b) else _YU
+        elif isinstance(b, dict):
+            v = b.get(k, _YU)
+        else:
+            return _YU
+        return _YU if isinstance(v, float) and v != v else v
+    if op == "call":
+        f = _yev(node[1], ctx, env)
+        if not callable(f):
+            return _YU
+        args = [_yev(a, ctx, env) for a in node[3]]
+        if any(a is _YU for a in args):
+            return _YU
+        v = f(ctx, node[2], args)
+        return _YU if isinstance(v, float) and v != v else v
+    if op == "entrypoint":
+        return _yara_entrypoint(ctx)
+    raise YaraError("internal: unknown node " + op)
+
+
+def _yara_quant_value(quant, ctx, env):
+    k = quant[0]
+    if k == "all":
+        return _YU
+    if k == "any":
+        return 1
+    if k == "none":
+        return 0
+    return _yev(quant[1], ctx, env)
+
+
+def _yara_of(node, ctx, env):
+    quant, kind, items, where = node[1], node[2], node[3], node[4]
+    if quant[0] == "pct":
+        q = _yev(quant[1], ctx, env)
+    else:
+        q = _yara_quant_value(quant, ctx, env)
+    found = 0
+    if kind == "rules":
+        found = sum(1 for r in items if ctx.rule_results.get(r))
+    elif where is None:
+        found = sum(1 for i in items if ctx.strmatch(i)[0])
+    elif where[0] == "at":
+        p = _yev(where[1], ctx, env)
+        if p is _YU:
+            return _YU
+        for i in items:
+            offs = ctx.strmatch(i)[0]
+            k = _yb.bisect_left(offs, p)
+            if k < len(offs) and offs[k] == p:
+                found += 1
+    else:
+        lo, hi = _yev(where[1], ctx, env), _yev(where[2], ctx, env)
+        if lo is _YU or hi is _YU:
+            return _YU
+        for i in items:
+            offs = ctx.strmatch(i)[0]
+            if lo <= hi and _yb.bisect_right(offs, hi) > _yb.bisect_left(offs, lo):
+                found += 1
+    count = len(items)
+    if quant[0] == "pct":
+        if q is _YU or count == 0:
+            return _YU
+        return 1 if found / count * 100 >= q else 0
+    if q is _YU:
+        return 1 if found >= count else 0
+    if q == 0:
+        return 1 if found == 0 else 0
+    return 1 if found >= q else 0
+
+
+def _yara_loop(quant, bindings, body, ctx, env):
+    q = _yara_quant_value(quant, ctx, env)
+    total = trues = 0
+    for b in bindings:
+        if not total & 255:
+            ctx.check()
+        total += 1
+        e2 = dict(env)
+        e2.update(b)
+        if _yara_truth(_yev(body, ctx, e2)):
+            trues += 1
+            if q is not _YU and q != 0 and trues >= q:
+                return 1
+            if q == 0 and q is not _YU:
+                return 0
+        elif q is _YU:
+            return 0
+    if total == 0:
+        return 0
+    if q is _YU:
+        return 1 if trues == total else 0
+    if q == 0:
+        return 1 if trues == 0 else 0
+    return 1 if trues >= q else 0
+
+
+def _yara_forin(node, ctx, env):
+    quant, names, it, body = node[1], node[2], node[3], node[4]
+    kind = it[0]
+    if kind == "range":
+        lo, hi = _yev(it[1], ctx, env), _yev(it[2], ctx, env)
+        if lo is _YU or hi is _YU or lo > hi:
+            return 0
+        name = names[0]
+        seq = ({name: v} for v in range(lo, hi + 1))
+    elif kind == "list":
+        name = names[0]
+        seq = ({name: _yev(e, ctx, env)} for e in it[1])
+    else:
+        obj = _yev(it[1], ctx, env)
+        if it[2] == "array":
+            if not isinstance(obj, list):
+                return 0
+            seq = ({names[0]: v} for v in obj)
+        else:
+            if not isinstance(obj, dict):
+                return 0
+            seq = ({names[0]: k, names[1]: v} for k, v in obj.items())
+    return _yara_loop(quant, seq, body, ctx, env)
+
+
+def _yara_entrypoint(ctx):
+    d = ctx.data
+    if d[:2] == b"MZ":
+        ep = ctx.module("pe").get("entry_point", _YU)
+        return _YU if ep is _YU or ep < 0 else ep
+    if d[:4] == b"\x7fELF":
+        return ctx.module("elf").get("entry_point", _YU)
+    return _YU
+
+
+def _yara_preview(data, off, ln):
+    chunk = data[off:off + min(ln, 48)]
+    text = "".join(chr(c) if 32 <= c < 127 else "." for c in chunk)
+    return {"hex": chunk.hex(), "text": text, "more": ln > 48}
+
+
+_YARA_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
+
+
+def _yara_externals(externals):
+    """{name: value} → ({name: (type, value)}, errors). Booleans are integers, as in libyara."""
+    out, errors = {}, []
+    for name, v in (externals or {}).items():
+        name = str(name)
+        if not _YARA_IDENT.match(name) or name in _YARA_KEYWORDS:
+            errors.append({"rule": "(externals)", "error": 'invalid external variable name "%s"' % name[:80]})
+            continue
+        if isinstance(v, bool):
+            out[name] = ("i", 1 if v else 0)
+        elif isinstance(v, int):
+            if not -0x8000000000000000 <= v <= 0x7FFFFFFFFFFFFFFF:
+                errors.append({"rule": "(externals)", "error": 'external "%s" does not fit in 64 bits' % name})
+                continue
+            out[name] = ("i", v)
+        elif isinstance(v, float):
+            out[name] = ("f", v)
+        elif isinstance(v, (bytes, bytearray)):
+            out[name] = ("s", bytes(v))
+        else:
+            out[name] = ("s", str(v).encode("utf-8", "surrogateescape"))
+    return out, errors
+
+
+def yara_compile(rule_text, externals=None):
+    """Parse rule text → (parser with .rules, .imports, .errors, .warnings)."""
+    ext, errors = _yara_externals(externals)
+    p = _YaraParser(rule_text, ext).parse()
+    p.errors[:0] = errors
+    return p
+
+
+def yara_scan(rule_text: str, data: bytes, timeout: float = 60.0, max_offsets: int = 10,
+              externals=None) -> dict:
+    """Scan bytes with YARA rules. Every rule is compiled on its own, so one bad
+    rule is reported in "errors" while the others still run. externals: {name:
+    bool/int/float/str}, like yara -d name=value."""
+    if not isinstance(rule_text, str):
+        rule_text = str(rule_text)
+    p = yara_compile(rule_text, externals)
+    out = {"size": len(data), "rules": [], "errors": list(p.errors), "warnings": [w for w in p.warnings if w != "entrypoint"],
+           "modules": list(p.imports), "console": []}
+    if not p.rules:
+        return {"error": ("No rule compiled; the errors are listed below." if p.errors else
+                          "No rules found. Expected: rule name { strings: ... condition: ... }"),
+                "errors": p.errors, "warnings": out["warnings"]}
+    if "entrypoint" in p.warnings:
+        out["warnings"].append('"entrypoint" is deprecated in YARA; use pe.entry_point or elf.entry_point')
+    ctx = _YaraCtx(data, _yt.monotonic() + max(1.0, float(timeout)))
+    ctx.imports = tuple(p.imports)
+    stopped = False
+    results = []
+    for idx, r in enumerate(p.rules):
+        ctx.rule = r
+        ctx.matches = {}
+        res = {"rule": r["name"], "matched": False, "tags": r["tags"], "meta": r["meta"],
+               "private": r["private"], "global": r["global"], "strings": []}
+        if stopped:
+            out["errors"].append({"rule": r["name"], "error": "not evaluated: the scan time limit was reached"})
+            ctx.rule_results[idx] = False
+            continue
+        try:
+            v = _yev(r["cond"], ctx, {})
+            matched = _yara_truth(v)
+            ctx.rule_results[idx] = matched
+            res["matched"] = matched
+            for k, s in enumerate(r["strings"]):
+                if s["private"]:
+                    continue
+                offs, lens = ctx.strmatch(k)
+                if offs:
+                    res["strings"].append({
+                        "id": s["id"], "count": len(offs), "offsets": [hex(o) for o in offs[:max_offsets]],
+                        "lengths": lens[:max_offsets], "first": _yara_preview(data, offs[0], lens[0])})
+        except _YaraStop:
+            stopped = True
+            ctx.rule_results[idx] = False
+            out["errors"].append({"rule": r["name"], "error": "the scan time limit (%d s) was reached" % timeout})
+            continue
+        except YaraError as e:
+            ctx.rule_results[idx] = False
+            out["errors"].append({"rule": r["name"], "error": str(e)})
+            continue
+        except (ValueError, TypeError, OverflowError, MemoryError, RecursionError, IndexError, KeyError) as e:
+            ctx.rule_results[idx] = False
+            out["errors"].append({"rule": r["name"], "error": "%s: %s" % (type(e).__name__, e)})
+            continue
+        results.append(res)
+    if any(r["global"] and not ctx.rule_results.get(i) for i, r in enumerate(p.rules)):
+        for r in results:
+            if not r["global"]:
+                r["matched"] = False
+    out["rules"] = results
+    out["warnings"] += ctx.warnings
+    out["console"] = ctx.console[:200]
+    out["match_count"] = sum(1 for r in results if r["matched"] and not r["private"])
+    out["sha256"] = _yh.sha256(data).hexdigest()
+    return out
+
+
+# ── YARA modules ─────────────────────────────────────────────────────────────
+# Each module is a schema (field → type; used to type-check rules) and a loader
+# that builds the values for one scanned file. Types: "i" integer, "f" float,
+# "s" string, ("struct", {...}), ("array", t), ("dict", t), ("func", {sig: ret}).
+# Functions are called as fn(ctx, signature, args). Missing values are undefined.
+import collections as _ycoll
+import sys as _ysys
+
+
+def _yara_kv(s):
+    return dict((k, int(v)) for k, v in (t.split("=") for t in s.split()))
+
+
+def _yara_ordtab(s):
+    return dict((int(k), v.encode()) for k, v in (t.split(":") for t in s.split()))
+
+
+def _yara_f32(x):
+    try:
+        return _ys.unpack("<f", _ys.pack("<f", x))[0]
+    except OverflowError:
+        return _ym.copysign(float("inf"), x)
+
+
+def _yara_schar(b):
+    return b - 256 if b > 127 else b
+
+
+def _yara_slice(ctx, off, ln):
+    """The data range that YARA's math and hash modules use, or None (undefined)."""
+    if off < 0 or ln < 0 or off >= ctx.size:
+        return None
+    return ctx.data[off:off + ln]
+
+
+def _yara_hist(ctx, off=None, ln=None):
+    key = ("hist", off, ln)
+    h = ctx.cache.get(key)
+    if h is None:
+        s = ctx.data if off is None else _yara_slice(ctx, off, ln)
+        if s is None:
+            h = False
+        else:
+            c = _ycoll.Counter(s)
+            h = [c.get(i, 0) for i in range(256)]
+        ctx.cache[key] = h
+    return h or None
+
+
+# math ------------------------------------------------------------------------
+_YARA_MC_INCIRC = 281474943156225.0         # (256**3 - 1) ** 2
+
+
+def _ymath_entropy(ctx, sig, a):
+    if sig == "s":
+        h = _ycoll.Counter(a[0])
+        total = len(a[0])
+        counts = [h.get(i, 0) for i in range(256)]
+    else:
+        counts = _yara_hist(ctx, a[0], a[1])
+        if counts is None:
+            return _YU
+        total = sum(counts)
+    e = 0.0
+    for c in counts:
+        if c:
+            x = c / total
+            e -= x * _ym.log2(x)
+    return e
+
+
+def _ymath_deviation(ctx, sig, a):
+    if sig == "sf":
+        mean = a[1]
+        tot = 0.0
+        for b in a[0]:
+            tot += abs(float(_yara_schar(b)) - mean)
+        return _yara_fdiv(tot, float(len(a[0])))
+    counts = _yara_hist(ctx, a[0], a[1])
+    if counts is None:
+        return _YU
+    mean = a[2]
+    tot = 0.0
+    for i, c in enumerate(counts):
+        tot += abs(float(i) - mean) * c
+    return _yara_fdiv(tot, float(sum(counts)))
+
+
+def _ymath_mean(ctx, sig, a):
+    if sig == "s":
+        tot = 0.0
+        for b in a[0]:
+            tot += float(_yara_schar(b))
+        return _yara_fdiv(tot, float(len(a[0])))
+    counts = _yara_hist(ctx, a[0], a[1])
+    if counts is None:
+        return _YU
+    tot = 0.0
+    for i, c in enumerate(counts):
+        tot += float(i) * c
+    return _yara_fdiv(tot, float(sum(counts)))
+
+
+def _ymath_serial(ctx, sig, a):
+    if sig == "s":
+        vals = [_yara_schar(b) for b in a[0]]
+    else:
+        s = _yara_slice(ctx, a[0], a[1])
+        if s is None:
+            return _YU
+        vals = s
+    n = len(vals)
+    t1 = sum(map(_yop.mul, vals, vals[1:]))
+    t2 = sum(vals)
+    t3 = sum(map(_yop.mul, vals, vals))
+    if n:
+        t1 += vals[-1] * vals[0]
+    t2 = float(t2) * float(t2)
+    scc = float(n) * float(t3) - t2
+    if scc == 0:
+        return -100000.0
+    return (float(n) * float(t1) - t2) / scc
+
+
+def _ymath_monte(ctx, sig, a):
+    if sig == "s":
+        vals = [b if b < 128 else b + 0xFFFFFF00 for b in a[0]]
+        groups = len(vals) // 6
+        inside = 0
+        for k in range(0, groups * 6, 6):
+            mx = my = 0.0
+            for j in range(3):
+                mx = mx * 256.0 + vals[k + j]
+                my = my * 256.0 + vals[k + j + 3]
+            if mx * mx + my * my <= _YARA_MC_INCIRC:
+                inside += 1
+    else:
+        s = _yara_slice(ctx, a[0], a[1])
+        if s is None:
+            return _YU
+        groups = len(s) // 6
+        inside = 0
+        lim = 281474943156225
+        for k in range(0, groups * 6, 6):
+            if not k % 393216:
+                ctx.check()
+            mx = (s[k] << 16) | (s[k + 1] << 8) | s[k + 2]
+            my = (s[k + 3] << 16) | (s[k + 4] << 8) | s[k + 5]
+            if mx * mx + my * my <= lim:
+                inside += 1
+    if groups == 0:
+        return _YU
+    mpi = 4.0 * (inside / groups)
+    return abs((mpi - _ym.pi) / _ym.pi)
+
+
+def _ymath_count(ctx, sig, a):
+    byte = a[0]
+    if byte < 0 or byte > 255:
+        return _YU
+    counts = _yara_hist(ctx, a[1], a[2]) if sig == "iii" else _yara_hist(ctx)
+    return _YU if counts is None else counts[byte]
+
+
+def _ymath_percentage(ctx, sig, a):
+    byte = a[0]
+    if byte < 0 or byte > 255:
+        return _YU
+    counts = _yara_hist(ctx, a[1], a[2]) if sig == "iii" else _yara_hist(ctx)
+    if counts is None:
+        return _YU
+    return _yara_f32(_yara_fdiv(_yara_f32(float(counts[byte])), _yara_f32(float(sum(counts)))))
+
+
+def _ymath_mode(ctx, sig, a):
+    counts = _yara_hist(ctx, a[0], a[1]) if sig == "ii" else _yara_hist(ctx)
+    if counts is None:
+        return _YU
+    best = 0
+    for i in range(256):
+        if counts[i] > counts[best]:
+            best = i
+    return best
+
+
+def _ymath_to_string(ctx, sig, a):
+    v = a[0]
+    base = a[1] if sig == "ii" else 10
+    if base == 10:
+        return str(v).encode()
+    if base == 8:
+        return ("%o" % (v & _YMASK)).encode()
+    if base == 16:
+        return ("%x" % (v & _YMASK)).encode()
+    return _YU
+
+
+_YARA_MATH_SCHEMA = {
+    "MEAN_BYTES": "f",
+    "in_range": ("func", {"fff": "i"}),
+    "deviation": ("func", {"iif": "f", "sf": "f"}),
+    "mean": ("func", {"ii": "f", "s": "f"}),
+    "serial_correlation": ("func", {"ii": "f", "s": "f"}),
+    "monte_carlo_pi": ("func", {"ii": "f", "s": "f"}),
+    "entropy": ("func", {"ii": "f", "s": "f"}),
+    "min": ("func", {"ii": "i"}),
+    "max": ("func", {"ii": "i"}),
+    "to_number": ("func", {"b": "i"}),
+    "abs": ("func", {"i": "i"}),
+    "count": ("func", {"iii": "i", "i": "i"}),
+    "percentage": ("func", {"iii": "f", "i": "f"}),
+    "mode": ("func", {"ii": "i", "": "i"}),
+    "to_string": ("func", {"i": "s", "ii": "s"}),
+}
+
+
+def _yara_math_load(ctx):
+    return {
+        "MEAN_BYTES": 127.5,
+        "in_range": lambda c, s, a: 1 if a[1] <= a[0] <= a[2] else 0,
+        "deviation": _ymath_deviation, "mean": _ymath_mean, "serial_correlation": _ymath_serial,
+        "monte_carlo_pi": _ymath_monte, "entropy": _ymath_entropy,
+        "min": lambda c, s, a: a[0] if (a[0] & _YMASK) < (a[1] & _YMASK) else a[1],
+        "max": lambda c, s, a: a[0] if (a[0] & _YMASK) > (a[1] & _YMASK) else a[1],
+        "to_number": lambda c, s, a: 1 if a[0] else 0,
+        "abs": lambda c, s, a: _yi64(abs(a[0])),
+        "count": _ymath_count, "percentage": _ymath_percentage, "mode": _ymath_mode,
+        "to_string": _ymath_to_string,
+    }
+
+
+# hash ------------------------------------------------------------------------
+def _yhash(kind):
+    def fn(ctx, sig, a):
+        if sig == "s":
+            b = a[0]
+        else:
+            key = (kind, a[0], a[1])
+            if key in ctx.cache:
+                return ctx.cache[key]
+            b = _yara_slice(ctx, a[0], a[1])
+            if b is None:
+                return _YU
+        if kind == "md5":
+            r = _yara_md5(b).hexdigest().encode()
+        elif kind == "sha1":
+            r = _yh.sha1(b).hexdigest().encode()
+        elif kind == "sha256":
+            r = _yh.sha256(b).hexdigest().encode()
+        elif kind == "checksum32":
+            r = sum(b) & 0xFFFFFFFF
+        else:
+            r = _yz.crc32(b) & 0xFFFFFFFF
+        if sig != "s":
+            ctx.cache[(kind, a[0], a[1])] = r
+        return r
+    return fn
+
+
+_YARA_HASH_SCHEMA = {
+    "md5": ("func", {"ii": "s", "s": "s"}), "sha1": ("func", {"ii": "s", "s": "s"}),
+    "sha256": ("func", {"ii": "s", "s": "s"}), "checksum32": ("func", {"ii": "i", "s": "i"}),
+    "crc32": ("func", {"ii": "i", "s": "i"}),
+}
+
+
+def _yara_hash_load(ctx):
+    return dict((k, _yhash(k)) for k in _YARA_HASH_SCHEMA)
+
+
+# string ----------------------------------------------------------------------
+_YARA_STRTOLL_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+
+def _yara_strtoll(b, base):
+    """C strtoll() on the NUL-terminated string, accepted only if every
+    character was used (YARA's string.to_int)."""
+    s = b.split(b"\x00", 1)[0].decode("latin-1")
+    i, n = 0, len(s)
+    while i < n and s[i] in " \t\n\v\f\r":
+        i += 1
+    neg = False
+    if i < n and s[i] in "+-":
+        neg = s[i] == "-"
+        i += 1
+    hexd = "0123456789abcdefABCDEF"
+    if base in (0, 16) and s[i:i + 2].lower() == "0x" and i + 2 < n and s[i + 2] in hexd:
+        i += 2
+        base = 16
+    elif base == 0:
+        base = 8 if s[i:i + 1] == "0" else 10
+    start, v = i, 0
+    while i < n:
+        d = _YARA_STRTOLL_DIGITS.find(s[i].lower())
+        if d < 0 or d >= base:
+            break
+        v = v * base + d
+        i += 1
+    if i == start or i != n:
+        return _YU
+    v = -v if neg else v
+    if not -0x8000000000000000 <= v <= 0x7FFFFFFFFFFFFFFF:
+        return _YU
+    return v
+
+
+def _ystring_to_int(ctx, sig, a):
+    base = a[1] if sig == "si" else 0
+    if not (base == 0 or 2 <= base <= 36):
+        return _YU
+    return _yara_strtoll(a[0], base)
+
+
+_YARA_STRING_SCHEMA = {"to_int": ("func", {"s": "i", "si": "i"}), "length": ("func", {"s": "i"})}
+
+
+def _yara_string_load(ctx):
+    return {"to_int": _ystring_to_int, "length": lambda c, s, a: len(a[0])}
+
+
+# time, console ---------------------------------------------------------------
+_YARA_TIME_SCHEMA = {"now": ("func", {"": "i"})}
+
+
+def _yara_time_load(ctx):
+    return {"now": lambda c, s, a: int(_yt.time())}
+
+
+def _yara_console_escape(b):
+    return "".join(chr(c) if 32 <= c < 127 else "\\x%02x" % c for c in b)
+
+
+def _yconsole_log(ctx, sig, a):
+    pre = a[0].split(b"\x00", 1)[0].decode("latin-1") if len(sig) == 2 else ""
+    v = a[-1]
+    t = sig[-1]
+    if t == "s":
+        msg = pre + _yara_console_escape(v)
+    elif t == "i":
+        msg = "%s%d" % (pre, v)
+    else:
+        msg = "%s%f" % (pre, v)
+    if len(ctx.console) < 1000:
+        ctx.console.append(msg[:2000])
+    return 1
+
+
+def _yconsole_hex(ctx, sig, a):
+    pre = a[0].split(b"\x00", 1)[0].decode("latin-1") if sig == "si" else ""
+    if len(ctx.console) < 1000:
+        ctx.console.append(("%s0x%x" % (pre, a[-1] & _YMASK))[:2000])
+    return 1
+
+
+_YARA_CONSOLE_SCHEMA = {"log": ("func", {"s": "i", "ss": "i", "i": "i", "si": "i", "f": "i", "sf": "i"}),
+                        "hex": ("func", {"i": "i", "si": "i"})}
+
+
+def _yara_console_load(ctx):
+    return {"log": _yconsole_log, "hex": _yconsole_hex}
+
+_YARA_PE_CONSTS = _yara_kv(
+    "IMPORT_DELAYED=2 IMPORT_STANDARD=1 IMPORT_ANY=-1 MACHINE_UNKNOWN=0 MACHINE_AM33=467 "
+    "MACHINE_AMD64=34404 MACHINE_ARM=448 MACHINE_ARMNT=452 MACHINE_ARM64=43620 MACHINE_EBC=3772 "
+    "MACHINE_I386=332 MACHINE_IA64=512 MACHINE_M32R=36929 MACHINE_MIPS16=614 MACHINE_MIPSFPU=870 "
+    "MACHINE_MIPSFPU16=1126 MACHINE_POWERPC=496 MACHINE_POWERPCFP=497 MACHINE_R4000=358 MACHINE_SH3=418 "
+    "MACHINE_SH3DSP=419 MACHINE_SH4=422 MACHINE_SH5=424 MACHINE_THUMB=450 MACHINE_WCEMIPSV2=361 "
+    "MACHINE_TARGET_HOST=1 MACHINE_R3000=354 MACHINE_R10000=360 MACHINE_ALPHA=388 MACHINE_SH3E=420 "
+    "MACHINE_ALPHA64=644 MACHINE_AXP64=644 MACHINE_TRICORE=1312 MACHINE_CEF=3311 MACHINE_CEE=49390 "
+    "SUBSYSTEM_UNKNOWN=0 SUBSYSTEM_NATIVE=1 SUBSYSTEM_WINDOWS_GUI=2 SUBSYSTEM_WINDOWS_CUI=3 "
+    "SUBSYSTEM_OS2_CUI=5 SUBSYSTEM_POSIX_CUI=7 SUBSYSTEM_NATIVE_WINDOWS=8 SUBSYSTEM_WINDOWS_CE_GUI=9 "
+    "SUBSYSTEM_EFI_APPLICATION=10 SUBSYSTEM_EFI_BOOT_SERVICE_DRIVER=11 SUBSYSTEM_EFI_RUNTIME_DRIVER=12 "
+    "SUBSYSTEM_EFI_ROM_IMAGE=13 SUBSYSTEM_XBOX=14 SUBSYSTEM_WINDOWS_BOOT_APPLICATION=16 "
+    "HIGH_ENTROPY_VA=32 DYNAMIC_BASE=64 FORCE_INTEGRITY=128 NX_COMPAT=256 NO_ISOLATION=512 NO_SEH=1024 "
+    "NO_BIND=2048 APPCONTAINER=4096 WDM_DRIVER=8192 GUARD_CF=16384 TERMINAL_SERVER_AWARE=32768 "
+    "RELOCS_STRIPPED=1 EXECUTABLE_IMAGE=2 LINE_NUMS_STRIPPED=4 LOCAL_SYMS_STRIPPED=8 AGGRESIVE_WS_TRIM=16 "
+    "LARGE_ADDRESS_AWARE=32 BYTES_REVERSED_LO=128 MACHINE_32BIT=256 DEBUG_STRIPPED=512 "
+    "REMOVABLE_RUN_FROM_SWAP=1024 NET_RUN_FROM_SWAP=2048 SYSTEM=4096 DLL=8192 UP_SYSTEM_ONLY=16384 "
+    "BYTES_REVERSED_HI=32768 IMAGE_DIRECTORY_ENTRY_EXPORT=0 IMAGE_DIRECTORY_ENTRY_IMPORT=1 "
+    "IMAGE_DIRECTORY_ENTRY_RESOURCE=2 IMAGE_DIRECTORY_ENTRY_EXCEPTION=3 IMAGE_DIRECTORY_ENTRY_SECURITY=4 "
+    "IMAGE_DIRECTORY_ENTRY_BASERELOC=5 IMAGE_DIRECTORY_ENTRY_DEBUG=6 IMAGE_DIRECTORY_ENTRY_ARCHITECTURE=7 "
+    "IMAGE_DIRECTORY_ENTRY_COPYRIGHT=7 IMAGE_DIRECTORY_ENTRY_GLOBALPTR=8 IMAGE_DIRECTORY_ENTRY_TLS=9 "
+    "IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG=10 IMAGE_DIRECTORY_ENTRY_BOUND_IMPORT=11 "
+    "IMAGE_DIRECTORY_ENTRY_IAT=12 IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT=13 "
+    "IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR=14 IMAGE_NT_OPTIONAL_HDR32_MAGIC=267 "
+    "IMAGE_NT_OPTIONAL_HDR64_MAGIC=523 IMAGE_ROM_OPTIONAL_HDR_MAGIC=263 SECTION_NO_PAD=8 "
+    "SECTION_CNT_CODE=32 SECTION_CNT_INITIALIZED_DATA=64 SECTION_CNT_UNINITIALIZED_DATA=128 "
+    "SECTION_LNK_OTHER=256 SECTION_LNK_INFO=512 SECTION_LNK_REMOVE=2048 SECTION_LNK_COMDAT=4096 "
+    "SECTION_NO_DEFER_SPEC_EXC=16384 SECTION_GPREL=32768 SECTION_MEM_FARDATA=32768 "
+    "SECTION_MEM_PURGEABLE=131072 SECTION_MEM_16BIT=131072 SECTION_MEM_LOCKED=262144 "
+    "SECTION_MEM_PRELOAD=524288 SECTION_ALIGN_1BYTES=1048576 SECTION_ALIGN_2BYTES=2097152 "
+    "SECTION_ALIGN_4BYTES=3145728 SECTION_ALIGN_8BYTES=4194304 SECTION_ALIGN_16BYTES=5242880 "
+    "SECTION_ALIGN_32BYTES=6291456 SECTION_ALIGN_64BYTES=7340032 SECTION_ALIGN_128BYTES=8388608 "
+    "SECTION_ALIGN_256BYTES=9437184 SECTION_ALIGN_512BYTES=10485760 SECTION_ALIGN_1024BYTES=11534336 "
+    "SECTION_ALIGN_2048BYTES=12582912 SECTION_ALIGN_4096BYTES=13631488 SECTION_ALIGN_8192BYTES=14680064 "
+    "SECTION_ALIGN_MASK=15728640 SECTION_LNK_NRELOC_OVFL=16777216 SECTION_MEM_DISCARDABLE=33554432 "
+    "SECTION_MEM_NOT_CACHED=67108864 SECTION_MEM_NOT_PAGED=134217728 SECTION_MEM_SHARED=268435456 "
+    "SECTION_MEM_EXECUTE=536870912 SECTION_MEM_READ=1073741824 SECTION_MEM_WRITE=2147483648 "
+    "SECTION_SCALE_INDEX=1 RESOURCE_TYPE_CURSOR=1 RESOURCE_TYPE_BITMAP=2 RESOURCE_TYPE_ICON=3 "
+    "RESOURCE_TYPE_MENU=4 RESOURCE_TYPE_DIALOG=5 RESOURCE_TYPE_STRING=6 RESOURCE_TYPE_FONTDIR=7 "
+    "RESOURCE_TYPE_FONT=8 RESOURCE_TYPE_ACCELERATOR=9 RESOURCE_TYPE_RCDATA=10 "
+    "RESOURCE_TYPE_MESSAGETABLE=11 RESOURCE_TYPE_GROUP_CURSOR=12 RESOURCE_TYPE_GROUP_ICON=14 "
+    "RESOURCE_TYPE_VERSION=16 RESOURCE_TYPE_DLGINCLUDE=17 RESOURCE_TYPE_PLUGPLAY=19 RESOURCE_TYPE_VXD=20 "
+    "RESOURCE_TYPE_ANICURSOR=21 RESOURCE_TYPE_ANIICON=22 RESOURCE_TYPE_HTML=23 RESOURCE_TYPE_MANIFEST=24 "
+    "IMAGE_DEBUG_TYPE_UNKNOWN=0 IMAGE_DEBUG_TYPE_COFF=1 IMAGE_DEBUG_TYPE_CODEVIEW=2 "
+    "IMAGE_DEBUG_TYPE_FPO=3 IMAGE_DEBUG_TYPE_MISC=4 IMAGE_DEBUG_TYPE_EXCEPTION=5 IMAGE_DEBUG_TYPE_FIXUP=6 "
+    "IMAGE_DEBUG_TYPE_OMAP_TO_SRC=7 IMAGE_DEBUG_TYPE_OMAP_FROM_SRC=8 IMAGE_DEBUG_TYPE_BORLAND=9 "
+    "IMAGE_DEBUG_TYPE_RESERVED10=10 IMAGE_DEBUG_TYPE_CLSID=11 IMAGE_DEBUG_TYPE_VC_FEATURE=12 "
+    "IMAGE_DEBUG_TYPE_POGO=13 IMAGE_DEBUG_TYPE_ILTCG=14 IMAGE_DEBUG_TYPE_MPX=15 IMAGE_DEBUG_TYPE_REPRO=16")
+_YARA_ELF_CONSTS = _yara_kv(
+    "ET_NONE=0 ET_REL=1 ET_EXEC=2 ET_DYN=3 ET_CORE=4 EM_NONE=0 EM_M32=1 EM_SPARC=2 EM_386=3 EM_68K=4 "
+    "EM_88K=5 EM_860=7 EM_MIPS=8 EM_MIPS_RS3_LE=10 EM_PARISC=15 EM_SPARC32PLUS=18 EM_PPC=20 EM_PPC64=21 "
+    "EM_S390=22 EM_MCORE=39 EM_RCE=39 EM_ARM=40 EM_SH=42 EM_SPARCV9=43 EM_X86_64=62 EM_ARC_COMPACT=93 "
+    "EM_AARCH64=183 EM_BPF=247 EM_LOONGARCH=258 SHT_NULL=0 SHT_PROGBITS=1 SHT_SYMTAB=2 SHT_STRTAB=3 "
+    "SHT_RELA=4 SHT_HASH=5 SHT_DYNAMIC=6 SHT_NOTE=7 SHT_NOBITS=8 SHT_REL=9 SHT_SHLIB=10 SHT_DYNSYM=11 "
+    "SHF_WRITE=1 SHF_ALLOC=2 SHF_EXECINSTR=4 PT_NULL=0 PT_LOAD=1 PT_DYNAMIC=2 PT_INTERP=3 PT_NOTE=4 "
+    "PT_SHLIB=5 PT_PHDR=6 PT_TLS=7 PT_GNU_EH_FRAME=1685382480 PT_GNU_STACK=1685382481 DT_NULL=0 "
+    "DT_NEEDED=1 DT_PLTRELSZ=2 DT_PLTGOT=3 DT_HASH=4 DT_STRTAB=5 DT_SYMTAB=6 DT_RELA=7 DT_RELASZ=8 "
+    "DT_RELAENT=9 DT_STRSZ=10 DT_SYMENT=11 DT_INIT=12 DT_FINI=13 DT_SONAME=14 DT_RPATH=15 DT_SYMBOLIC=16 "
+    "DT_REL=17 DT_RELSZ=18 DT_RELENT=19 DT_PLTREL=20 DT_DEBUG=21 DT_TEXTREL=22 DT_JMPREL=23 "
+    "DT_BIND_NOW=24 DT_INIT_ARRAY=25 DT_FINI_ARRAY=26 DT_INIT_ARRAYSZ=27 DT_FINI_ARRAYSZ=28 DT_RUNPATH=29 "
+    "DT_FLAGS=30 DT_ENCODING=32 STT_NOTYPE=0 STT_OBJECT=1 STT_FUNC=2 STT_SECTION=3 STT_FILE=4 "
+    "STT_COMMON=5 STT_TLS=6 STB_LOCAL=0 STB_GLOBAL=1 STB_WEAK=2 PF_X=1 PF_W=2 PF_R=4")
+# Ordinal → name tables that YARA (like pefile) uses for ws2_32/wsock32 and oleaut32 imports.
+_YARA_ORD_WS = _yara_ordtab(
+    "1:accept 2:bind 3:closesocket 4:connect 5:getpeername 6:getsockname 7:getsockopt 8:htonl 9:htons "
+    "10:ioctlsocket 11:inet_addr 12:inet_ntoa 13:listen 14:ntohl 15:ntohs 16:recv 17:recvfrom 18:select "
+    "19:send 20:sendto 21:setsockopt 22:shutdown 23:socket 24:GetAddrInfoW 25:GetNameInfoW "
+    "26:WSApSetPostRoutine 27:FreeAddrInfoW 28:WPUCompleteOverlappedRequest 29:WSAAccept "
+    "30:WSAAddressToStringA 31:WSAAddressToStringW 32:WSACloseEvent 33:WSAConnect 34:WSACreateEvent "
+    "35:WSADuplicateSocketA 36:WSADuplicateSocketW 37:WSAEnumNameSpaceProvidersA "
+    "38:WSAEnumNameSpaceProvidersW 39:WSAEnumNetworkEvents 40:WSAEnumProtocolsA 41:WSAEnumProtocolsW "
+    "42:WSAEventSelect 43:WSAGetOverlappedResult 44:WSAGetQOSByName 45:WSAGetServiceClassInfoA "
+    "46:WSAGetServiceClassInfoW 47:WSAGetServiceClassNameByClassIdA 48:WSAGetServiceClassNameByClassIdW "
+    "49:WSAHtonl 50:WSAHtons 51:gethostbyaddr 52:gethostbyname 53:getprotobyname 54:getprotobynumber "
+    "55:getservbyname 56:getservbyport 57:gethostname 58:WSAInstallServiceClassA "
+    "59:WSAInstallServiceClassW 60:WSAIoctl 61:WSAJoinLeaf 62:WSALookupServiceBeginA "
+    "63:WSALookupServiceBeginW 64:WSALookupServiceEnd 65:WSALookupServiceNextA 66:WSALookupServiceNextW "
+    "67:WSANSPIoctl 68:WSANtohl 69:WSANtohs 70:WSAProviderConfigChange 71:WSARecv 72:WSARecvDisconnect "
+    "73:WSARecvFrom 74:WSARemoveServiceClass 75:WSAResetEvent 76:WSASend 77:WSASendDisconnect "
+    "78:WSASendTo 79:WSASetEvent 80:WSASetServiceA 81:WSASetServiceW 82:WSASocketA 83:WSASocketW "
+    "84:WSAStringToAddressA 85:WSAStringToAddressW 86:WSAWaitForMultipleEvents 87:WSCDeinstallProvider "
+    "88:WSCEnableNSProvider 89:WSCEnumProtocols 90:WSCGetProviderPath 91:WSCInstallNameSpace "
+    "92:WSCInstallProvider 93:WSCUnInstallNameSpace 94:WSCUpdateProvider 95:WSCWriteNameSpaceOrder "
+    "96:WSCWriteProviderOrder 97:freeaddrinfo 98:getaddrinfo 99:getnameinfo 101:WSAAsyncSelect "
+    "102:WSAAsyncGetHostByAddr 103:WSAAsyncGetHostByName 104:WSAAsyncGetProtoByNumber "
+    "105:WSAAsyncGetProtoByName 106:WSAAsyncGetServByPort 107:WSAAsyncGetServByName "
+    "108:WSACancelAsyncRequest 109:WSASetBlockingHook 110:WSAUnhookBlockingHook 111:WSAGetLastError "
+    "112:WSASetLastError 113:WSACancelBlockingCall 114:WSAIsBlocking 115:WSAStartup 116:WSACleanup "
+    "151:__WSAFDIsSet 500:WEP")
+_YARA_ORD_OLE = _yara_ordtab(
+    "2:SysAllocString 3:SysReAllocString 4:SysAllocStringLen 5:SysReAllocStringLen 6:SysFreeString "
+    "7:SysStringLen 8:VariantInit 9:VariantClear 10:VariantCopy 11:VariantCopyInd 12:VariantChangeType "
+    "13:VariantTimeToDosDateTime 14:DosDateTimeToVariantTime 15:SafeArrayCreate 16:SafeArrayDestroy "
+    "17:SafeArrayGetDim 18:SafeArrayGetElemsize 19:SafeArrayGetUBound 20:SafeArrayGetLBound "
+    "21:SafeArrayLock 22:SafeArrayUnlock 23:SafeArrayAccessData 24:SafeArrayUnaccessData "
+    "25:SafeArrayGetElement 26:SafeArrayPutElement 27:SafeArrayCopy 28:DispGetParam 29:DispGetIDsOfNames "
+    "30:DispInvoke 31:CreateDispTypeInfo 32:CreateStdDispatch 33:RegisterActiveObject "
+    "34:RevokeActiveObject 35:GetActiveObject 36:SafeArrayAllocDescriptor 37:SafeArrayAllocData "
+    "38:SafeArrayDestroyDescriptor 39:SafeArrayDestroyData 40:SafeArrayRedim "
+    "41:SafeArrayAllocDescriptorEx 42:SafeArrayCreateEx 43:SafeArrayCreateVectorEx "
+    "44:SafeArraySetRecordInfo 45:SafeArrayGetRecordInfo 46:VarParseNumFromStr 47:VarNumFromParseNum "
+    "48:VarI2FromUI1 49:VarI2FromI4 50:VarI2FromR4 51:VarI2FromR8 52:VarI2FromCy 53:VarI2FromDate "
+    "54:VarI2FromStr 55:VarI2FromDisp 56:VarI2FromBool 57:SafeArraySetIID 58:VarI4FromUI1 59:VarI4FromI2 "
+    "60:VarI4FromR4 61:VarI4FromR8 62:VarI4FromCy 63:VarI4FromDate 64:VarI4FromStr 65:VarI4FromDisp "
+    "66:VarI4FromBool 67:SafeArrayGetIID 68:VarR4FromUI1 69:VarR4FromI2 70:VarR4FromI4 71:VarR4FromR8 "
+    "72:VarR4FromCy 73:VarR4FromDate 74:VarR4FromStr 75:VarR4FromDisp 76:VarR4FromBool "
+    "77:SafeArrayGetVartype 78:VarR8FromUI1 79:VarR8FromI2 80:VarR8FromI4 81:VarR8FromR4 82:VarR8FromCy "
+    "83:VarR8FromDate 84:VarR8FromStr 85:VarR8FromDisp 86:VarR8FromBool 87:VarFormat 88:VarDateFromUI1 "
+    "89:VarDateFromI2 90:VarDateFromI4 91:VarDateFromR4 92:VarDateFromR8 93:VarDateFromCy "
+    "94:VarDateFromStr 95:VarDateFromDisp 96:VarDateFromBool 97:VarFormatDateTime 98:VarCyFromUI1 "
+    "99:VarCyFromI2 100:VarCyFromI4 101:VarCyFromR4 102:VarCyFromR8 103:VarCyFromDate 104:VarCyFromStr "
+    "105:VarCyFromDisp 106:VarCyFromBool 107:VarFormatNumber 108:VarBstrFromUI1 109:VarBstrFromI2 "
+    "110:VarBstrFromI4 111:VarBstrFromR4 112:VarBstrFromR8 113:VarBstrFromCy 114:VarBstrFromDate "
+    "115:VarBstrFromDisp 116:VarBstrFromBool 117:VarFormatPercent 118:VarBoolFromUI1 119:VarBoolFromI2 "
+    "120:VarBoolFromI4 121:VarBoolFromR4 122:VarBoolFromR8 123:VarBoolFromDate 124:VarBoolFromCy "
+    "125:VarBoolFromStr 126:VarBoolFromDisp 127:VarFormatCurrency 128:VarWeekdayName 129:VarMonthName "
+    "130:VarUI1FromI2 131:VarUI1FromI4 132:VarUI1FromR4 133:VarUI1FromR8 134:VarUI1FromCy "
+    "135:VarUI1FromDate 136:VarUI1FromStr 137:VarUI1FromDisp 138:VarUI1FromBool 139:VarFormatFromTokens "
+    "140:VarTokenizeFormatString 141:VarAdd 142:VarAnd 143:VarDiv 144:DllCanUnloadNow "
+    "145:DllGetClassObject 146:DispCallFunc 147:VariantChangeTypeEx 148:SafeArrayPtrOfIndex "
+    "149:SysStringByteLen 150:SysAllocStringByteLen 151:DllRegisterServer 152:VarEqv 153:VarIdiv "
+    "154:VarImp 155:VarMod 156:VarMul 157:VarOr 158:VarPow 159:VarSub 160:CreateTypeLib 161:LoadTypeLib "
+    "162:LoadRegTypeLib 163:RegisterTypeLib 164:QueryPathOfRegTypeLib 165:LHashValOfNameSys "
+    "166:LHashValOfNameSysA 167:VarXor 168:VarAbs 169:VarFix 170:OaBuildVersion 171:ClearCustData "
+    "172:VarInt 173:VarNeg 174:VarNot 175:VarRound 176:VarCmp 177:VarDecAdd 178:VarDecDiv 179:VarDecMul "
+    "180:CreateTypeLib2 181:VarDecSub 182:VarDecAbs 183:LoadTypeLibEx 184:SystemTimeToVariantTime "
+    "185:VariantTimeToSystemTime 186:UnRegisterTypeLib 187:VarDecFix 188:VarDecInt 189:VarDecNeg "
+    "190:VarDecFromUI1 191:VarDecFromI2 192:VarDecFromI4 193:VarDecFromR4 194:VarDecFromR8 "
+    "195:VarDecFromDate 196:VarDecFromCy 197:VarDecFromStr 198:VarDecFromDisp 199:VarDecFromBool "
+    "200:GetErrorInfo 201:SetErrorInfo 202:CreateErrorInfo 203:VarDecRound 204:VarDecCmp 205:VarI2FromI1 "
+    "206:VarI2FromUI2 207:VarI2FromUI4 208:VarI2FromDec 209:VarI4FromI1 210:VarI4FromUI2 211:VarI4FromUI4 "
+    "212:VarI4FromDec 213:VarR4FromI1 214:VarR4FromUI2 215:VarR4FromUI4 216:VarR4FromDec 217:VarR8FromI1 "
+    "218:VarR8FromUI2 219:VarR8FromUI4 220:VarR8FromDec 221:VarDateFromI1 222:VarDateFromUI2 "
+    "223:VarDateFromUI4 224:VarDateFromDec 225:VarCyFromI1 226:VarCyFromUI2 227:VarCyFromUI4 "
+    "228:VarCyFromDec 229:VarBstrFromI1 230:VarBstrFromUI2 231:VarBstrFromUI4 232:VarBstrFromDec "
+    "233:VarBoolFromI1 234:VarBoolFromUI2 235:VarBoolFromUI4 236:VarBoolFromDec 237:VarUI1FromI1 "
+    "238:VarUI1FromUI2 239:VarUI1FromUI4 240:VarUI1FromDec 241:VarDecFromI1 242:VarDecFromUI2 "
+    "243:VarDecFromUI4 244:VarI1FromUI1 245:VarI1FromI2 246:VarI1FromI4 247:VarI1FromR4 248:VarI1FromR8 "
+    "249:VarI1FromDate 250:VarI1FromCy 251:VarI1FromStr 252:VarI1FromDisp 253:VarI1FromBool "
+    "254:VarI1FromUI2 255:VarI1FromUI4 256:VarI1FromDec 257:VarUI2FromUI1 258:VarUI2FromI2 "
+    "259:VarUI2FromI4 260:VarUI2FromR4 261:VarUI2FromR8 262:VarUI2FromDate 263:VarUI2FromCy "
+    "264:VarUI2FromStr 265:VarUI2FromDisp 266:VarUI2FromBool 267:VarUI2FromI1 268:VarUI2FromUI4 "
+    "269:VarUI2FromDec 270:VarUI4FromUI1 271:VarUI4FromI2 272:VarUI4FromI4 273:VarUI4FromR4 "
+    "274:VarUI4FromR8 275:VarUI4FromDate 276:VarUI4FromCy 277:VarUI4FromStr 278:VarUI4FromDisp "
+    "279:VarUI4FromBool 280:VarUI4FromI1 281:VarUI4FromUI2 282:VarUI4FromDec 283:BSTR_UserSize "
+    "284:BSTR_UserMarshal 285:BSTR_UserUnmarshal 286:BSTR_UserFree 287:VARIANT_UserSize "
+    "288:VARIANT_UserMarshal 289:VARIANT_UserUnmarshal 290:VARIANT_UserFree 291:LPSAFEARRAY_UserSize "
+    "292:LPSAFEARRAY_UserMarshal 293:LPSAFEARRAY_UserUnmarshal 294:LPSAFEARRAY_UserFree "
+    "295:LPSAFEARRAY_Size 296:LPSAFEARRAY_Marshal 297:LPSAFEARRAY_Unmarshal 298:VarDecCmpR8 299:VarCyAdd "
+    "300:DllUnregisterServer 301:OACreateTypeLib2 303:VarCyMul 304:VarCyMulI4 305:VarCySub 306:VarCyAbs "
+    "307:VarCyFix 308:VarCyInt 309:VarCyNeg 310:VarCyRound 311:VarCyCmp 312:VarCyCmpR8 313:VarBstrCat "
+    "314:VarBstrCmp 315:VarR8Pow 316:VarR4CmpR8 317:VarR8Round 318:VarCat 319:VarDateFromUdateEx "
+    "322:GetRecordInfoFromGuids 323:GetRecordInfoFromTypeInfo 325:SetVarConversionLocaleSetting "
+    "326:GetVarConversionLocaleSetting 327:SetOaNoCache 329:VarCyMulI8 330:VarDateFromUdate "
+    "331:VarUdateFromDate 332:GetAltMonthNames 333:VarI8FromUI1 334:VarI8FromI2 335:VarI8FromR4 "
+    "336:VarI8FromR8 337:VarI8FromCy 338:VarI8FromDate 339:VarI8FromStr 340:VarI8FromDisp "
+    "341:VarI8FromBool 342:VarI8FromI1 343:VarI8FromUI2 344:VarI8FromUI4 345:VarI8FromDec 346:VarI2FromI8 "
+    "347:VarI2FromUI8 348:VarI4FromI8 349:VarI4FromUI8 360:VarR4FromI8 361:VarR4FromUI8 362:VarR8FromI8 "
+    "363:VarR8FromUI8 364:VarDateFromI8 365:VarDateFromUI8 366:VarCyFromI8 367:VarCyFromUI8 "
+    "368:VarBstrFromI8 369:VarBstrFromUI8 370:VarBoolFromI8 371:VarBoolFromUI8 372:VarUI1FromI8 "
+    "373:VarUI1FromUI8 374:VarDecFromI8 375:VarDecFromUI8 376:VarI1FromI8 377:VarI1FromUI8 "
+    "378:VarUI2FromI8 379:VarUI2FromUI8 401:OleLoadPictureEx 402:OleLoadPictureFileEx "
+    "411:SafeArrayCreateVector 412:SafeArrayCopyData 413:VectorFromBstr 414:BstrFromVector "
+    "415:OleIconToCursor 416:OleCreatePropertyFrameIndirect 417:OleCreatePropertyFrame 418:OleLoadPicture "
+    "419:OleCreatePictureIndirect 420:OleCreateFontIndirect 421:OleTranslateColor 422:OleLoadPictureFile "
+    "423:OleSavePictureFile 424:OleLoadPicturePath 425:VarUI4FromI8 426:VarUI4FromUI8 427:VarI8FromUI8 "
+    "428:VarUI8FromI8 429:VarUI8FromUI1 430:VarUI8FromI2 431:VarUI8FromR4 432:VarUI8FromR8 "
+    "433:VarUI8FromCy 434:VarUI8FromDate 435:VarUI8FromStr 436:VarUI8FromDisp 437:VarUI8FromBool "
+    "438:VarUI8FromI1 439:VarUI8FromUI2 440:VarUI8FromUI4 441:VarUI8FromDec 442:RegisterTypeLibForUser "
+    "443:UnRegisterTypeLibForUser")
+
+
+# pe --------------------------------------------------------------------------
+_YARA_VALID_FUNC_RE = re.compile(rb"[A-Za-z0-9._?@$()<>]+\Z")
+_YARA_BAD_DLL_CHARS = frozenset(b'"*<>?|')
+_YPE_VERSION = ("struct", {"major": "i", "minor": "i"})
+_YPE_FUNCS = ("array", ("struct", {"name": "s", "ordinal": "i", "rva": "i"}))
+_YPE_IMPORTS = ("array", ("struct", {"library_name": "s", "number_of_functions": "i", "functions": _YPE_FUNCS}))
+_YARA_PE_SCHEMA = dict((k, "i") for k in _YARA_PE_CONSTS)
+_YARA_PE_SCHEMA.update(dict((k, "i") for k in (
+    "is_pe machine number_of_sections timestamp pointer_to_symbol_table number_of_symbols "
+    "size_of_optional_header characteristics entry_point entry_point_raw image_base number_of_rva_and_sizes "
+    "number_of_version_infos opthdr_magic size_of_code size_of_initialized_data size_of_uninitialized_data "
+    "base_of_code base_of_data section_alignment file_alignment win32_version_value size_of_image "
+    "size_of_headers checksum subsystem dll_characteristics size_of_stack_reserve size_of_stack_commit "
+    "size_of_heap_reserve size_of_heap_commit loader_flags number_of_imports number_of_imported_functions "
+    "number_of_delayed_imports number_of_delayed_imported_functions number_of_exports export_timestamp "
+    "resource_timestamp number_of_resources").split()))
+_YARA_PE_SCHEMA.update({
+    "version_info": ("dict", "s"),
+    "version_info_list": ("array", ("struct", {"key": "s", "value": "s"})),
+    "linker_version": _YPE_VERSION, "os_version": _YPE_VERSION, "image_version": _YPE_VERSION,
+    "subsystem_version": _YPE_VERSION, "resource_version": _YPE_VERSION,
+    "calculate_checksum": ("func", {"": "i"}),
+    "data_directories": ("array", ("struct", {"virtual_address": "i", "size": "i"})),
+    "sections": ("array", ("struct", dict([("name", "s"), ("full_name", "s")] + [(k, "i") for k in (
+        "characteristics virtual_address virtual_size raw_data_offset raw_data_size pointer_to_relocations "
+        "pointer_to_line_numbers number_of_relocations number_of_line_numbers").split()]))),
+    "overlay": ("struct", {"offset": "i", "size": "i"}),
+    "rich_signature": ("struct", {"offset": "i", "length": "i", "key": "i", "raw_data": "s", "clear_data": "s",
+                                  "version_data": "s", "version": ("func", {"i": "i", "ii": "i"}),
+                                  "toolid": ("func", {"i": "i", "ii": "i"})}),
+    "imphash": ("func", {"": "s"}),
+    "section_index": ("func", {"s": "i", "i": "i"}),
+    "exports": ("func", {"s": "i", "r": "i", "i": "i"}),
+    "exports_index": ("func", {"s": "i", "i": "i", "r": "i"}),
+    "imports": ("func", dict((k, "i") for k in ("ss", "si", "s", "rr", "iss", "isi", "is", "irr"))),
+    "import_rva": ("func", {"ss": "i", "si": "i"}),
+    "delayed_import_rva": ("func", {"ss": "i", "si": "i"}),
+    "locale": ("func", {"i": "i"}), "language": ("func", {"i": "i"}),
+    "is_dll": ("func", {"": "i"}), "is_32bit": ("func", {"": "i"}), "is_64bit": ("func", {"": "i"}),
+    "dll_name": "s",
+    "export_details": ("array", ("struct", {"offset": "i", "name": "s", "forward_name": "s", "ordinal": "i",
+                                            "rva": "i"})),
+    "import_details": _YPE_IMPORTS, "delayed_import_details": _YPE_IMPORTS,
+    "resources": ("array", ("struct", {"rva": "i", "offset": "i", "length": "i", "type": "i", "id": "i",
+                                       "language": "i", "type_string": "s", "name_string": "s",
+                                       "language_string": "s"})),
+    "pdb_path": "s",
+    "rva_to_offset": ("func", {"i": "i"}),
+})
+
+
+def _yara_ord_lookup(dll, ordn):
+    low = dll.lower()
+    name = None
+    if low.startswith(b"ws2_32.dll") or low.startswith(b"wsock32.dll"):
+        name = _YARA_ORD_WS.get(ordn)
+    elif low.startswith(b"oleaut32.dll"):
+        name = _YARA_ORD_OLE.get(ordn)
+    return name if name is not None else b"ord%d" % ordn
+
+
+class _YaraPE:
+    """A PE parser that follows libyara's pe module rule by rule (including its
+    bounds checks and quirks), so that pe.* values match what YARA reports."""
+
+    def __init__(self, ctx, lfanew):
+        d = self.d = ctx.data
+        self.ctx = ctx
+        self.cache = {}
+        self.n = n = len(d)
+        self.m = m = {}
+        self.lf = lf = lfanew
+        self.opt = opt = lf + 24
+        (machine, nsec, ts, psym, nsym, sopt, chars) = _ys.unpack_from("<HHIIIHH", d, lf + 4)
+        self.magic = magic = self.u16(opt)
+        self.is64 = is64 = magic == 0x20B
+        self.fa = self.u32(opt + 36)
+        self.sa = self.u32(opt + 32)
+        if is64:
+            self.image_base = _ys.unpack_from("<Q", d, opt + 24)[0]
+            stack = _ys.unpack_from("<QQQQ", d, opt + 72)
+            loader, nrva = _ys.unpack_from("<II", d, opt + 104)
+            self.dd = opt + 112
+        else:
+            self.image_base = self.u32(opt + 28)
+            stack = _ys.unpack_from("<IIII", d, opt + 72)
+            loader, nrva = _ys.unpack_from("<II", d, opt + 88)
+            self.dd = opt + 96
+        # section headers (needed by rva_to_offset)
+        first = lf + 24 + sopt
+        scount = min(nsec, 96)
+        self.secs = []
+        for i in range(scount):
+            so = first + 40 * i
+            if not self.fits(so, 40):
+                break
+            self.secs.append(so)
+        self.sec_trunc = len(self.secs) < scount
+        m.update({"is_pe": 1, "machine": machine, "number_of_sections": nsec, "timestamp": ts,
+                  "pointer_to_symbol_table": psym, "number_of_symbols": nsym, "size_of_optional_header": sopt,
+                  "characteristics": chars})
+        aep = self.u32(opt + 16)
+        m["entry_point"] = self.rva2off(aep)
+        m["entry_point_raw"] = aep
+        m["image_base"] = _yi64(self.image_base)
+        m["number_of_rva_and_sizes"] = nrva
+        m["opthdr_magic"] = magic
+        m["linker_version"] = {"major": d[opt + 2], "minor": d[opt + 3]}
+        m["size_of_code"], m["size_of_initialized_data"], m["size_of_uninitialized_data"] = \
+            _ys.unpack_from("<III", d, opt + 4)
+        m["base_of_code"] = self.u32(opt + 20)
+        if not is64:
+            m["base_of_data"] = self.u32(opt + 24)
+        m["section_alignment"] = self.sa
+        m["file_alignment"] = self.fa
+        v = _ys.unpack_from("<HHHHHH", d, opt + 40)
+        m["os_version"] = {"major": v[0], "minor": v[1]}
+        m["image_version"] = {"major": v[2], "minor": v[3]}
+        m["subsystem_version"] = {"major": v[4], "minor": v[5]}
+        (m["win32_version_value"], m["size_of_image"], m["size_of_headers"], m["checksum"]) = \
+            _ys.unpack_from("<IIII", d, opt + 52)
+        m["subsystem"], m["dll_characteristics"] = _ys.unpack_from("<HH", d, opt + 68)
+        (m["size_of_stack_reserve"], m["size_of_stack_commit"], m["size_of_heap_reserve"],
+         m["size_of_heap_commit"]) = [_yi64(x) for x in stack]
+        m["loader_flags"] = loader
+        dds = []
+        for i in range(min(nrva, 16)):
+            e = self.dd + 8 * i
+            if not self.fits(e, 8):
+                break
+            va, sz = _ys.unpack_from("<II", d, e)
+            dds.append({"virtual_address": va, "size": sz})
+        m["data_directories"] = dds
+        # resources
+        self.resources, self.vinfo, self.vlist = [], {}, []
+        self.walk_budget = 2000000
+        self.parse_resources()
+        m["resources"] = self.resources
+        m["number_of_resources"] = len(self.resources)
+        m["version_info"] = self.vinfo
+        m["version_info_list"] = self.vlist
+        m["number_of_version_infos"] = len(self.vlist)
+        # sections, overlay
+        sections = []
+        hi_ofs = hi_siz = 0
+        for so in self.secs:
+            name8 = d[so:so + 8]
+            name = name8.rstrip(b"\x00")
+            vs, va, rs, ro, prel, pln, nrel, nln, sch = _ys.unpack_from("<IIIIIIHHI", d, so + 8)
+            sec = {"name": name, "characteristics": sch, "raw_data_size": rs, "raw_data_offset": ro,
+                   "virtual_address": va, "virtual_size": vs, "pointer_to_relocations": prel,
+                   "pointer_to_line_numbers": pln, "number_of_relocations": nrel, "number_of_line_numbers": nln}
+            full = self.full_section_name(name8, name, psym, nsym)
+            if full is not None:
+                sec["full_name"] = full
+            sections.append(sec)
+            if ro + rs > hi_ofs + hi_siz:
+                hi_ofs, hi_siz = ro, rs
+        m["sections"] = sections
+        last = hi_ofs + hi_siz
+        if last and n > last:
+            m["overlay"] = {"offset": last, "size": n - last}
+        else:
+            m["overlay"] = {"offset": 0, "size": 0}
+        self.parse_rich()
+        self.parse_debug()
+        self.imports = self.parse_imports()
+        self.delayed = self.parse_delayed_imports()
+        self.parse_exports()
+
+    # helpers
+    def u16(self, o):
+        return _ys.unpack_from("<H", self.d, o)[0]
+
+    def u32(self, o):
+        return _ys.unpack_from("<I", self.d, o)[0]
+
+    def fits(self, o, size):
+        return 0 <= size <= self.n and 0 <= o <= self.n - size
+
+    def cstr(self, o, limit):
+        """Bytes from o up to the first NUL, at most `limit` bytes (strndup)."""
+        if not 0 <= o < self.n:
+            return b""
+        end = min(self.n, o + limit)
+        z = self.d.find(b"\x00", o, end)
+        return self.d[o:z if z >= 0 else end]
+
+    def dir_entry(self, i):
+        e = self.dd + 8 * i
+        if not self.fits(e, 8):
+            return None
+        return _ys.unpack_from("<II", self.d, e)
+
+    def rva2off(self, rva):
+        rva &= _YMASK
+        if self.sec_trunc:
+            return -1
+        d = self.d
+        lowest, srva, soff, sraw = 0xFFFFFFFF, 0, 0, 0
+        for so in self.secs:
+            vs, va, rs, ro = _ys.unpack_from("<IIII", d, so + 8)
+            if lowest > va:
+                lowest = va
+            if rva >= va and rva - va < max(vs, rs) and srva <= va:
+                al = min(self.fa, 0x200)
+                srva, soff, sraw = va, ro, rs
+                if al and soff % al:
+                    soff -= soff % al
+                if self.sa >= 0x1000:
+                    soff &= 0xFFFFFE00
+        if rva < lowest:
+            srva, soff, sraw = 0, 0, self.n & 0xFFFFFFFF
+        if rva - srva >= sraw:
+            return -1
+        res = soff + (rva - srva)
+        return -1 if res >= self.n else res
+
+    def full_section_name(self, name8, name, psym, nsym):
+        if psym == 0 or name8[:1] != b"/":
+            return name
+        idx = 0
+        for k in range(1, 8):
+            c = name8[k]
+            if not 48 <= c <= 57:
+                break
+            idx = idx * 10 + c - 48
+        o = psym + nsym * 18 + idx
+        ln = 0
+        while self.fits(o, ln + 1):
+            c = self.d[o + ln]
+            if c == 0:
+                return self.d[o:o + ln]
+            if not 32 <= c <= 126:
+                return None
+            ln += 1
+        return None
+
+    # resources
+    def parse_resources(self):
+        de = self.dir_entry(2)
+        if de is None or de[0] == 0:
+            return
+        off = self.rva2off(de[0])
+        if off < 0 or not self.fits(off, 16):
+            return
+        ts, major, minor = _ys.unpack_from("<IHH", self.d, off + 4)
+        self.m["resource_timestamp"] = ts
+        self.m["resource_version"] = {"major": major, "minor": minor}
+        self.rsrc = off
+        self.state = [-1, -1, -1]
+        self.walk(off, 0, None, None, None)
+
+    def res_name(self, name):
+        if not name & 0x80000000:
+            return None
+        p = self.rsrc + (name & 0x7FFFFFFF)
+        if not self.fits(p, 2):
+            return None
+        ln = self.u16(p)
+        if ln > 1000 or not self.fits(p, 2 + ln * 2):
+            return None
+        return self.d[p + 2:p + 2 + ln * 2]
+
+    def walk(self, dir_off, level, tstr, nstr, lstr):
+        d = self.d
+        chars, named, ids = self.u32(dir_off), self.u16(dir_off + 12), self.u16(dir_off + 14)
+        if chars != 0 or named > 32768 or ids > 32768:
+            return 0
+        total = named + ids
+        ent = dir_off + 16
+        if not self.fits(ent, total * 8):
+            return 0
+        result = 0
+        for i in range(total):
+            self.walk_budget -= 1
+            if self.walk_budget < 0:
+                return 1
+            if not self.walk_budget & 4095:
+                self.ctx.check()
+            name, otd = _ys.unpack_from("<II", d, ent + 8 * i)
+            if otd == 0:
+                break                   # libyara does not advance past such an entry
+            sname = name - 0x100000000 if name & 0x80000000 else name
+            if level == 0:
+                self.state[0] = sname
+                tstr = self.res_name(name)
+            elif level == 1:
+                self.state[1] = sname
+                nstr = self.res_name(name)
+            elif level == 2:
+                self.state[2] = sname
+                lstr = self.res_name(name)
+            target = self.rsrc + (otd & 0x7FFFFFFF)
+            if otd & 0x80000000 and level < 2:
+                if target != dir_off and self.fits(target, 16):
+                    result = self.walk(target, level + 1, tstr, nstr, lstr)
+            elif self.fits(target, 16):
+                rva, size = _ys.unpack_from("<II", d, target)
+                if 0 < size <= 0x3FFFFFFF:
+                    if len(self.resources) >= 65536:
+                        result = 1
+                    else:
+                        self.collect(target, rva, size, tstr, nstr, lstr)
+            if result == 1:
+                break
+        return result
+
+    def collect(self, entry, rva, size, tstr, nstr, lstr):
+        r = {"rva": rva, "length": size}
+        off = self.rva2off(rva)
+        if off >= 0:
+            r["offset"] = off
+        for s, v, sk, ik in ((tstr, self.state[0], "type_string", "type"), (nstr, self.state[1], "name_string", "id"),
+                             (lstr, self.state[2], "language_string", "language")):
+            if s is not None:
+                r[sk] = s
+            elif v != -1:
+                r[ik] = v
+        if self.state[0] == 16:
+            self.version_info(entry)
+        self.resources.append(r)
+
+    def wide_end(self, o):
+        """Offset of the aligned 00 00 that ends the UTF-16 string at o, or -1."""
+        if not 0 <= o < self.n:
+            return -1
+        p = self.d.find(b"\x00\x00", o)
+        while p >= 0:
+            if (p - o) % 2 == 0:
+                return p
+            p = self.d.find(b"\x00\x00", p + 1)
+        return -1
+
+    def wide_is(self, o, text):
+        d = self.d
+        for k, ch in enumerate(text):
+            if d[o + 2 * k] != ch or d[o + 2 * k + 1] != 0:
+                return False
+        k = len(text)
+        return d[o + 2 * k] == 0 and d[o + 2 * k + 1] == 0
+
+    def wide_copy(self, o, size):
+        out = bytearray()
+        d, n = self.d, self.n
+        while len(out) < size - 1 and o < n and d[o] != 0:
+            out.append(d[o])
+            o += 2
+        return bytes(out)
+
+    def version_info(self, entry):
+        vo = self.rva2off(self.u32(entry))
+        if vo < 0 or not self.fits(vo, 6) or not self.fits(vo + 6, 32) or not self.wide_is(vo + 6, b"VS_VERSION_INFO"):
+            return
+        vi = vo + 92
+        while self.fits(vi + 6, 24) and self.wide_is(vi + 6, b"VarFileInfo") and self.u16(vi):
+            vi += (self.u16(vi) + 3) & ~3
+        while self.fits(vi + 6, 30) and self.wide_is(vi + 6, b"StringFileInfo") and self.u16(vi):
+            st = vi + 36
+            vi += (self.u16(vi) + 3) & ~3
+            while self.fits(st, 6) and self.wide_end(st + 6) >= 0 and self.u16(st) and st < vi:
+                s = st + ((6 + (self.wide_end(st + 6) - st - 6) + 2 + 3) & ~3)
+                st += (self.u16(st) + 3) & ~3
+                while self.fits(s, 6) and self.wide_end(s + 6) >= 0 and self.u16(s) and s < st:
+                    sv = s + ((6 + (self.wide_end(s + 6) - s - 6) + 2 + 3) & ~3)
+                    if self.wide_end(sv) >= 0:
+                        key = self.wide_copy(s + 6, 64)
+                        value = self.wide_copy(sv, 256) if self.u16(s + 2) else b""
+                        self.vinfo[key] = value
+                        self.vlist.append({"key": key, "value": value})
+                    s += (self.u16(s) + 3) & ~3
+
+    # rich header, debug directory
+    def parse_rich(self):
+        d = self.d
+        p = self.lf - 4
+        key = rich = 0
+        while p >= 64:
+            if self.u32(p) == 0x68636952:
+                key, rich = self.u32(p + 4), p
+                p -= 4
+                break
+            p -= 4
+        if key == 0:
+            return
+        dans = None
+        while p >= 64:
+            if self.u32(p) ^ key == 0x536E6144:
+                dans = p
+                break
+            p -= 4
+        if dans is None:
+            return
+        ln = rich - dans
+        raw = d[dans:rich]
+        words = _ys.unpack("<%dI" % (ln // 4), raw)
+        clear = _ys.pack("<%dI" % (ln // 4), *[w ^ key for w in words])
+        rs = {"offset": dans, "length": ln, "key": key, "raw_data": raw, "clear_data": clear}
+        if ln >= 16:
+            cnt = (ln - 16) // 8
+            rs["version_data"] = b"".join(clear[16 + 8 * i:20 + 8 * i] for i in range(cnt))
+        self.m["rich_signature"] = rs
+
+    def parse_debug(self):
+        de = self.dir_entry(6)
+        if de is None or de[1] == 0 or de[0] == 0:
+            return
+        off = self.rva2off(de[0])
+        if off < 0:
+            return
+        for i in range(de[1] // 28):
+            e = off + 28 * i
+            if not self.fits(e, 28):
+                break
+            if not i & 4095:
+                self.ctx.check()
+            if self.u32(e + 12) != 2:
+                continue
+            pcv = 0
+            if self.u32(e + 20):
+                pcv = self.rva2off(self.u32(e + 20))
+            if pcv <= 0 and self.u32(e + 24):
+                pcv = self.u32(e + 24)
+            if pcv <= 0 or not self.fits(pcv, 8):
+                continue
+            sig = self.u32(pcv)
+            po = None
+            if sig == 0x3031424E and self.fits(pcv, 17):
+                po = pcv + 16
+            elif sig == 0x53445352 and self.fits(pcv, 25):
+                po = pcv + 24
+            elif sig == 0x434F544D and self.fits(pcv, 21):
+                po = pcv + 20
+            if po is not None:
+                path = self.cstr(po, 4096)
+                if len(path) < 4096:
+                    self.m["pdb_path"] = path
+                    break
+
+    # imports
+    def parse_imports(self):
+        m = self.m
+        m["number_of_imports"] = 0
+        m["number_of_imported_functions"] = 0
+        dlls = []
+        de = self.dir_entry(1)
+        if de is None or de[0] == 0:
+            return dlls
+        desc = self.rva2off(de[0])
+        if desc < 0:
+            return dlls
+        parsed, nfun = 0, [0]
+        while self.fits(desc, 20) and self.u32(desc + 12) != 0 and parsed < 16384:
+            parsed += 1
+            noff = self.rva2off(self.u32(desc + 12))
+            if noff >= 0:
+                name = self.dll_name(noff, min(self.n - noff, 256))
+                if name is not None:
+                    funcs = self.parse_thunks(desc, name, nfun)
+                    if funcs:
+                        dlls.append((name, funcs))
+            desc += 20
+        m["number_of_imports"] = len(dlls)
+        m["number_of_imported_functions"] = nfun[0]
+        m["import_details"] = self.import_details(dlls)
+        return dlls
+
+    def dll_name(self, o, limit):
+        d = self.d
+        ln = 0
+        while ln < limit and d[o + ln] != 0:
+            c = d[o + ln]
+            if c < 32 or c > 126 or c in _YARA_BAD_DLL_CHARS:
+                return None
+            ln += 1
+        return d[o:o + ln] if 0 < ln < limit else None
+
+    def parse_thunks(self, desc, dll, nfun):
+        off = self.rva2off(self.u32(desc))
+        if off <= 0:
+            off = self.rva2off(self.u32(desc + 16))
+        if off < 0:
+            return []
+        first_thunk = self.u32(desc + 16)
+        if self.is64:
+            psz, fmt, flag, maxord, mask = 8, "<Q", 0x8000000000000000, 0x800000000000FFFF, _YMASK
+        else:
+            psz, fmt, flag, maxord, mask = 4, "<I", 0x80000000, 0x8000FFFF, 0xFFFFFFFF
+        funcs, parsed, idx = [], 0, 0
+        d = self.d
+        while self.fits(off, psz) and parsed < 16384 and nfun[0] < 16384:
+            thunk = _ys.unpack_from(fmt, d, off)[0]
+            if thunk == 0:
+                break
+            parsed += 1
+            name, ordn = None, None
+            if not thunk & flag:
+                o2 = self.rva2off(thunk)
+                if o2 >= 0 and self.fits(o2, 3):
+                    name = self.cstr(o2 + 2, 512)
+            elif thunk <= maxord:
+                ordn = thunk & 0xFFFF
+                name = _yara_ord_lookup(dll, ordn)
+            rva = (first_thunk + psz * idx) & mask
+            off += psz
+            idx += 1
+            if name is not None and not _YARA_VALID_FUNC_RE.match(name):
+                continue
+            if name is not None or ordn is not None:
+                funcs.append((name, ordn, rva))
+                nfun[0] += 1
+        return funcs
+
+    def parse_delayed_imports(self):
+        m = self.m
+        m["number_of_delayed_imports"] = 0
+        m["number_of_delayed_imported_functions"] = 0
+        dlls = []
+        de = self.dir_entry(13)
+        if de is None or de[0] == 0:
+            return dlls
+        desc = self.rva2off(de[0])
+        if desc < 0:
+            return dlls
+        d = self.d
+        ib = self.image_base
+        soi = self.u32(self.opt + 56)
+        psz = 8 if self.is64 else 4
+        fmt = "<Q" if self.is64 else "<I"
+        omask = 0x8000000000000000 if self.is64 else 0x80000000
+        nfun = 0
+
+        def norm(v):
+            return v - ib if v and v > ib else v
+
+        def ptr(rva):
+            o = self.rva2off(rva)
+            if o < 0 or not self.fits(o, psz):
+                return None
+            return _ys.unpack_from(fmt, d, o)[0]
+
+        while self.fits(desc, 32) and len(dlls) < 16384:
+            f = _ys.unpack_from("<8I", d, desc)
+            desc += 32
+            if not any(f):
+                break
+            attrs, name_rva, mh, iat, intt, biat, uit, _ts = f
+            if attrs > 1:
+                break
+            if not self.is64 and not attrs:
+                name_rva, iat, intt = (norm(name_rva) & 0xFFFFFFFF, norm(iat) & 0xFFFFFFFF, norm(intt) & 0xFFFFFFFF)
+            if intt >= soi or iat >= soi or name_rva < 64 or intt < 64:
+                break
+            no = self.rva2off(name_rva)
+            if no < 0:
+                continue
+            dll = self.dll_name(no, self.n - no)
+            if dll is None:
+                continue
+            funcs = []
+            name_ptr, func_ptr = intt, iat
+            while nfun < 16384:
+                na, fa = ptr(name_ptr), ptr(func_ptr)
+                if na is None or fa is None or na == 0 or fa == 0:
+                    break
+                if not na & omask:
+                    if not attrs:
+                        na = norm(na)
+                    o = self.rva2off(na + 2)
+                    if o < 0:
+                        name_ptr += psz
+                        func_ptr += psz
+                        continue
+                    funcs.append((self.cstr(o, 512), None, func_ptr))
+                else:
+                    funcs.append((_yara_ord_lookup(dll, na & 0xFFFF), na & 0xFFFF, func_ptr))
+                nfun += 1
+                name_ptr += psz
+                func_ptr += psz
+            dlls.append((dll, funcs))
+        m["number_of_delayed_imports"] = len(dlls)
+        m["number_of_delayed_imported_functions"] = nfun
+        m["delayed_import_details"] = self.import_details(dlls)
+        return dlls
+
+    @staticmethod
+    def import_details(dlls):
+        out = []
+        for name, funcs in dlls:
+            fl = []
+            for fname, ordn, rva in funcs:
+                f = {"name": fname}
+                if ordn is not None:
+                    f["ordinal"] = ordn
+                if rva:
+                    f["rva"] = _yi64(rva)
+                fl.append(f)
+            out.append({"library_name": name, "number_of_functions": len(funcs), "functions": fl})
+        return out
+
+    # exports
+    def parse_exports(self):
+        m = self.m
+        m["number_of_exports"] = 0
+        de = self.dir_entry(0)
+        if de is None or de[0] == 0:
+            return
+        off = self.rva2off(de[0])
+        if off < 0 or not self.fits(off, 40):
+            return
+        start, esize = off, de[1]
+        d = self.d
+        (_c, ts, _ma, _mi, name_rva, base, nfunc, nnames, a_funcs, a_names, a_ords) = \
+            _ys.unpack_from("<IIHHIIIIIII", d, off)
+        nexp = min(nfunc, 16384)
+        m["export_timestamp"] = ts
+        o = self.rva2off(name_rva)
+        if o > 0:
+            m["dll_name"] = self.cstr(o, self.n)
+        names_off = None
+        if nnames > 0:
+            o = self.rva2off(a_names)
+            if o < 0 or nnames > (self.n - o) // 4:
+                return
+            names_off = o
+        ords_off = self.rva2off(a_ords)
+        if ords_off < 0 or self.n - ords_off < 2 * nexp:
+            return
+        funcs_off = self.rva2off(a_funcs)
+        if funcs_off < 0 or self.n - funcs_off < 4 * nexp:
+            return
+        nn = min(nnames, nexp)
+        first = {}
+        if names_off is not None:
+            for j in range(nn):
+                first.setdefault(self.u16(ords_off + 2 * j), j)
+        details = []
+        for i in range(nexp):
+            fa = self.u32(funcs_off + 4 * i)
+            e = {"ordinal": (base + i) & 0xFFFFFFFF, "rva": fa}
+            fo = self.rva2off(fa)
+            if start < fo < start + esize:
+                e["forward_name"] = self.cstr(fo, 512)
+            elif fo >= 0:
+                e["offset"] = fo
+            j = first.get(i)
+            if j is not None:
+                no = self.rva2off(self.u32(names_off + 4 * j))
+                if no > 0:
+                    e["name"] = self.cstr(no, 512)
+            details.append(e)
+        m["export_details"] = details
+        m["number_of_exports"] = len(details)
+
+
+def _ype_fn(pe, fn):
+    """Module functions return undefined when the file is not a PE."""
+    if pe is None:
+        return lambda c, s, a: _YU
+    return lambda c, s, a: fn(pe, s, a)
+
+
+def _ype_section_index(pe, sig, a):
+    for i, sec in enumerate(pe.m["sections"]):
+        if sig == "s":
+            if sec["name"].split(b"\x00", 1)[0] == a[0].split(b"\x00", 1)[0]:
+                return i
+        elif sec["raw_data_offset"] <= a[0] < sec["raw_data_offset"] + sec["raw_data_size"]:
+            return i
+    return _YU
+
+
+def _ype_exports(pe, sig, a, index=False):
+    det = pe.m.get("export_details", [])
+    n = len(det)
+    miss = _YU if index else 0
+    if n == 0:
+        return miss
+    if sig == "i":
+        if a[0] == 0 or a[0] > n:
+            return miss
+        for i, e in enumerate(det):
+            if e["ordinal"] == a[0]:
+                return i if index else 1
+        return miss
+    for i, e in enumerate(det):
+        name = e.get("name")
+        if name is None:
+            continue
+        hit = (name.lower() == a[0].lower()) if sig == "s" else a[0].search(name.split(b"\x00", 1)[0]) is not None
+        if hit:
+            return i if index else 1
+    return miss
+
+
+def _ype_imports(pe, sig, a):
+    flags = 1
+    if sig[0] == "i":
+        flags, a, sig = a[0], a[1:], sig[1:]
+    lists = ([pe.imports] if flags & 1 else []) + ([pe.delayed] if flags & 2 else [])
+    if sig == "rr":
+        n = 0
+        for dlls in lists:
+            for dll, funcs in dlls:
+                mm = a[0].search(dll)
+                if mm and mm.end() > 0:
+                    for fname, _o, _r in funcs:
+                        if fname is None:
+                            continue
+                        mf = a[1].search(fname)
+                        if mf and mf.end() > 0:
+                            n += 1
+        return n
+    want = a[0].split(b"\x00", 1)[0].lower()
+    if sig == "s":
+        return sum(len(funcs) for dlls in lists for dll, funcs in dlls if dll.lower() == want)
+    for dlls in lists:
+        for dll, funcs in dlls:
+            if dll.lower() != want:
+                continue
+            for fname, ordn, _r in funcs:
+                if sig == "ss":
+                    if fname is not None and fname.lower() == a[1].split(b"\x00", 1)[0].lower():
+                        return 1
+                elif ordn is not None and ordn == a[1]:
+                    return 1
+    return 0
+
+
+def _ype_import_rva(key):
+    def fn(pe, sig, a):
+        for lib in pe.m.get(key, []):
+            if lib["library_name"].lower() != a[0].lower():
+                continue
+            for f in lib["functions"]:
+                if sig == "ss":
+                    if f.get("name") is not None and f["name"].lower() == a[1].lower():
+                        return f.get("rva", _YU)
+                elif f.get("ordinal", _YU) is not _YU and f["ordinal"] == a[1]:
+                    return f.get("rva", _YU)
+        return _YU
+    return fn
+
+
+def _ype_lang(mask):
+    def fn(pe, sig, a):
+        want = a[0] & _YMASK
+        for r in pe.resources:
+            lang = r.get("language")
+            if lang is not None and (lang & mask) == want:
+                return 1
+        return 0
+    return fn
+
+
+def _ype_rich(kind):
+    def fn(pe, sig, a):
+        rs = pe.m.get("rich_signature")
+        if rs is None or rs["length"] < 16:
+            return _YU
+        if kind == "version":
+            ver, tool = a[0], (a[1] if sig == "ii" else None)
+        else:
+            tool, ver = a[0], (a[1] if sig == "ii" else None)
+        clear, res = rs["clear_data"], 0
+        for i in range((rs["length"] - 16) // 8):
+            idv, times = _ys.unpack_from("<II", clear, 16 + 8 * i)
+            if (ver is None or ver == idv & 0xFFFF) and (tool is None or tool == idv >> 16):
+                res += times
+        return res
+    return fn
+
+
+def _ype_imphash(pe, sig, a):
+    if "imphash" not in pe.cache:
+        parts = []
+        for dll, funcs in pe.imports:
+            dot = dll.rfind(b".")
+            base = dll[:dot] if dot >= 0 and dll[dot:dot + 4].lower() in (b".ocx", b".sys", b".dll") else dll
+            for fname, _o, _r in funcs:
+                parts.append((base + b"." + (fname or b"")).lower())
+        pe.cache["imphash"] = _yara_md5(b",".join(parts)).hexdigest().encode()
+    return pe.cache["imphash"]
+
+
+def _ype_checksum(pe, sig, a):
+    """PE checksum as libyara computes it (its 32-bit end-around-carry sum gives
+    the same 16-bit result as folding the plain sum once at the end)."""
+    if "checksum" not in pe.cache:
+        d, n = pe.d, pe.n
+        full = n // 4
+        if _ysys.byteorder == "little":
+            total = sum(memoryview(d)[:4 * full].cast("I"))
+        else:
+            total = sum(_ys.unpack_from("<%dI" % full, d, 0))
+        skip = pe.opt + 64
+        if skip % 4 == 0 and skip < 4 * full:
+            total -= pe.u32(skip)
+        if n % 4 and not (skip % 4 == 0 and skip == 4 * full):
+            total += int.from_bytes(d[4 * full:], "little")
+        while total > 0xFFFFFFFF:
+            total = (total & 0xFFFFFFFF) + (total >> 32)
+        csum = (total & 0xFFFF) + (total >> 16)
+        csum += csum >> 16
+        pe.cache["checksum"] = (csum & 0xFFFF) + n
+    return pe.cache["checksum"]
+
+
+def _yara_pe_header(d):
+    n = len(d)
+    if n < 64 or d[:2] != b"MZ":
+        return None
+    lf = _ys.unpack_from("<i", d, 60)[0]
+    if lf < 0 or n < lf + 24 or d[lf:lf + 4] != b"PE\x00\x00" or n < lf + 24 + 224:
+        return None
+    magic = _ys.unpack_from("<H", d, lf + 24)[0]
+    if n < lf + 24 + (240 if magic == 0x20B else 224):
+        return None
+    return lf
+
+
+def _yara_pe_load(ctx):
+    m = dict(_YARA_PE_CONSTS)
+    m["is_pe"] = 0
+    lf = _yara_pe_header(ctx.data)
+    pe = None
+    if lf is not None:
+        pe = _YaraPE(ctx, lf)
+        m.update(pe.m)
+    for name, fn in (("calculate_checksum", _ype_checksum), ("imphash", _ype_imphash),
+                     ("section_index", _ype_section_index), ("exports", _ype_exports),
+                     ("exports_index", lambda p, s, a: _ype_exports(p, s, a, True)), ("imports", _ype_imports),
+                     ("import_rva", _ype_import_rva("import_details")),
+                     ("delayed_import_rva", _ype_import_rva("delayed_import_details")),
+                     ("locale", _ype_lang(0xFFFF)), ("language", _ype_lang(0xFF)),
+                     ("rva_to_offset", lambda p, s, a: (lambda r: _YU if r == -1 else r)(p.rva2off(a[0])))):
+        m[name] = _ype_fn(pe, fn)
+    m["is_dll"] = _ype_fn(pe, lambda p, s, a: p.m["characteristics"] & 0x2000)
+    m["is_32bit"] = _ype_fn(pe, lambda p, s, a: 0 if p.magic == 0x20B else 1)
+    m["is_64bit"] = _ype_fn(pe, lambda p, s, a: 1 if p.magic == 0x20B else 0)
+    rs = m.get("rich_signature")
+    rs = dict(rs) if rs else {}
+    rs["version"] = _ype_fn(pe, _ype_rich("version"))
+    rs["toolid"] = _ype_fn(pe, _ype_rich("toolid"))
+    m["rich_signature"] = rs
+    return m
+
+
+# elf -------------------------------------------------------------------------
+_YELF_SYM = ("array", ("struct", {"name": "s", "value": "i", "size": "i", "type": "i", "bind": "i", "shndx": "i"}))
+_YARA_ELF_SCHEMA = dict((k, "i") for k in _YARA_ELF_CONSTS)
+_YARA_ELF_SCHEMA.update(dict((k, "i") for k in (
+    "type machine entry_point number_of_sections sh_offset sh_entry_size number_of_segments ph_offset "
+    "ph_entry_size dynamic_section_entries symtab_entries dynsym_entries").split()))
+_YARA_ELF_SCHEMA.update({
+    "sections": ("array", ("struct", {"type": "i", "flags": "i", "address": "i", "name": "s", "size": "i",
+                                      "offset": "i"})),
+    "segments": ("array", ("struct", dict((k, "i") for k in (
+        "type flags offset virtual_address physical_address file_size memory_size alignment").split()))),
+    "dynamic": ("array", ("struct", {"type": "i", "val": "i"})),
+    "symtab": _YELF_SYM, "dynsym": _YELF_SYM,
+    "telfhash": ("func", {"": "s"}), "import_md5": ("func", {"": "s"}),
+})
+_YARA_ELF_LIMIT = 200000
+
+
+def _yara_elf_strtab(d, base, limit, index):
+    """libyara's str_table_entry: the NUL-terminated string at base+index, or None."""
+    if base >= limit or base < 0 or limit > len(d) or d[base] != 0 or index < 0 or index >= limit - base:
+        return None
+    z = d.find(b"\x00", base + index, limit)
+    return None if z < 0 else d[base + index:z]
+
+
+def _yara_elf_parse(ctx, m):
+    d = ctx.data
+    n = len(d)
+    if n < 16 or d[:4] != b"\x7fELF" or d[4] not in (1, 2) or d[5] not in (1, 2):
+        return None
+    b64 = d[4] == 2
+    e = "<" if d[5] == 1 else ">"
+    if n <= (64 if b64 else 52):
+        return None
+    if b64:
+        (etype, mach, _v, entry, phoff, shoff, _fl, _hs, phes, phn, shes, shn, shstr) = \
+            _ys.unpack_from(e + "HHIQQQIHHHHHH", d, 16)
+    else:
+        (etype, mach, _v, entry, phoff, shoff, _fl, _hs, phes, phn, shes, shn, shstr) = \
+            _ys.unpack_from(e + "HHIIIIIHHHHHH", d, 16)
+    S = _yi64
+    m.update({"type": etype, "machine": mach, "sh_offset": S(shoff), "sh_entry_size": shes,
+              "number_of_sections": shn, "ph_offset": S(phoff), "ph_entry_size": phes, "number_of_segments": phn})
+    shsz, phsz = (64, 56) if b64 else (40, 32)
+    shfmt = e + ("IIQQQQIIQQ" if b64 else "IIIIIIIIII")
+    phfmt = e + ("IIQQQQQQ" if b64 else "IIIIIIII")
+
+    def section(i):
+        v = _ys.unpack_from(shfmt, d, shoff + shsz * i)
+        return {"name": v[0], "type": v[1], "flags": v[2], "addr": v[3], "offset": v[4], "size": v[5], "link": v[6]}
+
+    def segment(i):
+        v = _ys.unpack_from(phfmt, d, phoff + phsz * i)
+        if b64:
+            return {"type": v[0], "flags": v[1], "offset": v[2], "vaddr": v[3], "paddr": v[4], "filesz": v[5],
+                    "memsz": v[6], "align": v[7]}
+        return {"type": v[0], "offset": v[1], "vaddr": v[2], "paddr": v[3], "filesz": v[4], "memsz": v[5],
+                "flags": v[6], "align": v[7]}
+
+    if entry != 0:
+        ep = _YU
+        if etype == 2:
+            if phoff != 0 and phoff <= n and phoff + phn * phsz <= n and phn:
+                for i in range(phn):
+                    s = segment(i)
+                    if s["vaddr"] <= entry < s["vaddr"] + s["memsz"]:
+                        ep = s["offset"] + (entry - s["vaddr"])
+                        break
+        elif shoff != 0 and shoff <= n and shoff + shn * shsz <= n and shn:
+            for i in range(shn):
+                s = section(i)
+                if s["type"] not in (0, 8) and s["addr"] <= entry < s["addr"] + s["size"]:
+                    ep = s["offset"] + (entry - s["addr"])
+                    break
+        if ep is not _YU:
+            m["entry_point"] = S(ep & _YMASK)
+    syms = {}
+    if shn < 0xFF00 and shstr < shn and shoff < n and shoff + shn * shsz <= n:
+        strtab = None
+        so = section(shstr)["offset"]
+        if so < n:
+            strtab = so
+        secs = []
+        tables = {}
+        for i in range(min(shn, _YARA_ELF_LIMIT)):
+            s = section(i)
+            rec = {"type": s["type"], "flags": S(s["flags"]), "address": S(s["addr"]), "size": S(s["size"]),
+                   "offset": S(s["offset"])}
+            if s["name"] < n and strtab:
+                nm = _yara_elf_strtab(d, strtab, n, s["name"])
+                if nm is not None:
+                    rec["name"] = nm
+            secs.append(rec)
+            if s["type"] in (2, 11) and s["link"] < shn:
+                lo = shoff + shsz * s["link"]
+                if lo + shsz <= n:
+                    ls = section(s["link"])
+                    if ls["type"] == 3:
+                        tables["symtab" if s["type"] == 2 else "dynsym"] = (s["offset"], s["size"], ls["offset"],
+                                                                         ls["size"])
+        m["sections"] = secs
+        ssz = 24 if b64 else 16
+        sfmt = e + ("IBBHQQ" if b64 else "IIIBBH")
+        for key in ("symtab", "dynsym"):
+            if key not in tables:
+                continue
+            t_off, t_size, s_off, s_size = tables[key]
+            if not (s_off + s_size <= n and t_off + t_size <= n):
+                continue
+            cnt = t_size // ssz
+            out, names = [], []
+            for j in range(min(cnt, _YARA_ELF_LIMIT)):
+                v = _ys.unpack_from(sfmt, d, t_off + ssz * j)
+                if b64:
+                    st_name, info, _o, shndx, value, size = v
+                else:
+                    st_name, value, size, info, _o, shndx = v
+                rec = {"bind": info >> 4, "type": info & 15, "shndx": shndx, "value": S(value), "size": S(size)}
+                nm = _yara_elf_strtab(d, s_off, s_off + s_size, st_name)
+                if nm is not None:
+                    rec["name"] = nm
+                names.append((nm, shndx))
+                out.append(rec)
+            if cnt > _YARA_ELF_LIMIT:
+                ctx.warn("elf.%s has %d entries; only the first %d are used" % (key, cnt, _YARA_ELF_LIMIT))
+            m[key] = out
+            m[key + "_entries"] = cnt
+            syms[key] = names
+    if 0 < phn < 0xFFFF and phoff < n and phoff + phn * phsz <= n:
+        segs = []
+        dsz = 16 if b64 else 8
+        dfmt = e + ("qQ" if b64 else "iI")
+        for i in range(phn):
+            s = segment(i)
+            segs.append({"type": s["type"], "flags": s["flags"], "offset": S(s["offset"]),
+                         "virtual_address": S(s["vaddr"]), "physical_address": S(s["paddr"]),
+                         "file_size": S(s["filesz"]), "memory_size": S(s["memsz"]), "alignment": S(s["align"])})
+            if s["type"] == 2:
+                dyn, j = [], 0
+                if s["offset"] < n:
+                    o = s["offset"]
+                    while o + dsz <= n and j < _YARA_ELF_LIMIT:
+                        tag, val = _ys.unpack_from(dfmt, d, o)
+                        dyn.append({"type": tag, "val": S(val)})
+                        j += 1
+                        o += dsz
+                        if tag == 0:
+                            break
+                m["dynamic"] = dyn
+                m["dynamic_section_entries"] = j
+        m["segments"] = segs
+    return syms
+
+
+def _yara_elf_load(ctx):
+    m = dict(_YARA_ELF_CONSTS)
+    syms = _yara_elf_parse(ctx, m)
+
+    def import_md5(c, s, a):
+        if syms is None:
+            return _YU
+        lst = syms.get("dynsym", syms.get("symtab"))
+        if lst is None:
+            return _YU
+        names = sorted(nm.lower() for nm, shndx in lst if nm and shndx == 0)
+        if not names:
+            return _YU
+        return _yara_md5(b",".join(names)).hexdigest().encode()
+
+    m["import_md5"] = import_md5
+    m["telfhash"] = lambda c, s, a: _YU          # needs TLSH, which this engine does not implement
+    return m
+
+
+_YARA_SCHEMAS = {"pe": _YARA_PE_SCHEMA, "elf": _YARA_ELF_SCHEMA, "math": _YARA_MATH_SCHEMA,
+                 "hash": _YARA_HASH_SCHEMA, "string": _YARA_STRING_SCHEMA, "time": _YARA_TIME_SCHEMA,
+                 "console": _YARA_CONSOLE_SCHEMA}
+_YARA_MODULES = _YARA_SCHEMAS
+_YARA_MODULE_LOADERS = {"pe": _yara_pe_load, "elf": _yara_elf_load, "math": _yara_math_load,
+                        "hash": _yara_hash_load, "string": _yara_string_load, "time": _yara_time_load,
+                        "console": _yara_console_load}
+_YARA_UNSUPPORTED_MODULES = ("dotnet", "magic", "cuckoo", "macho", "dex", "lnk", "vt")
+
+
+def yara_parse_externals(pairs):
+    """["name=value", …] → ({name: value}, [problems]). Values are typed like
+    yara's -d option: true/false, integers (also 0x…), floats, else text."""
+    out, bad = {}, []
+    for raw in pairs or []:
+        raw = str(raw).strip()
+        if not raw:
+            continue
+        name, eq, val = raw.partition("=")
+        name = name.strip()
+        if not eq or not name:
+            bad.append('"%s" is not name=value' % raw[:80])
+            continue
+        v = val.strip()
+        if v in ("true", "false"):
+            out[name] = v == "true"
+        elif re.fullmatch(r"-?(?:0x[0-9a-fA-F]{1,16}|[0-9]{1,19})", v):
+            out[name] = int(v, 0) if not re.fullmatch(r"-?0[0-9]+", v) else int(v, 10)
+        elif re.fullmatch(r"-?[0-9]{1,300}\.[0-9]{1,300}", v):
+            out[name] = float(v)
+        else:
+            if len(v) >= 2 and v[0] == v[-1] == '"':
+                v = v[1:-1]
+            out[name] = v
+    return out, bad
+
+
+def action_yara(rule_text: str, data: bytes, externals=None) -> dict:
     header()
-    print(f"{C.BOLD}  YARA-LITE{C.RESET} {C.GRAY}— match a file against YARA rules (subset){C.RESET}\n")
-    d = yara_scan(rule_text, data)
+    print(f"{C.BOLD}  YARA SCANNER{C.RESET} {C.GRAY}— YARA rules (libyara 4.5 language) against one file{C.RESET}\n")
+    d = yara_scan(rule_text, data, externals=externals)
     if "error" in d:
-        warn(d["error"]); pause(); return
-    print(f"  {C.GRAY}File:{C.RESET} {d['size']} B  {C.GRAY}Rules matched:{C.RESET} {C.BOLD}{d['match_count']}/{len(d['rules'])}{C.RESET}")
-    for r in d["rules"]:
+        warn(d["error"])
+        for e in d.get("errors", []):
+            print(f"  {C.YELLOW}[error]{C.RESET} {e['rule']}: {e['error']}")
+        pause()
+        return d
+    shown = [r for r in d["rules"] if not r["private"]]
+    print(f"  {C.GRAY}File:{C.RESET} {d['size']} B  {C.GRAY}Rules matched:{C.RESET} "
+          f"{C.BOLD}{d['match_count']}/{len(shown)}{C.RESET}"
+          + (f"  {C.GRAY}Modules:{C.RESET} {', '.join(d['modules'])}" if d["modules"] else ""))
+    for r in shown:
         tag = f"{C.GREEN}MATCH{C.RESET}" if r["matched"] else f"{C.GRAY}no{C.RESET}"
-        print(f"\n  [{tag}] {C.BOLD}{r['rule']}{C.RESET}")
+        tags = f" {C.GRAY}[{' '.join(r['tags'])}]{C.RESET}" if r["tags"] else ""
+        print(f"\n  [{tag}] {C.BOLD}{r['rule']}{C.RESET}{tags}")
+        if r["matched"]:
+            for k, v in r["meta"]:
+                print(f"      {C.GRAY}{k} = {v}{C.RESET}")
         for s in r["strings"]:
-            print(f"      {C.CYAN}${s['id']}{C.RESET} {C.GRAY}×{s['count']} at {', '.join(s['offsets'])}{C.RESET}")
+            more = " …" if s["count"] > len(s["offsets"]) else ""
+            print(f"      {C.CYAN}${s['id']}{C.RESET} {C.GRAY}×{s['count']} at {', '.join(s['offsets'])}{more}"
+                  f"  {s['first']['text']}{C.RESET}")
     for e in d["errors"]:
-        print(f"\n  {C.YELLOW}[skipped]{C.RESET} {e['rule']}: {e['error']}")
+        print(f"\n  {C.YELLOW}[error]{C.RESET} {e['rule']}: {e['error']}")
+    for w in d["warnings"]:
+        print(f"  {C.YELLOW}[warning]{C.RESET} {w}")
+    for line in d["console"]:
+        print(f"  {C.GRAY}[console]{C.RESET} {line}")
     print(f"\n  {C.GRAY}SHA-256: {d['sha256']}{C.RESET}")
     pause()
+    return d
 
 
 def action_iocs(text: Optional[str] = None):
@@ -13810,6 +17413,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font:13px/1.55 va
   text-transform:uppercase;margin:22px 0 10px}
 .cat::after{content:"";flex:1;height:1px;background:var(--line)}
 .cat .asis{text-transform:none;letter-spacing:0;font-weight:600}
+.card > .cat:first-child{margin-top:0}
+.cat.yhead{flex-wrap:wrap;row-gap:6px}.cat.yhead .tag{margin-left:0}.cat.yhead code.asis{min-width:0;overflow-wrap:anywhere}
 .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr));gap:0 12px;align-items:start}
 .list > .cat{grid-column:1/-1}
 
@@ -14182,7 +17787,7 @@ nav.side button:hover{padding-left:16px}
   <button data-tab="document" data-desc="PDF / Office document: macros, auto-run, JavaScript, DDE, external loads"><svg class="i"><use href="#i-note"/></svg>Document analyzer</button>
   <button data-tab="sqlite" data-desc="SQLite database: schema, browser history, cookies, row preview"><svg class="i"><use href="#i-archive"/></svg>SQLite inspector</button>
   <button data-tab="regf" data-desc="Windows registry hive: keys, values, persistence and execution artifacts"><svg class="i"><use href="#i-device"/></svg>Registry hive</button>
-  <button data-tab="yara" data-desc="Match a file against YARA rules (strings + subset of conditions)"><svg class="i"><use href="#i-shield"/></svg>YARA scanner</button>
+  <button data-tab="yara" data-desc="Match a file against YARA rules (full rule language, pe / elf / math / hash modules)"><svg class="i"><use href="#i-shield"/></svg>YARA scanner</button>
   <button data-tab="evtx" data-desc="Windows Event Log: decode EVTX records and flag notable security events"><svg class="i"><use href="#i-book"/></svg>Event log (EVTX)</button>
   <button data-tab="url" data-desc="Suspicious link? Phishing signs, risk"><svg class="i"><use href="#i-link"/></svg>URL analyzer</button>
   <button data-tab="exif" data-desc="Image metadata: camera, date, GPS"><svg class="i"><use href="#i-image"/></svg>EXIF</button>
@@ -14543,11 +18148,13 @@ nav.side button:hover{padding-left:16px}
 </section>
 
 <section id="tab-yara" hidden>
-  <div class="sec-head"><h2>YARA scanner <span class="tag">lite</span></h2>
-    <p>Paste one or more YARA rules, pick a file, and scan it. This is a from-scratch YARA-lite engine: it supports text, hex and regex strings (with nocase, wide, ascii, fullword; hex wildcards and [n-m] jumps) and conditions built from string identifiers, #counts, "N of them" / "any of ($a*)", filesize and uint8/16/32 checks, with and / or / not. Rules that use features it does not implement (PE/ELF modules, loops, positional operators) are reported as skipped rather than silently mis-evaluated. The file is scanned on your own local server.</p></div>
+  <div class="sec-head"><h2>YARA scanner</h2>
+    <p>Paste one or more YARA rules, pick a file, and scan it. The engine is written from scratch in Python and follows the grammar and semantics of libyara 4.5: text, hex and regex strings with every modifier (nocase, wide, ascii, fullword, private, xor, base64, base64wide), the whole condition language (#, @ and ! with at / in, N / all / any / none / N% of, for … of and for … in loops, rule sets, undefined values, private and global rules, external variables) and the <code>pe</code>, <code>elf</code>, <code>math</code>, <code>hash</code>, <code>string</code>, <code>time</code> and <code>console</code> modules. Errors and warnings are reported per rule, with the line. Differences from YARA: regular expressions run on Python's <code>re</code> (same syntax and limits, translated); there are no <code>dotnet</code>, <code>magic</code>, <code>cuckoo</code>, <code>macho</code>, <code>dex</code> or <code>lnk</code> modules, no Authenticode signature fields in <code>pe</code>, <code>elf.telfhash()</code> is not computed, <code>include</code> is not supported and it scans files, not process memory. The file is scanned on your own local server.</p></div>
   <div class="panel">
     <label for="yara-rules">Rules</label>
     <textarea id="yara-rules" rows="8" spellcheck="false" placeholder="rule Suspicious {&#10;  strings:&#10;    $a = &quot;powershell&quot; nocase&#10;    $mz = { 4D 5A 90 00 }&#10;    $c = /https?:\/\/[0-9]{1,3}(\.[0-9]{1,3}){3}/&#10;  condition:&#10;    uint16(0) == 0x5A4D and (any of ($a,$c) or filesize &lt; 10KB)&#10;}"></textarea>
+    <label for="yara-ext" style="margin-top:10px">External variables (optional — one name=value per line, like yara -d)</label>
+    <textarea id="yara-ext" rows="2" spellcheck="false" placeholder="filename=&quot;invoice.exe&quot;&#10;is_mail_attachment=true"></textarea>
     <label for="yara-file" style="margin-top:10px">File to scan</label>
     <input id="yara-file" type="file">
     <div class="acts"><button type="button" class="btn primary" id="yara-go">Scan</button></div>
@@ -19036,6 +22643,8 @@ async function loadYara() {
   if (!rules.trim()) { msg.className = "msg"; msg.textContent = "Paste at least one YARA rule."; return; }
   if (!f) { msg.className = "msg"; msg.textContent = "Choose a file to scan."; return; }
   if (f.size > 32 * 1024 * 1024) { msg.className = "msg"; msg.textContent = "File larger than 32 MB — use the CLI: --yara rules.yar " + f.name; return; }
+  const ext = $("yara-ext").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const qs = ext.length ? "?" + ext.map((s) => "d=" + encodeURIComponent(s)).join("&") : "";
   msg.className = "msg"; msg.textContent = "Scanning " + f.name + " …";
   let d;
   busy(1);
@@ -19043,37 +22652,54 @@ async function loadYara() {
     const rb = new TextEncoder().encode(rules);
     const hdr = new Uint8Array(4); new DataView(hdr.buffer).setUint32(0, rb.length, true);
     const body = new Blob([hdr, rb, await f.arrayBuffer()]);
-    const r = await fetch("/api/yara", {method: "POST", headers: {"Accept": "application/json"}, body});
+    const r = await fetch("/api/yara" + qs, {method: "POST", headers: {"Accept": "application/json"}, body});
     d = await jsonOf(r, "Bad response from the server.");
     if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
   } catch (e) { busy(-1); if (!stale("yara", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
   busy(-1);
   if (stale("yara", t)) return;
   out.replaceChildren();
-  if (d.error) { msg.className = "msg"; msg.textContent = d.error; return; }
+  const list = (title, cls, items) => {
+    if (!items || !items.length) return;
+    const c = el("div", "card"); c.appendChild(el("div", "cat", title));
+    const ul = el("ul", "issues");
+    for (const x of items) ul.appendChild(el("li", cls, x));
+    c.appendChild(ul); out.appendChild(c);
+  };
+  if (d.error) {
+    msg.className = "msg"; msg.textContent = d.error;
+    list("Errors", "warn", (d.errors || []).map((e) => `${e.rule}: ${e.error}`));
+    return;
+  }
+  const shown = d.rules.filter((r) => !r.private);
   msg.className = "msg " + (d.match_count ? "" : "okmsg");
-  msg.textContent = `${d.match_count} of ${d.rules.length} rule${d.rules.length === 1 ? "" : "s"} matched · ${fmtBytes(d.size)}`;
+  msg.textContent = `${d.match_count} of ${shown.length} rule${shown.length === 1 ? "" : "s"} matched · ${fmtBytes(d.size)}` +
+    (d.modules && d.modules.length ? " · modules: " + d.modules.join(", ") : "") +
+    (d.errors && d.errors.length ? ` · ${d.errors.length} error${d.errors.length === 1 ? "" : "s"}` : "");
+  list("Errors", "warn", (d.errors || []).map((e) => `${e.rule}: ${e.error}`));
   for (const r of d.rules) {
     const c = el("div", "card");
-    const head = el("div", "cat");
+    const head = el("div", "cat yhead");
     head.append(el("span", "tag " + (r.matched ? "" : "warn"), r.matched ? "MATCH" : "no match"), el("code", "asis", r.rule));   // rule names are case-sensitive
+    for (const tg of r.tags || []) head.appendChild(el("span", "tag dim asis", tg));   // so are tags
+    if (r.private) head.appendChild(el("span", "tag warn", "private (not reported by YARA)"));
+    if (r.global) head.appendChild(el("span", "tag", "global"));
     c.appendChild(head);
+    if (r.meta && r.meta.length) c.appendChild(el("p", "note", r.meta.map((m) => m[0] + " = " + m[1]).join(" · ")));
     if (r.strings && r.strings.length) {
-      const ul = el("ul", "issues");
-      for (const s of r.strings) ul.appendChild(el("li", r.matched ? "ok" : "", `$${s.id} ×${s.count}  @ ${s.offsets.join(", ")}`));
-      c.appendChild(ul);
+      c.appendChild(npTable(["String", "Hits", "Offsets", "First match"], r.strings.map((s) => [
+        "$" + s.id, s.count, s.offsets.join(", ") + (s.count > s.offsets.length ? " …" : ""),
+        s.first.text + (s.first.more ? " …" : "")])));
     } else if (r.matched) {
-      c.appendChild(el("p", "note", "Matched on condition (no string hits to show)."));
+      c.appendChild(el("p", "note", "Matched on its condition (no string hits to show)."));
     }
     out.appendChild(c);
   }
-  if (d.errors && d.errors.length) {
-    const c = el("div", "card"); c.appendChild(el("div", "cat", "Skipped rules"));
-    const ul = el("ul", "issues");
-    for (const e of d.errors) ul.appendChild(el("li", "warn", `${e.rule}: ${e.error}`));
-    c.appendChild(ul); out.appendChild(c);
-  }
-  out.appendChild(el("p", "note", "SHA-256: " + d.sha256));
+  list("Warnings", "warn", d.warnings);
+  list("Console output", "", d.console);
+  const fk = kv([["File", f.name], ["Size", fmtBytes(d.size)], ["SHA-256", d.sha256]]);
+  const fa = el("div", "acts"); fa.style.gridColumn = "1 / -1"; fa.appendChild(copyBtn(d.sha256)); fk.appendChild(fa);
+  out.appendChild(fk);
 }
 async function loadEvtx() {
   const inp = $("evtx-file"), out = $("evtx-out"), msg = $("evtx-msg"), t = ticket("evtx");
@@ -20693,13 +24319,17 @@ def web_route_post(path: str, body: bytes):
         rlen = int.from_bytes(body[:4], "little")
         if 4 + rlen > len(body):
             return bad("Malformed request (rules length).")
-        rules = body[4:4 + rlen].decode("utf-8", "replace")
+        rules = body[4:4 + rlen].decode("utf-8", "surrogateescape")
         filedata = body[4 + rlen:]
         if not rules.strip():
             return bad("No YARA rules provided.")
         if not filedata:
             return bad("No file uploaded.")
-        return js(yara_scan(rules, filedata))
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+        ext, problems = yara_parse_externals(qs.get("d", [])[:64])
+        if problems:
+            return bad("External variables: " + "; ".join(problems))
+        return js(yara_scan(rules, filedata, externals=ext))
     if route == "/api/evtx":
         if not body:
             return bad("No file uploaded.")
@@ -21436,14 +25066,23 @@ def cli_main():
         if "error" in r: return 1
         return 2 if any(n["level"] == "high" for n in r.get("notable", []) + r.get("findings", [])) else 0
     if cmd == "--yara":
-        if len(args) < 3: err("Usage: --yara <rules.yar> <target-file>"); return 1
+        pos, defs, i = [], [], 1
+        while i < len(args):
+            if args[i] == "-d" and i + 1 < len(args):
+                defs.append(args[i + 1]); i += 2
+            elif args[i].startswith("-d") and len(args[i]) > 2:
+                defs.append(args[i][2:]); i += 1
+            else:
+                pos.append(args[i]); i += 1
+        if len(pos) < 2: err("Usage: --yara <rules.yar> <target-file> [-d name=value ...]"); return 1
+        ext, problems = yara_parse_externals(defs)
+        if problems: err("; ".join(problems)); return 1
         try:
-            with open(args[1], "r", encoding="utf-8", errors="replace") as fh: rules = fh.read(4 * 1024 * 1024)
-            with open(args[2], "rb") as fh: data = fh.read(256 * 1024 * 1024)
+            with open(pos[0], "rb") as fh: rules = fh.read(4 * 1024 * 1024).decode("utf-8", "surrogateescape")
+            with open(pos[1], "rb") as fh: data = fh.read(256 * 1024 * 1024)
         except OSError as e:
             err(f"Cannot read file: {e}"); return 1
-        action_yara(rules, data)
-        r = yara_scan(rules, data)
+        r = action_yara(rules, data, ext)
         if "error" in r: return 1
         return 2 if r.get("match_count") else 0
     if cmd in ("--evtx", "--evt"):
