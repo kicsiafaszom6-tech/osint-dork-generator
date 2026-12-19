@@ -5958,6 +5958,200 @@ class TestStripMetadata(unittest.TestCase):
 
 
 
+class TestGraphTransform(unittest.TestCase):
+    """Maltego-style transforms on graph nodes: what a (mocked) lookup returned becomes linked nodes, nothing else."""
+
+    def ents(self, r):
+        return [(e["type"], e["label"], e["rel"]) for e in r["entities"]]
+
+    def test_domain_dns(self):
+        recs = {"A": ["93.184.216.34", "93.184.216.34"], "AAAA": ["2606:2800:220:1::248"], "CNAME": [],
+                "MX": ["10 mx1.Example.net.", "20 mx2.example.net.", "0 ."], "NS": ["a.iana-servers.net.", "b.iana-servers.net."],
+                "TXT": ["v=spf1 -all"], "CAA": [], "SOA": ["x"]}
+        with mock.patch.object(dork, "dns_records", lambda d: {"domain": d, "records": recs, "exists": True, "errors": []}) as m:
+            r = dork.graph_transform("domain", "dns", "Example.COM")
+        self.assertEqual(self.ents(r), [
+            ("ip", "93.184.216.34", "A record"), ("ip", "2606:2800:220:1::248", "AAAA record"),
+            ("domain", "mx1.example.net", "mail server (MX)"), ("domain", "mx2.example.net", "mail server (MX)"),
+            ("domain", "a.iana-servers.net", "name server (NS)"), ("domain", "b.iana-servers.net", "name server (NS)")])
+        self.assertEqual(r["entities"][2]["note"], "priority 10")
+        self.assertRegex(r["date"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertIn("dns.google", r["source"])
+
+    def test_no_self_node_and_cname(self):
+        recs = {"A": [], "AAAA": [], "CNAME": ["example.com.", "edge.cdn.example."], "MX": [], "NS": []}
+        with mock.patch.object(dork, "dns_records", lambda d: {"domain": d, "records": recs, "exists": True, "errors": []}):
+            r = dork.graph_transform("domain", "dns", "example.com")
+        self.assertEqual(self.ents(r), [("domain", "edge.cdn.example", "alias of (CNAME)")])
+
+    def test_email_domain_offline_and_mx(self):
+        before = dork.net_log()["total"]
+        r = dork.graph_transform("email", "domain", "Jane.Doe@Example.COM")
+        self.assertEqual(self.ents(r), [("domain", "example.com", "email domain")])
+        self.assertEqual(r["source"], "no lookup")
+        self.assertEqual(dork.net_log()["total"], before)
+        calls = []
+        with mock.patch.object(dork, "dns_query", lambda n, t, cache=True: calls.append((n, t)) or {"answers": ["5 aspmx.l.google.com."]}):
+            r = dork.graph_transform("email", "mx", "jane@example.com")
+        self.assertEqual(calls, [("example.com", "MX")])
+        self.assertEqual(self.ents(r), [("domain", "aspmx.l.google.com", "mail server (MX)")])
+        self.assertIn("Invalid email", dork.graph_transform("email", "domain", "not-an-email")["error"])
+
+    def test_whois_domain_hides_redacted_registrant(self):
+        rd = {"kind": "domain", "registrar": "Example Registrar, Inc.", "registrant": "REDACTED FOR PRIVACY", "abuse": "abuse@registrar.example",
+              "nameservers": ["ns1.example.net"], "events": {"registration": "1995-08-14"}, "source": "https://rdap.org/domain/example.com"}
+        with mock.patch.object(dork, "rdap_lookup", lambda q: dict(rd, query=q)):
+            r = dork.graph_transform("domain", "whois", "example.com")
+        self.assertEqual(self.ents(r), [("org", "Example Registrar, Inc.", "registrar"), ("domain", "ns1.example.net", "name server (NS)"),
+                                        ("email", "abuse@registrar.example", "abuse contact")])
+        self.assertEqual(r["entities"][0]["note"], "registered 1995-08-14")
+        self.assertTrue(any("hidden" in i for i in r["info"]))
+        self.assertEqual(r["source"], "https://rdap.org/domain/example.com")
+        with mock.patch.object(dork, "rdap_lookup", lambda q: dict(rd, registrant="Example Holdings Ltd")):
+            r = dork.graph_transform("domain", "whois", "example.com")
+        self.assertIn(("org", "Example Holdings Ltd", "registrant"), self.ents(r))
+
+    def test_whois_ip_and_ptr(self):
+        with mock.patch.object(dork, "rdap_lookup", lambda q: {"kind": "ip", "registrant": "EXAMPLE-NET", "abuse": "abuse@net.example",
+                                                              "range": "192.0.2.0 – 192.0.2.255", "country": "US", "events": {}}):
+            r = dork.graph_transform("ip", "whois", "192.0.2.7")
+        self.assertEqual(self.ents(r), [("org", "EXAMPLE-NET", "network owner"), ("email", "abuse@net.example", "abuse contact")])
+        self.assertIn("US", r["entities"][0]["note"])
+        calls = []
+        with mock.patch.object(dork, "dns_query", lambda n, t, cache=True: calls.append((n, t)) or {"answers": ["host7.example.net."]}):
+            r = dork.graph_transform("ip", "ptr", "192.0.2.7")
+        self.assertEqual(calls, [("7.2.0.192.in-addr.arpa", "PTR")])
+        self.assertEqual(self.ents(r), [("domain", "host7.example.net", "reverse DNS (PTR)")])
+        self.assertIn("Invalid IP", dork.graph_transform("ip", "ptr", "example.com")["error"])
+        self.assertEqual(dork.DNS_TYPES["PTR"], 12)
+
+    def test_subdomains_limit_and_order(self):
+        subs = [{"name": f"h{i:02d}.example.com", "interesting": None, "active": False, "seen_last": "", "sources": ["crt.sh"], "last": ""}
+                for i in range(44)]
+        subs.append({"name": "vpn.example.com", "interesting": "vpn", "active": True, "seen_last": "", "sources": ["crt.sh", "urlscan.io"],
+                     "last": "2027-01-01"})
+        res = {"domain": "example.com", "total": 45, "subdomains": subs, "sources": [{"name": "crt.sh", "error": None},
+               {"name": "urlscan.io", "error": None}, {"name": "RapidDNS", "error": "HTTP 503"}]}
+        with mock.patch.object(dork, "subdomains", lambda d, resolve=False: res):
+            r = dork.graph_transform("domain", "subs", "example.com")
+        self.assertEqual(len(r["entities"]), 40)
+        self.assertEqual(r["entities"][0]["label"], "vpn.example.com")
+        self.assertIn("★ vpn", r["entities"][0]["note"])
+        self.assertTrue(any("40 of 45" in i for i in r["info"]))
+        self.assertEqual(r["source"], "crt.sh, urlscan.io")
+
+    def test_cert(self):
+        with mock.patch.object(dork, "tls_info", lambda h, allow_private=False, deep=True: {
+                "ip": "203.0.113.5", "other_domains": ["example.org", "example.net"], "issuer": "Let's Encrypt / R11",
+                "not_before": "2026-11-01T00:00:00", "not_after": "2027-01-30T00:00:00"}):
+            r = dork.graph_transform("domain", "cert", "example.com")
+        self.assertEqual(self.ents(r), [("ip", "203.0.113.5", "TLS server address"), ("domain", "example.org", "on the same TLS certificate"),
+                                        ("domain", "example.net", "on the same TLS certificate")])
+        self.assertTrue(r["info"][0].startswith("Certificate issued by Let's Encrypt"))
+
+    PAGE = (b'<html><head><script async src="https://www.googletagmanager.com/gtag/js?id=G-AB12CD34EF"></script>'
+            b"<script>gtag('config', 'G-AB12CD34EF'); fbq('init', '123456789012345');</script>"
+            b'<script>(function(w,d,s,l,i){})(window,document,"script","dataLayer","GTM-K9X8Z7");</script></head><body>'
+            b'<a href="mailto:press@acme-widgets.io">press@acme-widgets.io</a> Contact: info&#64;acme-widgets.io '
+            b'<input placeholder="you@acme-widgets.io"> <script src="https://k3y@o1.ingest.sentry.io/2"></script> '
+            b'<img src="logo@2x.png"> <a href="tel:+36 (1) 234-5678">call</a> <a href="tel:12">x</a>'
+            b'<a href="https://twitter.com/ExampleCorp">X</a> <a href="https://twitter.com/intent/tweet?text=hi">share</a>'
+            b'<a href="https://www.facebook.com/sharer/sharer.php?u=x">share</a> <a href="https://www.linkedin.com/company/example/">in</a>'
+            b'<a href="https://github.com/example">gh</a> <a href="https://evil.example/page">other</a>'
+            b'<ins class="adsbygoogle" data-ad-client="ca-pub-1234567890123456"></ins> UA-12345678-1</body></html>')
+
+    def fake_follow(self, url, allow_private, timeout, verify=True):
+        return [(200, url)], (200, {"Content-Type": "text/html; charset=utf-8"}, self.PAGE), url, None
+
+    def test_site(self):
+        with mock.patch.object(dork, "_wc_follow", self.fake_follow):
+            r = dork.graph_transform("domain", "site", "example.com")
+        got = self.ents(r)
+        self.assertIn(("email", "press@acme-widgets.io", "email on the page"), got)
+        self.assertIn(("email", "info@acme-widgets.io", "email on the page"), got)
+        for junk in ("logo@2x.png", "you@", "sentry"): self.assertNotIn(junk, str(got))
+        self.assertIn(("phone", "+3612345678", "phone link on the page"), got)
+        self.assertIn(("url", "https://twitter.com/ExampleCorp", "X / Twitter profile linked"), got)
+        self.assertIn(("url", "https://linkedin.com/company/example", "LinkedIn profile linked"), got)
+        self.assertIn(("url", "https://github.com/example", "GitHub profile linked"), got)
+        self.assertNotIn("intent", str(got)); self.assertNotIn("sharer", str(got)); self.assertNotIn("evil.example", str(got))
+        for tid, what in (("G-AB12CD34EF", "Google Analytics 4 ID"), ("GTM-K9X8Z7", "Google Tag Manager ID"),
+                          ("ca-pub-1234567890123456", "Google AdSense publisher ID"), ("123456789012345", "Meta (Facebook) pixel ID"),
+                          ("UA-12345678-1", "Google Analytics (Universal) ID")):
+            self.assertIn(("other", tid, what), got)
+        self.assertEqual(sum(1 for e in got if e[1] == "G-AB12CD34EF"), 1)
+        with mock.patch.object(dork, "_wc_follow", lambda *a, **k: ([], None, a[0], "Non-public address (10.0.0.1)")):
+            self.assertIn("Non-public", dork.graph_transform("url", "site", "http://intranet.example/")["error"])
+        self.assertIn("Only http", dork.graph_transform("url", "site", "ftp://example.com/")["error"])
+
+    def test_site_empty_page_and_not_html(self):
+        empty = lambda url, *a, **k: ([(200, url)], (200, {"Content-Type": "text/html"}, b"<html>hi</html>"), url, None)
+        with mock.patch.object(dork, "_wc_follow", empty):
+            r = dork.graph_transform("url", "site", "https://example.com/about")
+        self.assertEqual(r["entities"], [])
+        self.assertTrue(any("JavaScript" in i for i in r["info"]))
+        pdf = lambda url, *a, **k: ([(200, url)], (200, {"Content-Type": "application/pdf"}, b"%PDF"), url, None)
+        with mock.patch.object(dork, "_wc_follow", pdf):
+            self.assertIn("Not a web page", dork.graph_transform("url", "site", "https://example.com/a.pdf")["error"])
+
+    def test_url_host_and_user_accounts(self):
+        self.assertEqual(self.ents(dork.graph_transform("url", "domain", "https://Sub.Example.com:8443/x?y=1")),
+                         [("domain", "sub.example.com", "hosted on")])
+        self.assertEqual(self.ents(dork.graph_transform("url", "domain", "http://192.0.2.9/login")), [("ip", "192.0.2.9", "hosted on")])
+        found = [{"site": "GitHub", "url": "https://github.com/jdoe", "cat": "coding"}, {"site": "Reddit", "url": "https://www.reddit.com/user/jdoe", "cat": "social"}]
+        with mock.patch.object(dork, "username_scan", lambda n: {"found": found, "checked": 550, "failed": 3, "total": 560}):
+            r = dork.graph_transform("user", "accounts", "jdoe")
+        self.assertEqual(self.ents(r), [("url", "https://github.com/jdoe", "account on GitHub"),
+                                        ("url", "https://www.reddit.com/user/jdoe", "account on Reddit")])
+        self.assertIn("Checked 550 of 560", r["info"][0]); self.assertIn("3 did not answer", r["info"][0])
+
+    def test_unknown_and_errors(self):
+        self.assertIn("Unknown transform", dork.graph_transform("person", "dns", "x")["error"])
+        self.assertIn("Unknown transform", dork.graph_transform("domain", "nope", "x")["error"])
+        self.assertIn("Invalid domain", dork.graph_transform("domain", "dns", "not a domain")["error"])
+        self.assertIn("Empty", dork.graph_transform("domain", "dns", "  ")["error"])
+        with mock.patch.object(dork, "dns_records", lambda d: {"error": "DNS is not reachable."}):
+            self.assertEqual(dork.graph_transform("domain", "dns", "example.com"), {"error": "DNS is not reachable."})
+
+    def test_route(self):
+        st, ct, body, _ = dork.web_route("/api/transform?type=email&t=domain&q=" + urllib.parse.quote("a@example.com"))
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(body)["entities"][0]["label"], "example.com")
+        self.assertEqual(dork.web_route("/api/transform?type=email&t=bogus&q=a")[0], 400)
+        self.assertEqual(dork.web_route("/api/transform?type=domain&t=dns&q=")[0], 400)
+        self.assertEqual(dork.web_route("/api/transform?type=domain&t=dns&q=not+a+domain")[0], 400)
+        with mock.patch.object(dork, "dns_records", lambda d: {"error": "DNS is not reachable."}):
+            st, _, body, _ = dork.web_route("/api/transform?type=domain&t=dns&q=example.com")
+        self.assertEqual((st, json.loads(body)["error"]), (502, "DNS is not reachable."))
+        self.assertIn("/api/transform", dork._HEAVY_ROUTES)
+
+    def test_page_has_the_same_transforms(self):
+        page = dork.web_route("/")[2].decode()
+        self.assertNotIn("__G_TRANSFORMS__", page)
+        m = re.search(r"const G_TRANSFORMS = (\{.*?\});", page)
+        self.assertIsNotNone(m)
+        js = json.loads(m.group(1))
+        self.assertEqual({k: [t[0] for t in v] for k, v in js.items()},
+                         {k: [t[0] for t in v] for k, v in dork.GRAPH_TRANSFORMS.items()})
+        for k, v in js.items():
+            self.assertIn(k, re.search(r"const G_TYPES = \{(.*?)\};", page, re.S).group(1))
+        for s in ("function gTransform", "/api/transform?type=", "Relationship graph (transforms)"):
+            self.assertIn(s, page)
+
+    def test_cli(self):
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["dork.py", "--transform", "email", "domain", "a@example.com"]), redirect_stdout(out):
+            code = dork.cli_main()
+        dork.CLI_MODE = False
+        self.assertEqual(code, 0)
+        self.assertIn("example.com", out.getvalue())
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["dork.py", "--transform", "domain"]), redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = dork.cli_main()
+        dork.CLI_MODE = False
+        self.assertEqual(code, 1)
+
+
 class TestNetLog(unittest.TestCase):
     """Network transparency: every outbound connection is logged at the runtime level, and the
     tools listed as offline on the Privacy & network page really make zero connections."""
@@ -6057,6 +6251,7 @@ class TestNetLog(unittest.TestCase):
         "lint": "/api/lint?q=" + urllib.parse.quote("site:example.com filetype:pdf"),
         "build": "/api/build?domain=example.com", "dorks": "/api/dorks?target=example.com",
         "recon": "/api/recon?domain=example.com", "globe-data": "/api/globe-data",
+        "transform-offline": "/api/transform?type=url&t=domain&q=" + urllib.parse.quote("https://example.com/a"),
     }
 
     def _offline_posts(self):

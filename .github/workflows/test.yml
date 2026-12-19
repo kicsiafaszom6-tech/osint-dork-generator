@@ -134,6 +134,15 @@ jobs:
           python dork.py --emailcheck someone@python.org || [ $? -eq 2 ]
           python dork.py --takeover python.org || [ $? -eq 2 ]
           echo "::endgroup::"
+          echo "::group::graph transforms (live)"
+          python dork.py --transform domain dns python.org
+          python dork.py --transform domain whois python.org
+          python dork.py --transform domain cert python.org
+          python dork.py --transform domain site python.org
+          python dork.py --transform ip whois 8.8.8.8
+          python dork.py --transform email mx someone@python.org
+          python -c "import dork; r = dork.graph_transform('ip', 'ptr', '8.8.8.8'); print(r); assert any(e['label'] == 'dns.google' for e in r['entities']), r"
+          echo "::endgroup::"
           echo "::group::fallback DNS (Cloudflare) on its own"
           python -c "import dork; dork._DOH = dork._DOH[1:]; r = dork.dns_query('python.org', 'A'); print(r); assert r.get('answers'), r"
           echo "::endgroup::"

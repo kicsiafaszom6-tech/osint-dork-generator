@@ -790,6 +790,7 @@ def action_help():
         ("--dns <domain>", "DNS records (A, AAAA, MX, NS, TXT, CAA, SOA) + DNSSEC"),
         ("--mailsec <domain>", "e-mail security: SPF, DMARC, DKIM - can the sender be spoofed"),
         ("--whois <domain|IP>", "registration data (RDAP): age, expiry, registrar, IP owner"),
+        ("--transform <type> <name> <value>", "graph transform (Maltego-style): domain dns|whois|subs|cert|site, ip ptr|whois, email domain|mx, url domain|site, user accounts"),
         ("--password", "password strength + whether it leaked (k-anonymous HIBP check)"),
         ("--mailheaders <file|->", "e-mail header: route, sender IP, SPF/DKIM/DMARC, phishing signals"),
         ("--geo <coordinate|link>", "coordinate formats, Plus Code, 10 maps, distance"),
@@ -13832,7 +13833,7 @@ def outdated_software(headers, body: bytes, today: Optional[str] = None) -> List
 # ── DNS over HTTPS (fixed public resolvers; nothing to install, works on every OS) ──
 _DOH = (("https://dns.google/resolve?name={n}&type={t}", None),
         ("https://cloudflare-dns.com/dns-query?name={n}&type={t}", {"Accept": "application/dns-json"}))   # fallback
-DNS_TYPES = {"A": 1, "NS": 2, "CNAME": 5, "SOA": 6, "MX": 15, "TXT": 16, "AAAA": 28, "CAA": 257}
+DNS_TYPES = {"A": 1, "NS": 2, "CNAME": 5, "SOA": 6, "PTR": 12, "MX": 15, "TXT": 16, "AAAA": 28, "CAA": 257}
 
 
 def _txt(data: str) -> str:
@@ -16032,6 +16033,223 @@ def email_check(addr: str) -> dict:
             "free": free, "provider": provider, "md5": md5, "sha256": sha256, "warnings": warnings, "facts": facts, "links": links}
 
 
+
+# ── Relationship graph transforms (Maltego-style): one lookup on a node -> new, linked nodes ──
+# Only what a lookup actually returned becomes a node: nothing guessed or generated.
+GRAPH_TRANSFORMS = {
+    "domain": (("dns", "DNS records", "IP addresses (A, AAAA), mail servers (MX), name servers (NS), alias (CNAME)", "dns.google"),
+               ("whois", "Registration (RDAP)", "registrar, registrant, abuse contact, name servers", "rdap.org"),
+               ("subs", "Subdomains", "names seen in certificate logs, passive DNS and scans (up to 40)",
+                "crt.sh, Cert Spotter, HackerTarget, RapidDNS, urlscan.io, Hudson Rock"),
+               ("cert", "TLS certificate", "the server's address and the other domains on its certificate", "the domain's own server"),
+               ("site", "Home page", "emails, phone links, social profiles and tracking IDs (Google Analytics, Tag Manager, AdSense, Meta pixel)",
+                "the domain's own server")),
+    "ip": (("ptr", "Reverse DNS", "the host name in the PTR record", "dns.google"),
+           ("whois", "Network owner (RDAP)", "the network's owner and abuse contact", "rdap.org")),
+    "email": (("domain", "Email domain", "the domain part of the address", None),
+              ("mx", "Mail servers", "the domain's MX records", "dns.google")),
+    "url": (("domain", "Host", "the domain or IP address in the URL", None),
+            ("site", "Page contents", "emails, phone links, social profiles and tracking IDs on the page", "the URL's own server")),
+    "user": (("accounts", "Accounts", "profiles that exist under this name on about 560 sites (WhatsMyName list)", "the sites on the list"),),
+}
+_GT_SOCIAL = {"twitter.com": "X / Twitter", "x.com": "X / Twitter", "facebook.com": "Facebook", "instagram.com": "Instagram",
+              "linkedin.com": "LinkedIn", "github.com": "GitHub", "gitlab.com": "GitLab", "youtube.com": "YouTube", "tiktok.com": "TikTok",
+              "t.me": "Telegram", "reddit.com": "Reddit", "pinterest.com": "Pinterest", "vk.com": "VK", "medium.com": "Medium",
+              "threads.net": "Threads", "bsky.app": "Bluesky", "twitch.tv": "Twitch", "discord.gg": "Discord", "mastodon.social": "Mastodon",
+              "tumblr.com": "Tumblr", "soundcloud.com": "SoundCloud", "vimeo.com": "Vimeo", "behance.net": "Behance", "dribbble.com": "Dribbble"}
+_GT_SHARE = re.compile(r"/(?:intent|share|sharer|sharearticle|sharing|pin/create|dialog|plugins|hashtag|search|login|signup|home|explore|watch)\b"
+                       r"|^/?$", re.I)
+_GT_TRACKERS = (
+    (re.compile(r"\b(UA-\d{4,10}-\d{1,4})\b"), "Google Analytics (Universal) ID"),
+    (re.compile(r"""(?:gtag/js\?id=|gtag\(\s*['"]config['"]\s*,\s*['"])(G-[A-Z0-9]{6,12})\b"""), "Google Analytics 4 ID"),
+    (re.compile(r"\b(GTM-[A-Z0-9]{4,9})\b"), "Google Tag Manager ID"),
+    (re.compile(r"\b(ca-pub-\d{10,20})\b"), "Google AdSense publisher ID"),
+    (re.compile(r"""fbq\(\s*['"]init['"]\s*,\s*['"](\d{12,17})['"]"""), "Meta (Facebook) pixel ID"),
+)
+_GT_REDACTED = re.compile(r"redact|privacy|private|protected|withheld|not disclosed|gdpr|statutory masking|data protected|"
+                          r"contact privacy|whois ?guard|domains by proxy|identity protection", re.I)
+
+
+def _gt_page(url: str, allow_private: bool) -> dict:
+    """What a web page links to and says, from one fetch: emails, tel: links, social profiles, tracking IDs."""
+    import html as _html
+    chain, res, final, err = _wc_follow(url, allow_private, 10.0)
+    if err: return {"error": err}
+    st, hdr, body = res
+    if st is None or st >= 400: return {"error": f"The page answered HTTP {st}."}
+    ctype = (hdr.get("Content-Type") or "").lower() if hdr else ""
+    if ctype and "html" not in ctype and "text" not in ctype: return {"error": f"Not a web page ({ctype.split(';')[0]})."}
+    t = body.decode("utf-8", "replace")
+    found = {"email": [], "tel": [], "social": [], "tracker": []}
+
+    def put(kind, v):
+        if v not in found[kind] and len(found[kind]) < 40: found[kind].append(v)
+    text = _html.unescape(re.sub(r"""placeholder\s*=\s*(?:"[^"]*"|'[^']*')""", "", t, flags=re.I))   # form hints are not contacts
+    for m in _RE_EMAIL.finditer(text):
+        e = m.group(0).strip(".").lower()
+        dom = e.split("@", 1)[1]
+        if re.search(r"\.(png|jpe?g|gif|svg|webp|avif|css|js)$", e): continue          # logo@2x.png
+        if dom in ("example.com", "example.net", "example.org", "domain.com", "yourdomain.com") or \
+                dom.endswith((".example", ".test", ".invalid", ".localhost", "sentry.io", "wixpress.com")): continue   # placeholders, error-tracker keys
+        put("email", e)
+    for m in re.finditer(r"""href\s*=\s*["']tel:([+0-9 ().\-/]{6,30})["']""", t, re.I):
+        n = re.sub(r"[^\d+]", "", m.group(1))
+        if 6 <= len(n.lstrip("+")) <= 15: put("tel", n)
+    for m in re.finditer(r"""href\s*=\s*["'](https?://[^"'\s<>]{4,300})["']""", t, re.I):
+        try:
+            p = urllib.parse.urlsplit(_html.unescape(m.group(1)))
+            host = (p.hostname or "").lower()
+        except ValueError:
+            continue
+        base = host[4:] if host.startswith("www.") else host[2:] if host.startswith("m.") else host
+        site = _GT_SOCIAL.get(base)
+        if not site or _GT_SHARE.search(p.path or "/"): continue
+        path = p.path.rstrip("/")
+        if path.count("/") > 3: continue
+        put("social", (site, f"https://{base}{path}"))
+    for rx, what in _GT_TRACKERS:
+        for m in rx.finditer(t):
+            put("tracker", (what, m.group(1)))
+    return {"final": final, "status": st, "found": found}
+
+
+def graph_transform(kind: str, name: str, value: str) -> dict:
+    """One transform on a graph node -> {"entities": [{type, label, rel, note}], "source", "date", "note"} or {"error"}."""
+    import datetime, ipaddress
+    spec = {t[0]: t for t in GRAPH_TRANSFORMS.get(kind, ())}.get(name)
+    if not spec: return {"error": "Unknown transform for this kind of node."}
+    value = (value or "").strip()[:300]
+    if not value: return {"error": "Empty node."}
+    priv = os.environ.get("OSINT_VAULT_WEBCHECK_PRIVATE") == "1"
+    ents, seen, info = [], set(), []
+
+    def add(t, label, rel, note=""):
+        label = re.sub(r"\s+", " ", str(label or "")).strip()[:200]
+        if t == "domain": label = label.rstrip(".").lower()
+        if not label or (t, label.lower()) in seen or (t == kind and label.lower() == value.lower()): return
+        seen.add((t, label.lower()))
+        ents.append({"type": t, "label": label, "rel": rel[:120], "note": str(note or "")[:300]})
+
+    def host_of(v):
+        try:
+            return str(ipaddress.ip_address(v)), "ip"
+        except ValueError:
+            d = normalize_domain(v)
+            return (d, "domain") if d else (None, None)
+    src = spec[3] or "no lookup"
+    if kind in ("domain", "email") and name in ("dns", "whois", "subs", "cert", "site", "mx", "domain"):
+        if kind == "email":
+            m = re.fullmatch(r"[^@\s]{1,64}@([^@\s]{1,253})", value)
+            d = normalize_domain(m.group(1)) if m else None
+            if not d: return {"error": f"Invalid email address: {value[:60]}"}
+        else:
+            d = normalize_domain(value)
+            if not d: return {"error": f"Invalid domain: {value[:60]}"}
+    if kind == "email" and name == "domain":
+        add("domain", d, "email domain")
+    elif (kind == "domain" and name == "dns") or (kind == "email" and name == "mx"):
+        if name == "mx":
+            r = dns_query(d, "MX")
+            if "error" in r: return {"error": r["error"]}
+            recs = {"MX": r["answers"]}
+        else:
+            r = dns_records(d)
+            if "error" in r: return {"error": r["error"]}
+            recs = r["records"]
+            if not r.get("exists", True): info.append("The domain does not exist in DNS (NXDOMAIN).")
+        for a in recs.get("A", []): add("ip", a, "A record")
+        for a in recs.get("AAAA", []): add("ip", a, "AAAA record")
+        for a in recs.get("CNAME", []): add("domain", a, "alias of (CNAME)")
+        for a in recs.get("MX", []):
+            parts = a.split()
+            h = parts[-1].rstrip(".") if parts else ""
+            if h and h != ".": add("domain", h, "mail server (MX)", f"priority {parts[0]}" if len(parts) > 1 else "")
+        for a in recs.get("NS", []): add("domain", a, "name server (NS)")
+        src = "DNS over HTTPS (dns.google, fallback cloudflare-dns.com)"
+    elif (kind == "domain" and name == "whois") or (kind == "ip" and name == "whois"):
+        q = d if kind == "domain" else None
+        if kind == "ip":
+            q, k = host_of(value)
+            if k != "ip": return {"error": f"Invalid IP address: {value[:60]}"}
+        r = rdap_lookup(q)
+        if "error" in r: return {"error": r["error"]}
+        reg = (r.get("events") or {}).get("registration")
+        if kind == "domain":
+            if r.get("registrar"): add("org", r["registrar"], "registrar", f"registered {reg}" if reg else "")
+            if r.get("registrant"):
+                if _GT_REDACTED.search(r["registrant"]): info.append(f"The registrant is hidden ({r['registrant'][:80]}).")
+                else: add("org", r["registrant"], "registrant", f"registered {reg}" if reg else "")
+            for ns in r.get("nameservers") or []: add("domain", ns, "name server (NS)")
+        else:
+            owner = r.get("registrant") or r.get("name") or r.get("handle")
+            if owner: add("org", owner, "network owner", " · ".join(x for x in (r.get("range"), r.get("country")) if x))
+        if r.get("abuse"): add("email", r["abuse"], "abuse contact")
+        src = r.get("source") or "rdap.org"
+    elif kind == "domain" and name == "subs":
+        r = subdomains(d)
+        if "error" in r: return {"error": r["error"]}
+        subs = sorted(r["subdomains"], key=lambda x: (not x["interesting"], not x["active"], not x["seen_last"], x["name"]))
+        for x in subs[:40]:
+            bits = [("★ " + x["interesting"]) if x["interesting"] else "", "seen by " + ", ".join(x["sources"][:4]),
+                    f"certificate until {x['last']}" if x["last"] else ""]
+            add("domain", x["name"], "subdomain", " · ".join(b for b in bits if b))
+        if r["total"] > 40: info.append(f"Showing 40 of {r['total']} subdomains (sensitive and active names first); the Subdomains page lists them all.")
+        src = ", ".join(s["name"] for s in r["sources"] if not s["error"]) or spec[3]
+    elif kind == "domain" and name == "cert":
+        r = tls_info(d, allow_private=priv, deep=False)
+        if "error" in r: return {"error": r["error"]}
+        if r.get("ip"): add("ip", r["ip"], "TLS server address")
+        for o in (r.get("other_domains") or [])[:40]: add("domain", o, "on the same TLS certificate")
+        if r.get("issuer"): info.append(f"Certificate issued by {r['issuer']}, valid {str(r.get('not_before') or '?')[:10]} – {str(r.get('not_after') or '?')[:10]}.")
+        if len(r.get("other_domains") or []) > 40: info.append(f"Showing 40 of {len(r['other_domains'])} other domains on the certificate.")
+        src = f"TLS handshake with {d}:443"
+    elif name == "site":
+        if kind == "url":
+            try:
+                p = urllib.parse.urlsplit(value)
+            except ValueError:
+                return {"error": "Invalid URL."}
+            if p.scheme not in ("http", "https") or not p.hostname: return {"error": "Only http:// and https:// addresses."}
+            url = value
+        else:
+            url = f"https://{d}/"
+        r = _gt_page(url, priv)
+        if "error" in r: return {"error": r["error"]}
+        f = r["found"]
+        for e in f["email"]: add("email", e, "email on the page")
+        for n in f["tel"]: add("phone", n, "phone link on the page")
+        for site, u in f["social"]: add("url", u, f"{site} profile linked")
+        for what, tid in f["tracker"]: add("other", tid, what, "The same ID on other sites usually means the same owner: search it on a reverse-analytics service.")
+        if r["final"] != url: info.append(f"Followed redirects to {r['final'][:200]}.")
+        if not ents: info.append("The page has no emails, phone links, social profiles or tracking IDs in its HTML (it may build them with JavaScript).")
+        src = r["final"]
+    elif kind == "ip" and name == "ptr":
+        h, k = host_of(value)
+        if k != "ip": return {"error": f"Invalid IP address: {value[:60]}"}
+        r = dns_query(ipaddress.ip_address(h).reverse_pointer, "PTR")
+        if "error" in r: return {"error": r["error"]}
+        for a in r["answers"]: add("domain", a, "reverse DNS (PTR)")
+        if not r["answers"]: info.append("No PTR record.")
+        src = "DNS over HTTPS (dns.google, fallback cloudflare-dns.com)"
+    elif kind == "url" and name == "domain":
+        try:
+            h = urllib.parse.urlsplit(value if "://" in value else "http://" + value).hostname
+        except ValueError:
+            h = None
+        h, k = host_of(h or "")
+        if not h: return {"error": "No host in this URL."}
+        add(k, h, "hosted on")
+    elif kind == "user" and name == "accounts":
+        r = username_scan(value)
+        if "error" in r: return {"error": r["error"]}
+        for x in r["found"][:80]: add("url", x["url"], f"account on {x['site']}", x.get("cat", ""))
+        info.append(f"Checked {r['checked']} of {r['total']} sites; {len(r['found'])} have an account named {value}."
+                    + (f" {r['failed']} did not answer." if r.get("failed") else ""))
+        if len(r["found"]) > 80: info.append("Showing the first 80.")
+        src = "WhatsMyName list (CC BY-SA 4.0), each site checked directly"
+    return {"kind": kind, "transform": name, "value": value, "entities": ents, "source": src, "info": info,
+            "date": datetime.date.today().isoformat()}
+
 # ── Puzzle lab (Cicada 3301 style): classic ciphers, runes, PGP, steganography ──
 _EN_FREQ = dict(zip("abcdefghijklmnopqrstuvwxyz", (8.2, 1.5, 2.8, 4.3, 12.7, 2.2, 2.0, 6.1, 7.0, 0.15, 0.77, 4.0, 2.4, 6.7, 7.5, 1.9,
                                                     0.095, 6.0, 6.3, 9.1, 2.8, 0.98, 2.4, 0.15, 2.0, 0.074)))
@@ -17252,6 +17470,7 @@ figure.shot{margin:0 0 12px}
 #g-svg .gn.new{animation:popIn .4s cubic-bezier(.3,1.5,.5,1) both}
 .g-empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:var(--mute);font-size:14px;pointer-events:none}
 .g-extract{margin-top:10px}.g-extract textarea{margin-top:8px}
+.g-tf{margin-top:12px}.g-tf .tfrow{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin:6px 0}.g-tf .tfrow .desc{font-size:12.5px;color:var(--mute);flex:1 1 220px;min-width:0}
 .card.g-tl{border-left:2px solid var(--line-strong);margin:6px 0 10px 8px;padding-left:22px}
 .g-tl .ev{position:relative;padding:4px 0 10px}
 .g-tl .ev::before{content:"";position:absolute;left:-30px;top:9px;width:12px;height:12px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px var(--bg)}
@@ -17433,6 +17652,7 @@ summary::before{content:"";width:7px;height:7px;flex:none;border-right:2px solid
   transform:rotate(-45deg);transition:transform .15s;align-self:center}
 details[open] > summary::before{transform:rotate(45deg)}
 summary small{color:var(--mute);font-weight:400;font-size:12.5px;margin-left:auto;text-align:right}
+@media (max-width:600px){summary{flex-wrap:wrap}summary small{flex-basis:100%;margin-left:17px;text-align:left}}
 details .item{padding:10px 14px 10px 31px;border-top:1px solid var(--line)}
 details .item a{color:var(--accent);font-size:13px;overflow-wrap:anywhere;text-decoration:none}
 details .item a:hover{text-decoration:underline}
@@ -18530,7 +18750,7 @@ nav.side button:hover{padding-left:16px}
   <div id="np-out"></div>
 
   <div class="cat np-head"><svg class="i"><use href="#i-globe"/></svg>Tools that go online, and what they send</div>
-  <div class="card"><div class="dtable-wrap"><table class="dtable np-online"><thead><tr><th>Tool</th><th>Contacts</th><th>Sends</th></tr></thead><tbody><tr><td>DNS records, Email security, Email address check</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>the domain name</td></tr><tr><td>WHOIS / RDAP</td><td>rdap.org</td><td>the domain or IP address</td></tr><tr><td>Subdomains</td><td>crt.sh, api.certspotter.com, api.hackertarget.com, rapiddns.io, urlscan.io, cavalier.hudsonrock.com; with “resolve now”: dns.google (fallback: cloudflare-dns.com)</td><td>the domain name; with “resolve now”, each found name</td></tr><tr><td>Archive</td><td>web.archive.org, urlscan.io</td><td>the domain</td></tr><tr><td>Typosquatting: “Find registered”</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>each lookalike name (a few hundred DNS questions) and the domain itself</td></tr><tr><td>Password checker</td><td>api.pwnedpasswords.com</td><td>only the first 5 characters of the password's SHA-1 hash (k-anonymity), never the password</td></tr><tr><td>Username</td><td>raw.githubusercontent.com (WhatsMyName site list), then each listed site</td><td>the username, to each site</td></tr><tr><td>Website scanner, robots.txt, Favicon fingerprint</td><td>the site you enter, directly</td><td>ordinary requests, like a browser would</td></tr><tr><td>TLS certificate</td><td>the server you enter, directly</td><td>about 20 short TLS hellos (one per TLS version, one per weak cipher family, the ten JARM hellos); nothing after the hello</td></tr><tr><td>Website scanner screenshot</td><td>s.wordpress.com (mShots), fallback image.thum.io</td><td>the page URL</td></tr><tr><td>Subdomain takeover</td><td>the subdomain sources and DNS (as above), then each subdomain directly</td><td>the domain; ordinary requests to its subdomains</td></tr><tr><td>Full domain report</td><td>all of the services above for one domain, plus the site itself</td><td>the domain name</td></tr><tr><td>Globe: Earthquakes layer (only when switched on)</td><td>earthquake.usgs.gov</td><td>nothing; it downloads the public feed</td></tr><tr><td>Globe: Internet outages layer (only when switched on)</td><td>api.ioda.inetintel.cc.gatech.edu</td><td>only the time window (last 24 hours)</td></tr><tr><td>Globe: Ransomware claims layer (only when switched on)</td><td>www.ransomlook.io</td><td>nothing; it downloads the public list of recent posts</td></tr><tr><td>Globe: Time machine earthquake replay (only when you load one)</td><td>earthquake.usgs.gov (catalog search)</td><td>the time window, the minimum magnitude and, for an area, its centre and radius</td></tr><tr><td>Globe: a country's regions (only when you ask for that country)</td><td>media.githubusercontent.com (geoBoundaries files)</td><td>only the country's three-letter code, in the file name; the map is then kept on this computer (~/.osint-vault/maps) and not downloaded again</td></tr><tr><td>System status (only when you press Check)</td><td>the services above, archive.org, raw.githubusercontent.com</td><td>fixed test queries about example.com</td></tr><tr><td>Crypto balance (command line only: --crypto)</td><td>blockchain.info (Bitcoin), eth.blockscout.com (Ethereum)</td><td>the address</td></tr><tr><td>Self-update (command line only: --check-update / --update)</td><td>raw.githubusercontent.com (this repository)</td><td>nothing; it downloads dork.py</td></tr></tbody></table></div>
+  <div class="card"><div class="dtable-wrap"><table class="dtable np-online"><thead><tr><th>Tool</th><th>Contacts</th><th>Sends</th></tr></thead><tbody><tr><td>DNS records, Email security, Email address check</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>the domain name</td></tr><tr><td>WHOIS / RDAP</td><td>rdap.org</td><td>the domain or IP address</td></tr><tr><td>Relationship graph (transforms)</td><td>depending on the transform: dns.google (fallback: cloudflare-dns.com), rdap.org, the subdomain sources, the domain&#39;s or URL&#39;s own server, the sites on the WhatsMyName list</td><td>the node&#39;s value (domain, IP address, email domain, URL or username)</td></tr><tr><td>Subdomains</td><td>crt.sh, api.certspotter.com, api.hackertarget.com, rapiddns.io, urlscan.io, cavalier.hudsonrock.com; with “resolve now”: dns.google (fallback: cloudflare-dns.com)</td><td>the domain name; with “resolve now”, each found name</td></tr><tr><td>Archive</td><td>web.archive.org, urlscan.io</td><td>the domain</td></tr><tr><td>Typosquatting: “Find registered”</td><td>dns.google (fallback: cloudflare-dns.com)</td><td>each lookalike name (a few hundred DNS questions) and the domain itself</td></tr><tr><td>Password checker</td><td>api.pwnedpasswords.com</td><td>only the first 5 characters of the password's SHA-1 hash (k-anonymity), never the password</td></tr><tr><td>Username</td><td>raw.githubusercontent.com (WhatsMyName site list), then each listed site</td><td>the username, to each site</td></tr><tr><td>Website scanner, robots.txt, Favicon fingerprint</td><td>the site you enter, directly</td><td>ordinary requests, like a browser would</td></tr><tr><td>TLS certificate</td><td>the server you enter, directly</td><td>about 20 short TLS hellos (one per TLS version, one per weak cipher family, the ten JARM hellos); nothing after the hello</td></tr><tr><td>Website scanner screenshot</td><td>s.wordpress.com (mShots), fallback image.thum.io</td><td>the page URL</td></tr><tr><td>Subdomain takeover</td><td>the subdomain sources and DNS (as above), then each subdomain directly</td><td>the domain; ordinary requests to its subdomains</td></tr><tr><td>Full domain report</td><td>all of the services above for one domain, plus the site itself</td><td>the domain name</td></tr><tr><td>Globe: Earthquakes layer (only when switched on)</td><td>earthquake.usgs.gov</td><td>nothing; it downloads the public feed</td></tr><tr><td>Globe: Internet outages layer (only when switched on)</td><td>api.ioda.inetintel.cc.gatech.edu</td><td>only the time window (last 24 hours)</td></tr><tr><td>Globe: Ransomware claims layer (only when switched on)</td><td>www.ransomlook.io</td><td>nothing; it downloads the public list of recent posts</td></tr><tr><td>Globe: Time machine earthquake replay (only when you load one)</td><td>earthquake.usgs.gov (catalog search)</td><td>the time window, the minimum magnitude and, for an area, its centre and radius</td></tr><tr><td>Globe: a country's regions (only when you ask for that country)</td><td>media.githubusercontent.com (geoBoundaries files)</td><td>only the country's three-letter code, in the file name; the map is then kept on this computer (~/.osint-vault/maps) and not downloaded again</td></tr><tr><td>System status (only when you press Check)</td><td>the services above, archive.org, raw.githubusercontent.com</td><td>fixed test queries about example.com</td></tr><tr><td>Crypto balance (command line only: --crypto)</td><td>blockchain.info (Bitcoin), eth.blockscout.com (Ethereum)</td><td>the address</td></tr><tr><td>Self-update (command line only: --check-update / --update)</td><td>raw.githubusercontent.com (this repository)</td><td>nothing; it downloads dork.py</td></tr></tbody></table></div>
     <p class="desc">Nothing is sent anywhere else. The connection log above shows each of these as it happens.</p></div>
 
   <div class="cat np-head"><svg class="i"><use href="#i-lock"/></svg>Tools that never touch the network</div>
@@ -18674,7 +18894,7 @@ nav.side button:hover{padding-left:16px}
 
 <section id="tab-graph" hidden>
   <div class="sec-head"><h2>Relationship graph</h2>
-    <p>Who connects to whom, what relates to what: people, emails, phone numbers, domains, IP addresses on a draggable graph (like i2 or Maltego, for free). You can add a date and a source to each link, which build a timeline; the whole thing downloads as an image, a file and a printable case report. Stored in this browser only.</p></div>
+    <p>Who connects to whom, what relates to what: people, emails, phone numbers, domains, IP addresses on a draggable graph (in the spirit of i2 or Maltego, much smaller and free). Select a node to run <b>transforms</b> on it, as in Maltego: a domain's DNS records, registration, subdomains, certificate and home page (emails, phone links, social profiles, analytics IDs), an IP address's reverse DNS and owner, an email's domain and mail servers, a URL's host and page, a username's accounts on about 560 sites. Each result becomes a linked node, with the date and the source on the link; only what a lookup returned is added, nothing guessed. You can add a date and a source to each link yourself, which build a timeline; the whole thing downloads as an image, a file and a printable case report. The graph is stored in this browser only; a transform sends the node's value to the service it names.</p></div>
   <div class="panel">
     <div class="row">
       <div><label for="g-type">Type</label><select id="g-type">
@@ -23190,6 +23410,7 @@ const G_TYPES = {person: ["Person", "#38bdf8", "\u{1F464}"], org: ["Organization
   crypto: ["Crypto address", "#eab308", "₿"], other: ["Other", "#cbd5e1", "•"]};
 const G_PIVOT = {domain: ["recon", "recon-domain"], email: ["emc", "emc-q", "emc-form"], phone: ["phone", "phone-q"], ip: ["ip", "ip-q"],
   user: ["user", "uname"], url: ["url", "url-q"], crypto: ["crypto", "crypto-q"], place: ["geo", "geo-q"]};
+const G_TRANSFORMS = __G_TRANSFORMS__;     // [name, title, what it adds, what it contacts (null: no lookup)] per node type
 let gSel = [], gDrag = null;
 function gLoad() {
   try {
@@ -23260,10 +23481,11 @@ function gDraw(g, svg, forExport) {
   svg.replaceChildren();
   if (forExport) svg.appendChild(gSvgEl("rect", {x: 0, y: 0, width: G_W, height: G_H, fill: bg}));
   const pos = new Map(g.nodes.map((n) => [n.id, n]));
+  const quiet = !forExport && g.edges.length > 10;    // many links: caption only the selected nodes' links on screen
   for (const e of g.edges) {
     const [ax, ay] = P(pos.get(e.a)), [bx, by] = P(pos.get(e.b)), grp = gSvgEl("g", {"data-edge": e.id});
     grp.appendChild(gSvgEl("line", {x1: ax, y1: ay, x2: bx, y2: by, stroke: line, "stroke-width": 2 * k}));
-    const cap = [e.label, e.date].filter(Boolean).join(" · ");
+    const cap = quiet && !gSel.includes(e.a) && !gSel.includes(e.b) ? "" : [e.label, e.date].filter(Boolean).join(" · ");
     if (cap) {
       const mx = (ax + bx) / 2, my = (ay + by) / 2;
       grp.appendChild(gSvgEl("text", {x: mx, y: my - 6 * k, "text-anchor": "middle", "font-size": 12 * k, fill: mute, stroke: bg, "stroke-width": 4,
@@ -23334,7 +23556,20 @@ function gRenderSel(g) {
     del.addEventListener("click", () => { const g2 = gLoad(); g2.nodes = g2.nodes.filter((x) => x.id !== n.id);
       g2.edges = g2.edges.filter((e) => e.a !== n.id && e.b !== n.id); gSave(g2); gSel = []; gRender(); });
     a.append(copyBtn(n.label), noteBtn(`${tn}: ${n.label}${n.note ? " — " + n.note : ""}`), del);
-    box.append(head, lab, note, el("p", "note", "Tap another node to link them."), a);
+    box.append(head, lab, note, el("p", "note", "Tap another node to link them." + (g.edges.length > 10 ? " With many links, only this node's are labelled on the graph." : "")), a);
+    const tf = G_TRANSFORMS[n.type];
+    if (tf) {
+      const tb = el("div", "g-tf");
+      tb.appendChild(el("div", "cat", "Transforms"));
+      for (const [name, title, what, contacts] of tf) {
+        const r = el("div", "tfrow"), b = el("button", "btn small", title); b.type = "button";
+        b.addEventListener("click", () => gTransform(n.id, name, title, b));
+        r.append(b, el("span", "desc", what + (contacts ? " · asks " + contacts : " · no lookup")));
+        tb.appendChild(r);
+      }
+      tb.appendChild(el("p", "note", "Each result becomes a node linked to this one, with the date and the source on the link. Online transforms send this node's value to the service named, through this server (see Privacy & network)."));
+      box.appendChild(tb);
+    }
     return;
   }
   const [x, y] = sel;
@@ -23355,6 +23590,42 @@ function gRenderSel(g) {
   const cancel = el("button", "btn small", "Cancel"); cancel.type = "button"; cancel.addEventListener("click", () => { gSel = []; gRender(); });
   a.appendChild(cancel);
   box.append(row, a);
+}
+async function gTransform(id, name, title, btn) {
+  const n0 = gLoad().nodes.find((x) => x.id === id);
+  if (!n0) return;
+  btn.disabled = true; gMsg(`${title}: looking up ${n0.label} …`);
+  let d;
+  busy(1);
+  try {
+    const r = await fetch(`/api/transform?type=${encodeURIComponent(n0.type)}&t=${encodeURIComponent(name)}&q=${encodeURIComponent(n0.label)}`,
+      {headers: {"Accept": "application/json"}});
+    d = await jsonOf(r, "Bad response from the server.");
+    if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+  } catch (e) { busy(-1); btn.disabled = false; gMsg(`${title} (${n0.label}): ${e.message}`, false); return; }
+  busy(-1); btn.disabled = false;
+  const g = gLoad(), src = g.nodes.find((x) => x.id === id);
+  if (!src) return;                                   // deleted while the lookup ran
+  let added = 0, linked = 0, full = false;
+  const fresh = [];
+  for (const e of d.entities) {
+    if (g.nodes.length >= 400 || g.edges.length >= 1000) { full = true; break; }
+    const before = g.nodes.length, m = gAddNode(g, G_TYPES[e.type] ? e.type : "other", e.label, e.note, src);
+    if (!m) continue;
+    if (g.nodes.length > before) { added++; fresh.push(m); } else linked++;
+    gLink(g, src.id, m.id, e.rel, d.date, `${title} · ${d.source}`.slice(0, 300));
+  }
+  const R = Math.min(250, 110 + fresh.length * 5);     // new nodes on a ring around the one transformed
+  fresh.forEach((m, i) => {
+    const a = (2 * Math.PI * i) / Math.max(1, fresh.length) - Math.PI / 2;
+    m.x = Math.min(G_W - 40, Math.max(40, src.x + Math.cos(a) * R)); m.y = Math.min(G_H - 70, Math.max(70, src.y + Math.sin(a) * R * 0.75));
+  });
+  if (!gSave(g)) { gMsg("The browser's storage is full: the results were not saved.", false); return; }
+  gRender();
+  const parts = [d.entities.length ? `${added} new node${added === 1 ? "" : "s"}` : "nothing found"];
+  if (linked) parts.push(`${linked} already on the graph, now linked`);
+  if (full) parts.push("the graph is full (400 nodes / 1000 links): the rest were left out");
+  gMsg(`${title} (${src.label}): ${parts.join(", ")}.` + (d.info && d.info.length ? " " + d.info.join(" ") : ""), !!d.entities.length && !full);
 }
 function gDownload(name, mime, data) {
   const a = el("a"); a.href = `data:${mime};charset=utf-8,` + encodeURIComponent(data); a.download = name;
@@ -23815,6 +24086,7 @@ self.addEventListener('fetch', (e) => {
 # offline cache notice every update, not only version bumps.
 import hashlib as _hashlib
 WEB_PAGE = WEB_PAGE.replace("__COMMON_PW__", json.dumps(COMMON_PASSWORDS, ensure_ascii=False))
+WEB_PAGE = WEB_PAGE.replace("__G_TRANSFORMS__", json.dumps({k: [list(t) for t in v] for k, v in GRAPH_TRANSFORMS.items()}, ensure_ascii=False))
 BUILD = _hashlib.sha256((VERSION + WEB_PAGE + SERVICE_WORKER).encode("utf-8")).hexdigest()[:12]
 WEB_PAGE = WEB_PAGE.replace("__BUILD__", BUILD)
 SERVICE_WORKER = SERVICE_WORKER.replace("__BUILD__", BUILD)
@@ -23845,7 +24117,8 @@ HEAVY_MAX, HEAVY_WINDOW = 40, 600                # lookups that reach other serv
 CONN_PER_IP, CONN_TOTAL = 32, 256                # open connections per IP / in total (connection floods, slowloris)
 _HEAVY_ROUTES = {"/api/webcheck", "/api/report", "/api/subdomains", "/api/wayback", "/api/robots", "/api/dns", "/api/typocheck",
                  "/api/mailsec", "/api/whois", "/api/pwned", "/api/takeover", "/api/tls", "/api/favicon", "/api/emailcheck",
-                 "/api/health", "/api/screenshot", "/api/userscan", "/api/quakes", "/api/outages", "/api/claims", "/api/regions"}
+                 "/api/health", "/api/screenshot", "/api/userscan", "/api/quakes", "/api/outages", "/api/claims", "/api/regions",
+                 "/api/transform"}
 
 
 def _host_ok(host_header: str, allowed: Optional[set]) -> bool:
@@ -24074,6 +24347,21 @@ def web_route(path: str):
         finally:
             _USERSCAN_SLOTS.release()
         if "error" in r: return bad(r["error"], 400 if "Invalid" in r["error"] or "category" in r["error"] else 502)
+        return js(r)
+    if route == "/api/transform":
+        kind, name, q = arg("type"), arg("t"), arg("q")
+        spec = {t[0]: t for t in GRAPH_TRANSFORMS.get(kind, ())}.get(name)
+        if not spec: return bad("Unknown transform for this kind of node.")
+        if not q: return bad("Empty node.")
+        slots = _USERSCAN_SLOTS if name == "accounts" else _EXT_SLOTS
+        if not slots.acquire(blocking=False):
+            return bad("A username search is already running; wait half a minute." if name == "accounts"
+                       else "Too many lookups are running at once; wait a few seconds.", 429)
+        try:
+            r = graph_transform(kind, name, q)
+        finally:
+            slots.release()
+        if "error" in r: return bad(r["error"], 400 if r["error"].startswith(("Invalid", "Only", "No host", "Empty")) else 502)
         return js(r)
     if route == "/api/screenshot":
         q = arg("u")
@@ -25269,6 +25557,19 @@ def cli_main():
     if cmd in ("-h", "--help"): action_help(); return 0
     if cmd == "--version":
         print(f"The OSINT Vault — Google Dork Generator v{VERSION} (CLI)"); return 0
+    if cmd == "--transform":
+        if len(args) < 4 or args[1] not in GRAPH_TRANSFORMS:
+            err("Usage: --transform <type> <transform> <value>   (e.g. --transform domain dns example.com)")
+            for k, ts in GRAPH_TRANSFORMS.items(): print(f"  {k:<7} " + ", ".join(t[0] for t in ts))
+            return 1
+        r = graph_transform(args[1], args[2], " ".join(args[3:]))
+        if "error" in r: err(r["error"]); return 1
+        for e in r["entities"]:
+            print(f"  {C.CYAN}{e['rel']:<30}{C.RESET} {e['type']:<7} {e['label']}" + (f"  {C.GRAY}({e['note']}){C.RESET}" if e["note"] else ""))
+        if not r["entities"]: print("  Nothing found.")
+        for line in r["info"]: info(line)
+        print(f"  {C.GRAY}Source: {r['source']} · {r['date']}{C.RESET}")
+        return 0
     if cmd in ("--dns", "--mailsec", "--whois"):
         if len(args) < 2: err(f"{cmd} needs a value."); return 1
         if cmd == "--whois":

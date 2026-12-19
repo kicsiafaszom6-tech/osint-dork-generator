@@ -62,6 +62,7 @@ python3 dork.py --help   # all options
 | `--update` / `--check-update` | 48 | **update** from GitHub: installs only the tested, cleanly compilable version of the `main` branch, keeps the old one as `dork.py.bak`, and never rolls back to an older version |
 | `--dns <domain>` | 49 | **DNS records** (A, AAAA, CNAME, MX, NS, TXT, CAA, SOA) and DNSSEC status, using an encrypted DNS query (DNS-over-HTTPS) |
 | `--mailsec <domain>` | 50 | **e-mail security**: can the sender be spoofed? SPF (`+all`, `?all`, multiple records, missing `all`), DMARC (missing, `p=none`, broken), 17 common DKIM selectors; with evidence and a fix. Exit code: 2 if it found a serious issue |
+| `--transform <type> <transform> <value>` | – | **graph transform** (Maltego-style), the same as on the Relationship graph page: `domain dns\|whois\|subs\|cert\|site`, `ip ptr\|whois`, `email domain\|mx`, `url domain\|site`, `user accounts`; prints each entity with its relationship and the source |
 | `--whois <domain\|IP>` | 51 | **WHOIS / RDAP**: registration date and age (a very new domain is a phishing signal), expiry, registrar, abuse-report address, name servers; for an IP address the network's owner and range |
 | `--password` | 52 | **password checker**: strength (entropy, common passwords, sequences, keyboard rows, years), estimated cracking time, and whether it appears in a leaked database (Have I Been Pwned). The password never leaves the machine: only the first 5 characters of the SHA-1 hash go out (k-anonymity), and on the web the browser computes the strength too |
 | `--mailheaders <file\|->` | 53 | **e-mail header analyzer**: the route (hops, IPs, delay), the real sending IP, SPF/DKIM/DMARC result, phishing signals (different Reply-To, fake display name, foreign DKIM domain, timestamps going backwards, a future date). Exit code: 2 if it found a suspicious signal |
@@ -185,11 +186,12 @@ Option mode does not clear the screen and does not wait for Enter, so the output
 
 The setting stays in the browser and is not sent to the server.
 
-**Relationship graph (Workspace → Relationship graph):** a free replacement for i2 Analyst's Notebook and Maltego, in the browser:
+**Relationship graph (Workspace → Relationship graph):** a small, free link-analysis graph in the browser, in the spirit of i2 Analyst's Notebook and Maltego (with far fewer transforms and data sources than Maltego):
 
 - 11 entity types: person, organization, e-mail, phone, domain, IP, username, place, URL, crypto address, other;
 - entities can be dragged, and links can carry a label, date and source; automatic layout;
 - **extract** e-mails, phone numbers, domains, IPs, URLs and crypto addresses **from text**, linked to the selected entity;
+- **transforms**, as in Maltego, on the selected entity: a domain's DNS records, registration (RDAP), subdomains, TLS certificate (server address, other domains on it) and home page (e-mails, phone links, social profiles, Google Analytics / Tag Manager / AdSense / Meta pixel IDs); an IP address's reverse DNS and network owner; an e-mail's domain and mail servers; a URL's host and page; a username's accounts on about 560 sites. Each result becomes a linked entity with the date and source on the link; only what a lookup returned is added. Also on the command line: `--transform <type> <transform> <value>`;
 - a timeline from the dated links;
 - "Investigate with →": switch to the right tool with one click (domain → recon, e-mail → address check, etc.);
 - a downloadable case report (HTML, printable to PDF), with **redacted personal data** too, plus an SVG/PNG image and JSON save/load.
