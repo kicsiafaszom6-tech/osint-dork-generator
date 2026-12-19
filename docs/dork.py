@@ -748,7 +748,7 @@ def action_help():
         ("--recon <domain>", "passive domain-recon links"),
         ("--username <name>", "profile links on 14 platforms"),
         ("--strip <image> [output]", "strip metadata (EXIF, GPS, XMP, IPTC) from a JPEG/PNG/WebP image, without quality loss"),
-        ("--ocr <image> [--lang hun+eng]", "text recognition (OCR) from images - Tesseract"),
+        ("--ocr <image> [--lang hun+eng]", "text in an image (OCR), read by Tesseract on this computer (needs Tesseract installed)"),
         ("--reverse-image <image-or-URL>", "reverse image search (Google, TinEye, Yandex, Bing)"),
         ("--sun <lat,lon> <date> [hh:mm]", "sun position and shadows at a place (when/where a photo was taken)"),
         ("--userscan <name> [--cat k]", "whether the account exists on 500+ sites (WhatsMyName list, real check)"),
@@ -2348,6 +2348,10 @@ _PE_SUSPICIOUS_API = {
     "SetWindowsHookExA", "FindFirstFileA", "WSASocketA", "connect", "send", "recv", "bind", "listen",
 }
 
+# the characters pefile accepts in an imported library name and in an imported function name; anything else is "*invalid*"
+_PE_DLL_NAME_RE = re.compile(r"[A-Za-z0-9!#$%&'()\-@^_`{}~+,.;=\[\]:\\/]*\Z")
+_PE_FUNC_NAME_RE = re.compile(r"[A-Za-z0-9$%&().:<>?@\[\]_]*\Z")
+
 
 def _shannon(b: bytes) -> float:
     if not b: return 0.0
@@ -2437,43 +2441,54 @@ def analyze_pe(data: bytes) -> dict:
             end = data.find(b"\x00", off, off + limit)
             return data[off:(end if end >= 0 else off + limit)].decode("latin-1", "replace")
 
-        # imports
-        imports, imphash_parts = {}, []
+        # imports. The imphash is pefile's, the one VirusTotal shows: only .dll / .ocx / .sys is cut from the library
+        # name, an import by ordinal from oleaut32 / ws2_32 / wsock32 takes its name from pefile's frozen imphash
+        # tables (the same as YARA's), and a name with characters no linker writes counts as "*invalid*".
+        imports, imphash_parts, api_names = {}, [], set()
         irva, isz = dirs[1] if len(dirs) > 1 else (0, 0)
         ioff = rva2off(irva) if irva else None
-        seen_dll = 0
-        while ioff is not None and seen_dll < 100:
+        seen_dll = total = 0
+        step = 8 if pe64 else 4
+        highbit = 1 << (63 if pe64 else 31)
+        while ioff is not None and seen_dll < 1024 and total < 0x2000:
             desc = data[ioff:ioff + 20]
             if len(desc) < 20 or desc == b"\x00" * 20: break
             oft, _t, _f, namerva, ft = struct.unpack("<IIIII", desc)
             if not namerva: break
-            dll = cstr(rva2off(namerva), 64)
-            thunk_rva = oft or ft
-            funcs = []
-            toff = rva2off(thunk_rva)
-            step = 8 if pe64 else 4
-            highbit = 1 << (63 if pe64 else 31)
-            count = 0
-            dll_key = dll.lower().rsplit(".", 1)[0]
-            while toff is not None and toff + step <= len(data) and count < 500:
+            dll = cstr(rva2off(namerva), 0x200)
+            if dll and not _PE_DLL_NAME_RE.match(dll): dll = "*invalid*"
+            low = dll.lower()
+            stem, dot, ext = low.rpartition(".")
+            dll_key = stem if dot and ext in ("dll", "ocx", "sys") else low
+            ords = _PE_IMPHASH_ORDS.get(low) or {}
+            funcs, parts = [], []
+            toff = rva2off(oft or ft)
+            while toff is not None and toff + step <= len(data) and total < 0x2000:
                 val = struct.unpack_from("<Q" if pe64 else "<I", data, toff)[0]
                 if val == 0: break
+                total += 1
                 if val & highbit:
                     ordn = val & 0xFFFF
-                    funcs.append(f"ord{ordn}")
-                    imphash_parts.append(f"{dll_key}.ord{ordn}")
+                    nm = ords.get(ordn)
+                    nm = nm.decode("latin-1") if nm else None
+                    funcs.append(f"{nm} (ordinal {ordn})" if nm else f"ord{ordn}")
+                    parts.append(f"{dll_key}.{nm.lower() if nm else f'ord{ordn}'}")
+                    if nm: api_names.add(nm)
                 else:
-                    nm = cstr(rva2off(val & 0x7FFFFFFF) + 2 if rva2off(val & 0x7FFFFFFF) is not None else None, 128)
+                    noff = rva2off(val & 0x7FFFFFFF)
+                    nm = cstr(noff + 2 if noff is not None else None, 0x200)
                     if nm:
+                        if not _PE_FUNC_NAME_RE.match(nm): nm = "*invalid*"
                         funcs.append(nm)
-                        imphash_parts.append(f"{dll_key}.{nm.lower()}")
+                        api_names.add(nm)
+                        parts.append(f"{dll_key}.{nm.lower()}")
                 toff += step
-                count += 1
             if dll:
-                imports[dll] = funcs[:200]
+                imports.setdefault(dll, []).extend(funcs)
+                imphash_parts += parts
             ioff += 20
             seen_dll += 1
-        out["imports"] = [{"dll": k, "functions": v, "count": len(v)} for k, v in imports.items()]
+        out["imports"] = [{"dll": k, "functions": v[:200], "count": len(v)} for k, v in imports.items()]
         out["import_count"] = sum(len(v) for v in imports.values())
         out["imphash"] = hashlib.md5(",".join(imphash_parts).encode()).hexdigest() if imphash_parts else None
 
@@ -2499,7 +2514,7 @@ def analyze_pe(data: bytes) -> dict:
 
         # suspicious API + section flags
         flags = []
-        hit = sorted({f for fs in imports.values() for f in fs} & _PE_SUSPICIOUS_API)
+        hit = sorted(api_names & _PE_SUSPICIOUS_API)
         if hit:
             flags.append(("medium", "Suspicious imports: " + ", ".join(hit[:12]) + (" …" if len(hit) > 12 else "")))
         for s in sections:
@@ -8605,6 +8620,8 @@ _YARA_ORD_OLE = _yara_ordtab(
     "433:VarUI8FromCy 434:VarUI8FromDate 435:VarUI8FromStr 436:VarUI8FromDisp 437:VarUI8FromBool "
     "438:VarUI8FromI1 439:VarUI8FromUI2 440:VarUI8FromUI4 441:VarUI8FromDec 442:RegisterTypeLibForUser "
     "443:UnRegisterTypeLibForUser")
+# the PE analyzer's imphash names ordinals the way pefile does: exact library names, the same frozen tables
+_PE_IMPHASH_ORDS = {"oleaut32.dll": _YARA_ORD_OLE, "ws2_32.dll": _YARA_ORD_WS, "wsock32.dll": _YARA_ORD_WS}
 
 
 # pe --------------------------------------------------------------------------
@@ -10466,31 +10483,74 @@ def reverse_image_search(image_data: bytes = None, image_url: str = "") -> dict:
             "note": "A local image cannot be passed in a link: open a page and upload or drop the image there yourself. "
                     "This tool does not send it anywhere."}
 
+_OCR_INSTALL = ("OCR needs Tesseract. Install the Tesseract program (Linux: apt-get install tesseract-ocr tesseract-ocr-hun · "
+                "macOS: brew install tesseract tesseract-lang · Windows: the installer linked from "
+                "github.com/UB-Mannheim/tesseract/wiki) and two Python packages: pip install pytesseract pillow")
+
+
 def ocr_image(image_data: bytes, lang: str = "hun+eng") -> dict:
-    """Extract text from image using Tesseract OCR."""
+    """Text from an image with Tesseract OCR, on this computer (needs the Tesseract program, pytesseract and Pillow).
+    -> {'text', 'lang' (the languages used), 'confidence' (0-1: Tesseract's mean word confidence), 'chars', 'words',
+    'notes'} or {'error'}."""
     try:
         import pytesseract
         from PIL import Image
-        import io
     except ImportError:
-        return {"error": "Tesseract is not installed. Install: apt-get install tesseract-ocr hunspell-hu"}
-    
+        return {"error": _OCR_INSTALL}
     try:
         img = Image.open(io.BytesIO(image_data))
-        if img.mode != 'RGB':
-            img = img.convert('RGB')
-        text = pytesseract.image_to_string(img, lang=lang)
-        data = pytesseract.image_to_data(img, lang=lang, output_type=pytesseract.Output.DICT)
-        confidence = sum(int(c) for c in data['confidence'] if c != '-1') / max(len([c for c in data['confidence'] if c != '-1']), 1) / 100
-        return {
-            'text': text.strip(),
-            'lang': lang,
-            'confidence': round(confidence, 2),
-            'chars': len(text),
-            'words': len(text.split())
-        }
+        img.load()
     except Exception as e:
-        return {"error": f"OCR error: {str(e)[:100]}"}
+        if type(e).__name__ == "DecompressionBombError":
+            return {"error": "The image is too large to read safely (Pillow's limit is about 180 million pixels)."}
+        return {"error": f"Not an image this OCR can open ({type(e).__name__})."}
+    if img.mode not in ("RGB", "L"):
+        img = img.convert("RGB")
+    notes = []
+    want = [x for x in re.split(r"[+,\s]+", lang or "") if x] or ["eng"]
+    try:
+        have = set(pytesseract.get_languages(config=""))
+    except Exception:
+        have = None                    # an old pytesseract, or no Tesseract (the read below says which)
+    use = want
+    if have is not None:
+        use = [x for x in want if x in have]
+        missing = [x for x in want if x not in have]
+        if missing:
+            notes.append("Tesseract has no language data for " + ", ".join(missing) + " (Linux: apt-get install "
+                         + " ".join("tesseract-ocr-" + m for m in missing) + ").")
+        if not use:
+            if "eng" not in have:
+                return {"error": notes[0] if notes else "Tesseract has no language data installed."}
+            use = ["eng"]
+            notes.append("Read with English instead.")
+    try:
+        data = pytesseract.image_to_data(img, lang="+".join(use), output_type=pytesseract.Output.DICT)
+    except getattr(pytesseract, "TesseractNotFoundError", OSError):
+        return {"error": _OCR_INSTALL}
+    except Exception as e:
+        return {"error": f"OCR error: {str(e)[:200]}"}
+    # the text from the words, the way Tesseract writes it: a line per line, a blank line between paragraphs
+    lines, cur, cur_key, cur_par, confs = [], [], None, None, []
+    for i, word in enumerate(data.get("text") or []):
+        word = str(word if word is not None else "").strip()
+        if not word or str(data["level"][i]) != "5": continue
+        try:
+            c = float(data["conf"][i])
+        except (TypeError, ValueError, IndexError):
+            c = -1.0
+        if c >= 0: confs.append(c)
+        key = (data["page_num"][i], data["block_num"][i], data["par_num"][i], data["line_num"][i])
+        if key != cur_key:
+            if cur: lines.append(" ".join(cur))
+            if cur_par is not None and key[:3] != cur_par: lines.append("")
+            cur, cur_key, cur_par = [], key, key[:3]
+        cur.append(word)
+    if cur: lines.append(" ".join(cur))
+    text = "\n".join(lines).strip()
+    if not text: notes.append("No text found in the image.")
+    return {"text": text, "lang": "+".join(use), "confidence": round(sum(confs) / len(confs) / 100, 2) if confs else 0.0,
+            "chars": len(text), "words": len(text.split()), "notes": notes}
 
 
 def parse_exif(data: bytes) -> Optional[dict]:
@@ -27153,23 +27213,23 @@ def cli_main():
         print(f"  {C.GRAY}Source: {r['source']}. The same name is not necessarily the same person.{C.RESET}")
         return 0 if r["found"] else 2
     if cmd == "--ocr":
-        if len(args) < 2: err("Usage: --ocr <image>"); return 1
+        if len(args) < 2: err("Usage: --ocr <image> [--lang hun+eng]"); return 1
         lang = "hun+eng"
         if "--lang" in args and args.index("--lang") + 1 < len(args):
             lang = args[args.index("--lang") + 1]
         try:
             with open(args[1], "rb") as f:
                 data = f.read(64 * 1024 * 1024)
-            r = ocr_image(data, lang)
         except OSError as e:
             err(str(e)); return 1
+        r = ocr_image(data, lang)
         if "error" in r: err(r["error"]); return 1
-        print(f"  OCR: {args[1]}")
-        print(f"  Text: {r['chars']} characters, {r['words']} words")
-        txt_lines = r['text'].split('\n')[:10]
-        for line in txt_lines:
-            if line.strip(): print(f"    {line[:100]}")
-        return 0
+        # the text alone on stdout (so it can go to a file or a pipe), the rest on stderr
+        print(f"OCR {args[1]} · languages {r['lang']} · {r['words']} words · Tesseract's mean word confidence "
+              f"{round(r['confidence'] * 100)}%", file=sys.stderr)
+        for n in r["notes"]: print("  " + n, file=sys.stderr)
+        if r["text"]: print(r["text"])
+        return 0 if r["text"] else 2
 
     if cmd == "--reverse-image":
         if len(args) < 2: err("Usage: --reverse-image <image-or-URL>"); return 1

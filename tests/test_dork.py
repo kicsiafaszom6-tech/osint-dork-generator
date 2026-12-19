@@ -1236,6 +1236,49 @@ class TestPE(unittest.TestCase):
         struct.pack_into("<I", buf, sh + 36, schars)
         return bytes(buf)
 
+    @staticmethod
+    def make_pe_imports(spec, pe64=False):
+        """A PE whose import table holds spec: [(library name, [function name or ordinal number, ...]), ...]."""
+        import struct
+        sec_rva, sec_raw, size = 0x1000, 0x200, 0x2000
+        sec = bytearray(size)
+        fmt, flag = ("<Q", 1 << 63) if pe64 else ("<I", 1 << 31)
+        pos = [(len(spec) + 1) * 20]
+
+        def put(b, align=2):
+            at = -(-pos[0] // align) * align
+            sec[at:at + len(b)] = b
+            pos[0] = at + len(b)
+            return sec_rva + at
+        for i, (dll, funcs) in enumerate(spec):
+            thunks = [flag | f if isinstance(f, int) else put(b"\0\0" + f.encode("latin-1") + b"\0") for f in funcs] + [0]
+            table = b"".join(struct.pack(fmt, x) for x in thunks)
+            ilt, iat, name = put(table, 8), put(table, 8), put(dll.encode("latin-1") + b"\0")
+            struct.pack_into("<IIIII", sec, i * 20, ilt, 0, 0, name, iat)
+        e_lfanew, opt_size = 0x80, (0xF0 if pe64 else 0xE0)
+        buf = bytearray(sec_raw) + sec
+        buf[0:2] = b"MZ"
+        struct.pack_into("<I", buf, 0x3C, e_lfanew)
+        buf[e_lfanew:e_lfanew + 4] = b"PE\0\0"
+        coff = e_lfanew + 4
+        struct.pack_into("<HHIIIHH", buf, coff, 0x8664 if pe64 else 0x14c, 1, 0x5F000000, 0, 0, opt_size, 0x0002)
+        opt = coff + 20
+        struct.pack_into("<H", buf, opt, 0x20b if pe64 else 0x10b)
+        struct.pack_into("<I", buf, opt + 16, sec_rva)
+        struct.pack_into("<HH", buf, opt + 68, 3, 0x0140)
+        if pe64:
+            struct.pack_into("<Q", buf, opt + 24, 0x140000000)
+            struct.pack_into("<I", buf, opt + 108, 16)
+            dir_off = opt + 112
+        else:
+            struct.pack_into("<I", buf, opt + 28, 0x400000)
+            struct.pack_into("<I", buf, opt + 92, 16)
+            dir_off = opt + 96
+        struct.pack_into("<II", buf, dir_off + 8, sec_rva, (len(spec) + 1) * 20)
+        struct.pack_into("<8sIIII", buf, opt + opt_size, b".idata\0\0", size, sec_rva, size, sec_raw)
+        struct.pack_into("<I", buf, opt + opt_size + 36, 0xC0000040)
+        return bytes(buf)
+
     def test_pe32_headers(self):
         d = dork.analyze_pe(self.make_pe())
         self.assertEqual(d["format"], "PE32")
@@ -1249,6 +1292,39 @@ class TestPE(unittest.TestCase):
         self.assertEqual(d["imphash"], "f9ade0aa18f660a34a4fa23392e21838")
         self.assertEqual(d["imports"], [{"dll": "kernel32.dll", "functions": ["ExitProcess"], "count": 1}])
         self.assertEqual(d["import_count"], 1)
+
+    def test_imphash_follows_pefile(self):
+        """The imphash VirusTotal shows is pefile's: ordinals from ws2_32 / oleaut32 get their names, only .dll / .ocx /
+        .sys is cut from the library name, a long C++ name stays whole, a name no linker writes is *invalid*."""
+        import hashlib
+        cpp = "?run@Job@@QAEXV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@V?$vector@HV?$allocator@H@std@@@4@@Z"
+        spec = [("WS2_32.dll", [23, 4, 115, 999]), ("KERNEL32.dll", ["ExitProcess", "GetProcAddress"]), ("helper.exe", ["Run"]),
+                ("OLEAUT32.dll", [2]), ("msvcp.dll", [cpp + "Q" * 40]), ("odd.dll", ["bad name"]), ("drv.SYS", ["Go"]),
+                ("bad<dll>.dll", ["X"])]
+        expected = ",".join(["ws2_32.socket", "ws2_32.connect", "ws2_32.wsastartup", "ws2_32.ord999", "kernel32.exitprocess",
+                             "kernel32.getprocaddress", "helper.exe.run", "oleaut32.sysallocstring",
+                             "msvcp." + (cpp + "Q" * 40).lower(), "odd.*invalid*", "drv.go", "*invalid*.x"])
+        for pe64 in (False, True):
+            with self.subTest(pe64=pe64):
+                d = dork.analyze_pe(self.make_pe_imports(spec, pe64))
+                self.assertEqual(d["imphash"], hashlib.md5(expected.encode()).hexdigest())
+                ws = next(i for i in d["imports"] if i["dll"] == "WS2_32.dll")
+                self.assertEqual(ws["functions"], ["socket (ordinal 23)", "connect (ordinal 4)", "WSAStartup (ordinal 115)", "ord999"])
+                self.assertEqual(d["import_count"], 12)
+                self.assertIn("*invalid*", [i["dll"] for i in d["imports"]])
+                sus = " ".join(f["message"] for f in d["flags"] if "Suspicious imports" in f["message"])
+                self.assertIn("connect", sus)          # known only because the ordinal got its name
+                self.assertIn("GetProcAddress", sus)
+
+    def test_imphash_agrees_with_the_yara_module(self):
+        # two parsers, one answer: the PE analyzer and YARA's pe.imphash() on the same file
+        spec = [("WS2_32.dll", [23, 115, 999]), ("KERNEL32.dll", ["ExitProcess"]), ("helper.exe", ["Run"]), ("OLEAUT32.dll", [2])]
+        for pe64 in (False, True):
+            with self.subTest(pe64=pe64):
+                data = self.make_pe_imports(spec, pe64)
+                h = dork.analyze_pe(data)["imphash"]
+                r = dork.yara_scan('import "pe" rule I { condition: pe.imphash() == "%s" }' % h, data)
+                self.assertEqual((r.get("errors"), r["match_count"]), ([], 1), h)
 
     def test_pe64_dll(self):
         d = dork.analyze_pe(self.make_pe(pe64=True, dll=True))
@@ -3151,6 +3227,110 @@ console.log(JSON.stringify(out));
         o = json.loads(r.stdout.decode("utf-8"))
         for n in ("1", "2", "27", "40"):
             self.assertEqual(o[n], {"same": True, "inside": True, "count": int(n)}, n)
+
+
+class TestOCR(unittest.TestCase):
+    """OCR runs Tesseract through pytesseract and Pillow, which are optional and not installed in CI: these tests put
+    stand-ins in their place that behave like the real packages (the word table of image_to_data, get_languages)."""
+    KEYS = ["level", "page_num", "block_num", "par_num", "line_num", "word_num", "left", "top", "width", "height",
+            "conf", "text"]
+
+    def words(self, rows):
+        # rows: (block, paragraph, line, word, confidence); level 1 is the page, 5 a word, as in Tesseract's TSV
+        d = {k: [] for k in self.KEYS}
+        for vals in [(1, 1, 0, 0, 0, 0, 0, 0, 100, 100, -1, "")] + [(5, 1, b, p, ln, 1, 0, 0, 9, 9, c, w) for b, p, ln, w, c in rows]:
+            for k, v in zip(self.KEYS, vals): d[k].append(v)
+        return d
+
+    def fakes(self, langs=("eng", "hun", "osd"), rows=(), no_tesseract=False):
+        import types
+        tess, pil, image = types.ModuleType("pytesseract"), types.ModuleType("PIL"), types.ModuleType("PIL.Image")
+
+        class TesseractNotFoundError(EnvironmentError):
+            pass
+
+        class Img:
+            mode = "P"
+            def load(self): pass
+            def convert(self, mode): i = Img(); i.mode = mode; return i
+        calls = []
+
+        def get_languages(config=""):
+            if no_tesseract: raise TesseractNotFoundError()
+            return list(langs)
+
+        def image_to_data(img, lang=None, output_type=None):
+            if no_tesseract: raise TesseractNotFoundError()
+            calls.append((img.mode, lang, output_type))
+            return self.words(rows)
+
+        def open_(fh):
+            if fh.read(4) != b"IMG!": raise OSError("cannot identify image file")
+            return Img()
+        tess.TesseractNotFoundError, tess.Output = TesseractNotFoundError, types.SimpleNamespace(DICT="dict")
+        tess.get_languages, tess.image_to_data, tess.calls = get_languages, image_to_data, calls
+        image.open, pil.Image = open_, image
+        return mock.patch.dict(sys.modules, {"pytesseract": tess, "PIL": pil, "PIL.Image": image}), calls
+
+    ROWS = [(1, 1, 1, "Budapest,", 96.5), (1, 1, 1, "Andrássy", "91"), (1, 1, 1, "út", 90), (1, 1, 2, "60", 88.0),
+            (2, 1, 1, "Nyitva", 70), (2, 1, 1, "  ", -1)]
+
+    def test_text_lines_paragraphs_and_confidence(self):
+        patch, calls = self.fakes(rows=self.ROWS)
+        with patch:
+            r = dork.ocr_image(b"IMG!...")
+        self.assertEqual(r["text"], "Budapest, Andrássy út\n60\n\nNyitva")
+        self.assertEqual(r["confidence"], round((96.5 + 91 + 90 + 88 + 70) / 5 / 100, 2))   # word confidences only
+        self.assertEqual((r["lang"], r["words"], r["chars"], r["notes"]), ("hun+eng", 5, len(r["text"]), []))
+        self.assertEqual(calls, [("RGB", "hun+eng", "dict")])                                # a palette image is converted
+
+    def test_missing_language_falls_back(self):
+        patch, calls = self.fakes(langs=("eng", "osd"), rows=self.ROWS)
+        with patch:
+            r = dork.ocr_image(b"IMG!", "hun+eng")
+            self.assertEqual(r["lang"], "eng")
+            self.assertIn("tesseract-ocr-hun", r["notes"][0])
+            r = dork.ocr_image(b"IMG!", "hun")                              # nothing asked for is there: English
+            self.assertEqual(r["lang"], "eng")
+            self.assertEqual(r["notes"][-1], "Read with English instead.")
+        patch, calls = self.fakes(langs=("osd",), rows=self.ROWS)
+        with patch:
+            self.assertIn("tesseract-ocr-hun", dork.ocr_image(b"IMG!", "hun")["error"])
+
+    def test_errors_name_what_to_install(self):
+        patch, calls = self.fakes(no_tesseract=True)
+        with patch:
+            e = dork.ocr_image(b"IMG!")["error"]
+            self.assertIn("tesseract-ocr", e)
+            self.assertIn("pip install pytesseract pillow", e)
+            self.assertNotIn("hunspell", e)
+            self.assertIn("Not an image", dork.ocr_image(b"plain text")["error"])
+        with mock.patch.dict(sys.modules, {"pytesseract": None}):         # the package is not installed
+            self.assertIn("pip install pytesseract pillow", dork.ocr_image(b"IMG!")["error"])
+
+    def test_no_text(self):
+        patch, calls = self.fakes(rows=[(1, 1, 1, " ", -1)])
+        with patch:
+            r = dork.ocr_image(b"IMG!")
+        self.assertEqual((r["text"], r["words"], r["confidence"]), ("", 0, 0.0))
+        self.assertEqual(r["notes"], ["No text found in the image."])
+
+    def test_cli_puts_the_text_alone_on_stdout(self):
+        patch, calls = self.fakes(rows=self.ROWS)
+        with tempfile.TemporaryDirectory() as td, patch:
+            fp = os.path.join(td, "sign.png")
+            with open(fp, "wb") as fh: fh.write(b"IMG!")
+            rcs, outs, errs = [], [], []
+            for argv in (["--ocr", fp], ["--ocr", fp, "--lang", "eng"], ["--ocr"], ["--ocr", os.path.join(td, "none.png")]):
+                out, er = io.StringIO(), io.StringIO()
+                with mock.patch.object(sys, "argv", ["dork.py"] + argv), redirect_stdout(out), redirect_stderr(er):
+                    rcs.append(dork.cli_main())
+                dork.CLI_MODE = False
+                outs.append(out.getvalue()); errs.append(er.getvalue())
+        self.assertEqual(rcs, [0, 0, 1, 1])
+        self.assertEqual(outs[0], "Budapest, Andrássy út\n60\n\nNyitva\n")
+        self.assertIn("languages hun+eng · 5 words", errs[0])
+        self.assertEqual(calls[1][1], "eng")
 
 
 class TestHuntQueries(unittest.TestCase):
