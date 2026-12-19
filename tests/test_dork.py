@@ -1603,7 +1603,7 @@ class TestPcapDeep(unittest.TestCase):
 
     @classmethod
     def make_capture(cls):
-        import gzip, struct, socket
+        import gzip, ipaddress, struct, socket
         T, recs = cls.T, []
         at = lambda dt, frame: recs.append((T + dt, frame))
         A, R, X = cls.MAC_A, cls.MAC_R, cls.MAC_X
@@ -1613,8 +1613,8 @@ class TestPcapDeep(unittest.TestCase):
         at(0, e4(C, "192.168.1.1", 17, cls.udp(53001, 53, cls.dnsmsg("update.example.net")), 128, vlan=100))
         at(0.01, e4("192.168.1.1", C, 17, cls.udp(53, 53001, cls.dnsmsg("update.example.net", resp=True, answers=["5.6.7.8"])), 64, src=R))
         q6 = cls.udp(53002, 53, cls.dnsmsg("v6.example.org", 28))
-        ip6 = struct.pack(">IHBB", 0x60000000, 8 + len(q6), 0, 64) + socket.inet_pton(socket.AF_INET6, "2001:db8::10") + \
-            socket.inet_pton(socket.AF_INET6, "2001:db8::53") + bytes([17, 0]) + b"\x01\x04\x00\x00\x00\x00" + q6
+        ip6 = struct.pack(">IHBB", 0x60000000, 8 + len(q6), 0, 64) + ipaddress.IPv6Address("2001:db8::10").packed + \
+            ipaddress.IPv6Address("2001:db8::53").packed + bytes([17, 0]) + b"\x01\x04\x00\x00\x00\x00" + q6
         at(0.02, cls.eth(ip6, 0x86DD))
         # TLS 1.2 to 5.6.7.8: the ClientHello in two segments that arrive out of order; ServerHello + a Cobalt Strike certificate
         ch = cls.ja4_hello("update.example.net")
@@ -7233,3 +7233,173 @@ class TestRegions(unittest.TestCase):
                   "function gbIdPick", "function gbFree", 'id="gl-regions"', "/api/regions?iso3=", "uDetMask", "GB_ZMAX = 24",
                   "media.githubusercontent.com"):
             self.assertIn(s, page)
+
+
+def _load_build_web():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("build_web", os.path.join(ROOT, "tools", "build_web.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class TestWebEdition(unittest.TestCase):
+    """The online edition (docs/, GitHub Pages): dork.py running in the visitor's browser with Pyodide."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.bw = _load_build_web()
+        cls.files = cls.bw.build_files()
+        cls.html = cls.files["index.html"].decode("utf-8")
+
+    def test_docs_folder_is_in_sync(self):
+        docs = os.path.join(ROOT, "docs")
+        have = {n for n in os.listdir(docs) if n != "CNAME"}
+        self.assertEqual(have, set(self.files), "docs/ has other files than the build makes: run python3 tools/build_web.py")
+        for name, data in self.files.items():
+            with open(os.path.join(docs, name), "rb") as f:
+                disk = f.read()
+            if not name.endswith(".png") and not name.endswith(".ico"):     # a Windows checkout may turn LF into CRLF
+                disk, data = disk.replace(b"\r\n", b"\n"), data.replace(b"\r\n", b"\n")
+            self.assertTrue(disk == data, f"docs/{name} is stale: run python3 tools/build_web.py")
+
+    def test_page_is_adapted(self):
+        h = self.html
+        for s in ('id="py-pill"', 'id="webed-bar"', 'new Worker("vault-worker.js"', 'href="manifest.webmanifest"',
+                  "Online edition · runs in your browser", 'href="dork.py" download'):
+            self.assertIn(s, h)
+        for s in ('navigator.serviceWorker.register("/sw.js")', 'href="/manifest.webmanifest"', 'href="/icon-192.png"',
+                  "local server", "through this server", "Dork Generator · runs locally"):
+            self.assertNotIn(s, h)
+
+    def test_csp_allows_exactly_the_page_scripts(self):
+        import base64
+        m = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]+)">', self.html)
+        self.assertTrue(m)
+        csp = m.group(1)
+        script_src = re.search(r"script-src ([^;]+)", csp).group(1)
+        self.assertNotIn("unsafe-inline", script_src)
+        scripts = re.findall(r"<script>(.*?)</script>", self.html, flags=re.S)
+        self.assertGreaterEqual(len(scripts), 2)
+        for s in scripts:
+            h = "'sha256-" + base64.b64encode(hashlib.sha256(s.encode("utf-8")).digest()).decode() + "'"
+            self.assertIn(h, csp)
+        self.assertEqual(len(re.findall(r"<script\b", self.html)), len(scripts), "every script is inline and hashed")
+        self.assertIn("worker-src 'self'", csp)
+        self.assertIn("connect-src 'self'", csp)
+
+    def test_worker_and_manifest(self):
+        w = self.files["vault-worker.js"].decode()
+        self.assertIn(json.dumps(self.bw.PYODIDE), w)
+        self.assertNotIn("__PYODIDE__", w)
+        self.assertRegex(self.bw.PYODIDE, r"^https://cdn\.jsdelivr\.net/npm/pyodide@\d+\.\d+\.\d+/$")   # pinned version
+        man = json.loads(self.files["manifest.webmanifest"])
+        self.assertEqual((man["start_url"], man["scope"]), ("./", "./"))
+        self.assertTrue(all(not i["src"].startswith("/") for i in man["icons"]))
+        with open(SCRIPT, "rb") as f:
+            self.assertEqual(self.files["dork.py"], f.read())
+
+    def test_app_only_routes_explain_themselves(self):
+        self.assertTrue(dork._APP_ONLY_ROUTES <= dork._HEAVY_ROUTES)
+        with mock.patch.object(dork, "WEB_EDITION", True), \
+             mock.patch.object(dork, "_http_get", side_effect=AssertionError("no request may be made")):
+            for route in sorted(dork._APP_ONLY_ROUTES):
+                st, ct, body, _ = dork.web_route(route + "?q=example.com&domain=example.com&url=https://example.com/&u=x")
+                d = json.loads(body)
+                self.assertEqual((st, d.get("app_only")), (501, True), route)
+                self.assertIn("python3 dork.py --serve", d["error"])
+            self.assertIn("error", dork.tls_info("example.com"))
+            st, _, _, why = dork._wc_fetch("https://example.com/", False, 5)
+            self.assertIsNone(st)
+            self.assertIn("app on your computer", why)
+        st, _, _, _ = dork.web_route("/api/version")      # an offline tool still answers
+        self.assertEqual(st, 200)
+
+    def test_browser_http_get(self):
+        calls = []
+
+        def fetch(url, headers, timeout):
+            calls.append((url, dict(headers), timeout))
+            if "blocked" in url: return 0, b""
+            if "boom" in url: raise RuntimeError("network down")
+            if "missing" in url: return 404, b"nope"
+            if "huge" in url: return 200, b"x" * 50
+            return 200, b'{"ok": true}'
+
+        with mock.patch.object(dork, "_WEB_FETCH", fetch), mock.patch.dict(dork._EXT_CACHE, clear=True), \
+             mock.patch.dict(dork._WEB_DOWN, clear=True):
+            body, e = dork._http_get("https://api.example.org/a", headers={"User-Agent": "x", "Accept": "application/dns-json",
+                                                                         "X-Test": "1"})
+            self.assertEqual((body, e), (b'{"ok": true}', None))
+            url, hdrs, _ = calls[-1]
+            self.assertNotIn("User-Agent", hdrs)                       # the browser sets that one itself
+            self.assertEqual((hdrs["Accept"], hdrs["X-Test"]), ("application/dns-json", "1"))
+            self.assertEqual(dork._http_get("https://api.example.org/a"), (b'{"ok": true}', None))
+            self.assertEqual(len(calls), 1, "a second identical request is served from the cache")
+            body, e = dork._http_get("https://blocked.example.org/a")
+            self.assertIsNone(body)
+            self.assertIn("blocked.example.org", e)
+            self.assertIn("CORS", e)
+            self.assertIn("CORS", dork._http_get("https://boom.example.org/")[1])
+            self.assertIn("HTTP 404", dork._http_get("https://missing.example.org/")[1])
+            self.assertIn("too large", dork._http_get("https://huge.example.org/", limit=10)[1])
+            self.assertEqual(len(calls), 5)
+            # a host the browser could not read is not asked again for a while: one failure, not one per question
+            self.assertIn("CORS", dork._http_get("https://blocked.example.org/other", cache=False)[1])
+            self.assertEqual(len(calls), 5)
+            dork._WEB_DOWN["blocked.example.org"] -= dork._WEB_DOWN_TTL + 1
+            dork._http_get("https://blocked.example.org/other", cache=False)
+            self.assertEqual(len(calls), 6)
+
+    def test_inline_executor(self):
+        import concurrent.futures
+        with dork._InlineExecutor(max_workers=8) as ex:
+            fs = [ex.submit(lambda x: x * 2, i) for i in range(5)]
+            bad = ex.submit(lambda: 1 / 0)
+            self.assertEqual(sorted(f.result() for f in concurrent.futures.as_completed(fs)), [0, 2, 4, 6, 8])
+            self.assertIsInstance(bad.exception(), ZeroDivisionError)
+            self.assertEqual(list(ex.map(lambda a, b: a + b, [1, 2], [10, 20])), [11, 22])
+        done, pending = concurrent.futures.wait(fs, timeout=0)
+        self.assertEqual((len(done), len(pending)), (5, 0))
+
+    def test_init_and_net_log(self):
+        import concurrent.futures
+
+        def fetch(url, headers, timeout):
+            return 200, b"{}"
+
+        real = concurrent.futures.ThreadPoolExecutor
+        with mock.patch.object(dork, "WEB_EDITION", False), mock.patch.object(dork, "_WEB_FETCH", None), \
+             mock.patch.object(dork, "_WEB_CSP", None), mock.patch("concurrent.futures.ThreadPoolExecutor", real), \
+             mock.patch.dict(dork._EXT_CACHE, clear=True), mock.patch.dict(dork._WEB_DOWN, clear=True):
+            self.assertEqual(dork.net_log()["edition"], "app")
+            dork._web_edition_init(fetch, "default-src 'none'; script-src 'sha256-x'")
+            self.assertIs(concurrent.futures.ThreadPoolExecutor, dork._InlineExecutor)
+            dork._net_tool("/api/test-web")
+            try:
+                dork._http_get("https://rdap.example.net/domain/example.com")
+            finally:
+                dork._net_tool(None)
+            log = dork.net_log()
+            self.assertEqual(log["edition"], "online")
+            self.assertEqual(log["csp"], "default-src 'none'; script-src 'sha256-x'")
+            r = log["recent"][0]
+            self.assertEqual((r["host"], r["ip"], r["port"], r["tool"]), ("rdap.example.net", "(browser)", 443, "/api/test-web"))
+        self.assertIs(concurrent.futures.ThreadPoolExecutor, real)
+        self.assertFalse(dork.WEB_EDITION)
+
+    def test_32bit_python_safe(self):
+        """The browser runs a 32-bit Python: offsets from a file that do not fit 31 bits must not crash a parser."""
+        jpg = make_exif_jpeg()
+        i = jpg.index(b"MM\0*") if b"MM\0*" in jpg else jpg.index(b"II*\0")
+        le = jpg[i:i + 2] == b"II"
+        bad = jpg[:i + 4] + (0xFFFFFFF0).to_bytes(4, "little" if le else "big") + jpg[i + 8:]
+        dork.parse_exif(bad)                                   # must not raise (OverflowError on 32-bit before)
+        with self.assertRaises(ValueError):
+            dork._tiff_ifd(b"\0" * 16, 0xFFFFFFF0, True)
+        self.assertEqual(dork._pcap_ip6(bytes.fromhex("20010db8000000000000000000000001")), "2001:db8::1")
+        for err in (OSError("can't use AF_INET6, IPv6 is disabled"), ValueError("unknown address family 10")):
+            with mock.patch("socket.inet_ntop", side_effect=err):
+                self.assertEqual(dork._pcap_ip6(bytes.fromhex("20010db8000000000000000000000001")), "2001:db8::1")
+                with self.assertRaises(ValueError):
+                    dork._pcap_ip6(b"\1\2\3")

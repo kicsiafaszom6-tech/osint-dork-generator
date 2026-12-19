@@ -7,10 +7,39 @@ Runs on Termux (Android), Windows, Linux and macOS under Python 3.8+ (the photo 
 
 ## Getting started
 
+**Online, nothing to install:** https://kicsiafaszom6-tech.github.io/osint-dork-generator/
+(see [Online edition](#online-edition) for what works there).
+
 ```bash
 python3 dork.py          # interactive menu (on Windows: python dork.py)
 python3 dork.py --help   # all options
 ```
+
+## Online edition
+
+The `docs/` folder is a static website (GitHub Pages) that runs this same `dork.py` inside the visitor's browser
+tab, with [Pyodide](https://pyodide.org) (CPython compiled to WebAssembly). There is no server: what you type and
+the files you open stay on your device. The first visit downloads about 7 MB (Python from the jsDelivr CDN, and
+the toolkit) and starts in a few seconds; later visits start in about 2 seconds from the browser's cache.
+
+- **Works there:** everything that runs offline (dorks, builder and linter, IOC extractor, decoders, hashes,
+  cipher cracker, PE / LNK / PCAP / document / SQLite / registry / EVTX analyzers, the YARA engine, timestamps,
+  phone numbers, IBANs, the globe and the photo clue...), plus the online lookups whose services let web pages
+  read them (CORS). The browser makes those requests itself, and the Privacy & network page lists each one.
+- **Needs the app on your computer:** web check, TLS certificate, robots.txt, favicon, screenshot, subdomain
+  takeover, the full domain report, the username search and System status. Browsers do not let a web page connect
+  to other websites like that; these tools answer with a short note in the online edition.
+
+After a change to `dork.py`, rebuild the site (a unit test fails while `docs/` is stale):
+
+```bash
+python3 tools/build_web.py                      # writes docs/
+python3 -m http.server 8000 --directory docs    # try it at http://127.0.0.1:8000/
+node tools/web_edition/e2e.js http://127.0.0.1:8000/   # browser test (needs: npm install playwright)
+```
+
+GitHub Actions builds the site, checks that `docs/` matches, and tests it in Chromium with Python from the CDN,
+like visitors get it. To publish it: Settings → Pages → Deploy from a branch → the branch, folder `/docs`.
 
 ## Features
 
@@ -352,7 +381,7 @@ e.g. that encryption round-trips to the same value):
 python3 tests/fuzz_all.py 20000        # GitHub Actions runs it with 400,000 cases on every change
 ```
 
-The tests do not open a browser and do not write to the clipboard; they start the web server on a free local port. GitHub Actions runs them on Linux, Windows and macOS, and builds and tries the Docker image too.
+The tests do not open a browser and do not write to the clipboard; they start the web server on a free local port. GitHub Actions runs them on Linux, Windows and macOS, builds and tries the Docker image, and tests the online edition in Chromium.
 
 ## Legal note
 

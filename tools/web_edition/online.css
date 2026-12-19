@@ -1,0 +1,24 @@
+/* ── online edition: Python status and the note about what runs where ── */
+.py-pill{display:inline-flex;align-items:center;gap:7px;flex:none;padding:4px 10px 4px 8px;border:1px solid var(--line);
+  border-radius:999px;background:var(--surface-2);color:var(--mute);font-size:12px;white-space:nowrap;cursor:default}
+.py-pill i{width:8px;height:8px;border-radius:50%;background:var(--warn);flex:none}
+.py-pill[data-state=loading] i{animation:py-pulse 1.1s ease-in-out infinite}
+.py-pill[data-state=ready] i{background:var(--ok)}
+.py-pill[data-state=failed] i{background:var(--err)}
+.py-pill[data-state=failed]{color:var(--err)}
+@keyframes py-pulse{50%{opacity:.3}}
+@media (prefers-reduced-motion:reduce){.py-pill[data-state=loading] i{animation:none}}
+.webed-bar{display:flex;align-items:flex-start;gap:12px;padding:10px max(16px,calc((100% - 1140px) / 2));
+  border-bottom:1px solid var(--line);background:var(--accent-soft);color:var(--text);font-size:13px;line-height:1.5}
+.webed-bar[hidden]{display:none}
+.webed-bar p{margin:0;flex:1;min-width:0}
+.webed-bar b{color:var(--accent)}
+.webed-bar a{color:var(--accent)}
+.webed-bar code{display:inline;margin:0;padding:1px 6px;border:1px solid var(--line);border-radius:6px;
+  background:var(--code-bg);color:var(--text);font-family:var(--mono);font-size:12px;white-space:nowrap;box-shadow:none}
+.webed-bar button{flex:none;margin:-2px -4px 0 0;padding:0 6px;border:0;background:none;color:var(--mute);font-size:20px;
+  line-height:1;cursor:pointer}
+.webed-bar button:hover{color:var(--text)}
+.webed-short{display:none}
+@media (max-width:600px){.py-pill{padding:6px}.py-pill span{display:none}.webed-bar{padding:8px 14px;font-size:12.5px}
+  .webed-long{display:none}.webed-short{display:inline}}

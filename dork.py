@@ -2759,7 +2759,11 @@ def _pcap_ip4(b):
 
 def _pcap_ip6(b):
     import socket
-    return socket.inet_ntop(socket.AF_INET6, b)
+    try:
+        return socket.inet_ntop(socket.AF_INET6, b)
+    except (OSError, ValueError):   # Python in a browser (the online edition) has no IPv6: "unknown address family"
+        import ipaddress
+        return str(ipaddress.IPv6Address(bytes(b)))
 
 
 def _pcap_mac(b): return ":".join("%02x" % x for x in b)
@@ -10282,6 +10286,7 @@ def _tiff_ifd(t: bytes, off: int, le: bool):
     """Read one IFD -> {tag: value}. Raises (IndexError, ValueError, struct.error) on malformed data."""
     import struct
     e = "<" if le else ">"
+    if not 0 <= off <= len(t) - 2: raise ValueError("IFD offset outside the data")    # 32-bit Python: OverflowError
     n = struct.unpack_from(e + "H", t, off)[0]
     if n > 512: raise ValueError("too many entries")
     out = {}
@@ -11187,6 +11192,7 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
 def _wc_fetch(url: str, allow_private: bool, timeout: float, verify: bool = True, origin: bool = False,
               limit: int = 200000):
     """One GET without following redirects -> (status, headers, body, error). Never raises."""
+    if WEB_EDITION: return None, None, b"", "fetching a web page needs the app on your computer (browsers block it)"
     try:
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname or ""
@@ -11459,6 +11465,7 @@ def _tls_client(verify: bool, permissive: bool):
 def tls_info(host: str, port: int = 443, timeout: float = 8.0, allow_private: bool = False, deep: bool = True) -> dict:
     """The certificate and the negotiated connection; with deep=True also which protocol versions and weak
     cipher families the server accepts, the chain it sends, its JARM fingerprint and a list of findings."""
+    if WEB_EDITION: return {"error": _APP_ONLY_MSG}
     import socket, ssl, hashlib
     connect = lambda: socket.create_connection((host, port), timeout=timeout) if allow_private else _pinned_socket(host, port, timeout)
     try:
@@ -13177,25 +13184,33 @@ def _net_audit(event, args):
                 if looked and looked != target: via = looked   # ... reached through a proxy
             else:
                 host = looked or ip
-            tool = getattr(_NET_CTX, "tool", None) or _NET_STATE["last_tool"] or "-"
-            with _NET_LOCK:
-                _NET_STATE["total"] += 1
-                _NET_RECENT.append({"time": now, "host": host, "ip": ip, "port": port, "tool": tool, "via": via})
-                h = _NET_HOSTS.get(host)
-                if h is None:
-                    if len(_NET_HOSTS) >= _NET_MAX_HOSTS:      # full: forget the host seen longest ago
-                        del _NET_HOSTS[min(_NET_HOSTS, key=lambda k: _NET_HOSTS[k]["last"])]
-                        _NET_STATE["evicted"] += 1
-                    h = _NET_HOSTS[host] = {"host": host, "ips": set(), "ports": set(), "tools": set(),
-                                            "via": set(), "count": 0, "first": now, "last": now}
-                h["count"] += 1
-                h["last"] = now
-                if len(h["ips"]) < 8: h["ips"].add(ip)
-                h["ports"].add(port)
-                if len(h["tools"]) < 12: h["tools"].add(tool)
-                if via: h["via"].add(via)
+            _net_record(host, ip, port, via, now)
         except Exception:
             pass
+
+
+def _net_record(host: str, ip: str, port: int, via: Optional[str] = None, now: Optional[float] = None):
+    """Add one outbound connection to the log (the audit hook above, and the online edition's browser requests)."""
+    import time
+    if _NET_RECENT is None: return
+    now = now or time.time()
+    tool = getattr(_NET_CTX, "tool", None) or _NET_STATE["last_tool"] or "-"
+    with _NET_LOCK:
+        _NET_STATE["total"] += 1
+        _NET_RECENT.append({"time": now, "host": host, "ip": ip, "port": port, "tool": tool, "via": via})
+        h = _NET_HOSTS.get(host)
+        if h is None:
+            if len(_NET_HOSTS) >= _NET_MAX_HOSTS:      # full: forget the host seen longest ago
+                del _NET_HOSTS[min(_NET_HOSTS, key=lambda k: _NET_HOSTS[k]["last"])]
+                _NET_STATE["evicted"] += 1
+            h = _NET_HOSTS[host] = {"host": host, "ips": set(), "ports": set(), "tools": set(),
+                                    "via": set(), "count": 0, "first": now, "last": now}
+        h["count"] += 1
+        h["last"] = now
+        if len(h["ips"]) < 8: h["ips"].add(ip)
+        h["ports"].add(port)
+        if len(h["tools"]) < 12: h["tools"].add(tool)
+        if via: h["via"].add(via)
 
 
 def _net_install() -> bool:
@@ -13245,7 +13260,8 @@ def net_log(limit: int = 150) -> dict:
                        "last": iso(h["last"])} for h in hosts],
             "recent": [dict(r, time=iso(r["time"])) for r in recent],
         }
-    out["csp"] = _CSP.replace("'nonce-{nonce}'", "'nonce-…'")
+    out["csp"] = _WEB_CSP if WEB_EDITION and _WEB_CSP else _CSP.replace("'nonce-{nonce}'", "'nonce-…'")
+    out["edition"] = "online" if WEB_EDITION else "app"
     return out
 
 
@@ -13722,12 +13738,92 @@ def country_regions(iso3: str, cached_only: bool = False, _get=None) -> dict:
     return d
 
 
+# ── Online edition: this same file runs in the browser (Pyodide in a Web Worker; tools/build_web.py builds the site) ──
+WEB_EDITION = False
+_WEB_FETCH = None      # (url, headers, timeout) -> (status, body): a synchronous GET made by the browser; 0 = blocked
+_WEB_CSP = None        # the online page's Content-Security-Policy, for the Privacy & network page
+_WEB_DOWN = {}         # host -> when the browser last could not read it: asked again only after _WEB_DOWN_TTL
+_WEB_DOWN_TTL = 30.0
+_APP_ONLY_MSG = ("Not in the online edition: this tool connects to the target itself (web pages, TLS, hundreds of sites), "
+                 "and browsers do not let a web page do that. The app on your computer can: download dork.py and run "
+                 "python3 dork.py --serve (Python 3.8 or newer, nothing to install).")
+_APP_ONLY_ROUTES = frozenset({"/api/webcheck", "/api/tls", "/api/screenshot", "/api/userscan", "/api/robots", "/api/favicon",
+                              "/api/takeover", "/api/health", "/api/report"})
+_BROWSER_SETS = frozenset({"user-agent", "accept-encoding", "connection", "host", "referer", "cookie", "origin", "content-length"})
+
+
+class _InlineExecutor:
+    """ThreadPoolExecutor for the browser, where threads cannot start: each job runs as soon as it is submitted."""
+    def __init__(self, *args, **kwargs): pass
+
+    def submit(self, fn, *args, **kwargs):
+        import concurrent.futures
+        f = concurrent.futures.Future()
+        try:
+            f.set_result(fn(*args, **kwargs))
+        except BaseException as e:
+            f.set_exception(e)
+        return f
+
+    def map(self, fn, *iterables, timeout=None, chunksize=1):
+        return iter([fn(*a) for a in zip(*iterables)])
+
+    def shutdown(self, wait=True, cancel_futures=False): pass
+
+    def __enter__(self): return self
+
+    def __exit__(self, *exc): return False
+
+
+def _web_edition_init(fetch_sync, csp: Optional[str] = None) -> None:
+    """Called once by the online edition's worker: requests go out through the browser, thread pools run jobs in turn,
+    and every request is written to the network log."""
+    global WEB_EDITION, _WEB_FETCH, _WEB_CSP
+    import concurrent.futures
+    WEB_EDITION, _WEB_FETCH, _WEB_CSP = True, fetch_sync, csp
+    concurrent.futures.ThreadPoolExecutor = _InlineExecutor
+    _net_install()
+
+
+def _web_http_get(url: str, timeout: float, limit: int, cache: bool, headers: Optional[dict]):
+    """_http_get in the browser: the browser sets the User-Agent, and a service that does not let web pages read it
+    (CORS) cannot be told apart from one that is down."""
+    import time
+    hit = _EXT_CACHE.get(url) if cache else None
+    if hit and time.time() - hit[0] < _EXT_TTL: return hit[1], None
+    host = urllib.parse.urlsplit(url).hostname or url
+    blocked = (f"Your browser could not read {host}: the service is down, or it does not let web pages read it (CORS). "
+               "The app on your computer has no such limit: python3 dork.py --serve")
+    down = _WEB_DOWN.get(host)
+    if down and time.time() - down < _WEB_DOWN_TTL: return None, blocked      # e.g. 300 DNS questions: one failure, not 300
+    hdrs = {"Accept": "application/json, text/plain, */*"}
+    hdrs.update({k: v for k, v in (headers or {}).items() if k.lower() not in _BROWSER_SETS})
+    _net_record(host, "(browser)", 80 if url.lower().startswith("http:") else 443)
+    try:
+        status, body = _WEB_FETCH(url, hdrs, timeout)
+    except Exception:
+        status, body = 0, b""
+    if not status:
+        if len(_WEB_DOWN) > 200: _WEB_DOWN.clear()
+        _WEB_DOWN[host] = time.time()
+        return None, blocked
+    _WEB_DOWN.pop(host, None)
+    if status >= 400: return None, f"The service returned an error (HTTP {status}). Try again later."
+    if len(body) > limit: return None, "Response too large (too much data): try a narrower domain."
+    if cache:
+        if len(_EXT_CACHE) > 200:
+            for k in sorted(_EXT_CACHE, key=lambda k: _EXT_CACHE[k][0])[:100]: _EXT_CACHE.pop(k, None)
+        _EXT_CACHE[url] = (time.time(), body)
+    return body, None
+
+
 def _http_get(url: str, timeout: float = 25.0, limit: int = 8000000, cache: bool = True, headers: Optional[dict] = None,
               retries: int = 2):
     """GET a fixed public HTTPS service -> (body, None) or (None, reason). Never raises.
     Self-healing: transient errors are retried with backoff, a source that keeps failing is rested for a minute
     (circuit breaker) instead of slowing every request down, and a recent cached answer is served if the source is down."""
     import time
+    if _WEB_FETCH is not None: return _web_http_get(url, timeout, limit, cache, headers)
     now = time.time()
     hit = _EXT_CACHE.get(url) if cache else None
     if hit and now - hit[0] < _EXT_TTL: return hit[1], None
@@ -24170,6 +24266,8 @@ def web_route(path: str):
     eng = _engine_param(qs)
     route = u.path.rstrip("/") or "/"
     _net_tool(route)
+    if WEB_EDITION and route in _APP_ONLY_ROUTES:
+        return js({"error": _APP_ONLY_MSG, "app_only": True}, 501)
     if route == "/api/netlog":
         return js(net_log())
     if route == "/api/globe-data":

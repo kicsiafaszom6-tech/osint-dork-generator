@@ -155,6 +155,54 @@ jobs:
           python dork.py --screenshot python.org shot.jpg && python -c "import sys; b=open('shot.jpg','rb').read(); print(len(b), b[:4]); sys.exit(0 if len(b) > 3000 else 1)" || echo "::warning::screenshot service did not answer"
           echo "::endgroup::"
 
+  online-edition:
+    # The website in docs/ (GitHub Pages): dork.py running in the browser with Pyodide. Built from dork.py here,
+    # then tested in Chromium with Python downloaded from the CDN, as a visitor gets it.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: docs/ matches dork.py
+        run: |
+          python tools/build_web.py
+          if [ -n "$(git status --porcelain -- docs/)" ]; then
+            git status --porcelain -- docs/
+            echo "::error::docs/ is stale: run python3 tools/build_web.py and commit docs/"
+            exit 1
+          fi
+      - name: Chromium for Playwright
+        run: |
+          npm install --no-save --no-package-lock playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - name: Browser test
+        run: |
+          python -m http.server 8000 --bind 127.0.0.1 --directory docs >/dev/null 2>&1 &
+          sleep 1
+          mkdir -p shots
+          node tools/web_edition/e2e.js http://127.0.0.1:8000/ --shots=shots
+      - name: Which online tools work from a browser (a report; services change)
+        continue-on-error: true
+        run: node tools/web_edition/e2e.js http://127.0.0.1:8000/ --network
+      - name: The live site
+        continue-on-error: true
+        run: |
+          url=https://kicsiafaszom6-tech.github.io/osint-dork-generator/
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$url" || true)
+          echo "$url answered HTTP $code"
+          if [ "$code" = 200 ]; then node tools/web_edition/e2e.js "$url"; else echo "::warning::The site is not published yet: Settings, Pages, Deploy from a branch, folder /docs"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: online-edition-screenshots
+          path: shots/
+          if-no-files-found: ignore
+
   mass-test:
     # 400 000 random and hostile inputs against every web route and function, plus 100 000 property checks.
     runs-on: ubuntu-latest
