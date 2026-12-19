@@ -2858,6 +2858,301 @@ class TestEvtx(unittest.TestCase):
         self.assertIn("brute-force", {x["rule"] for x in d["detections"]})
 
 
+def _soc_har(entries):
+    return json.dumps({"log": {"version": "1.2", "creator": {"name": "test"}, "entries": entries}}).encode()
+
+
+def _soc_entry(path, body, secrets, b64=False):
+    """One recorded request, with every place a HAR keeps credentials filled with a planted secret."""
+    import base64
+    text = json.dumps(body)
+    content = {"size": len(text), "mimeType": "application/json", "text": text}
+    if b64:
+        content.update(text=base64.b64encode(text.encode()).decode(), encoding="base64")
+    cookie, token, auth = secrets
+    return {"request": {"method": "GET", "url": "https://www.tiktok.com" + path + "?aweme_id=1&msToken=" + token + "&X-Bogus=" + token,
+                        "headers": [{"name": "Cookie", "value": "sessionid=" + cookie}, {"name": "Authorization", "value": "Bearer " + auth}],
+                        "cookies": [{"name": "sessionid", "value": cookie}], "queryString": [{"name": "msToken", "value": token}],
+                        "postData": {"mimeType": "text/plain", "text": "msToken=" + token}},
+            "response": {"status": 200, "headers": [{"name": "Set-Cookie", "value": "sid_tt=" + cookie}],
+                         "cookies": [{"name": "sid_tt", "value": cookie}], "content": content}}
+
+
+class TestSocialNetwork(unittest.TestCase):
+    """The comment network: who replies to whom, from a TikTok HAR, a Discord or Reddit export, or a CSV / JSON list."""
+    SECRETS = ("C00KIE" + "x9f2", "T0KEN" + "q7w1", "AUTH" + "h3k5")          # built at run time, never real
+
+    @staticmethod
+    def user(h, nick):
+        return {"uid": "70" + str(len(h)), "unique_id": h, "nickname": nick, "sec_uid": "MS4wLjABAAAA" + h,
+                "avatar_thumb": {"url_list": ["https://p16.example/a.jpeg?x-expires=1&x-signature=SIG" + h]}}
+
+    def tiktok(self):
+        U = self.user
+        top = {"comments": [
+            {"cid": "1", "text": "first! @bob_b look at this", "create_time": 1700000000, "user": U("alice", "Alice A"),
+             "reply_id": "0", "reply_to_reply_id": "0",
+             "reply_comment": [{"cid": "2", "text": "thanks", "create_time": 1700000100, "user": U("bob_b", "Bob"),
+                                "reply_id": "1", "reply_to_reply_id": "0"}]},
+            {"cid": "3", "text": "nice video", "create_time": 1700000200, "user": U("carol", "Carol"), "reply_id": "0",
+             "reply_to_reply_id": "0"}], "cursor": 20, "has_more": 1}
+        rep = {"comments": [
+            {"cid": "2", "text": "thanks", "create_time": 1700000100, "user": U("bob_b", "Bob"), "reply_id": "1", "reply_to_reply_id": "0"},
+            {"cid": "4", "text": "@Bob agreed", "create_time": 1700000300, "user": U("dave", "Dave"), "reply_id": "1",
+             "reply_to_reply_id": "2", "reply_to_username": "bob_b"}]}
+        other = {"request": {"url": "https://www.tiktok.com/api/item/detail/?msToken=" + self.SECRETS[1]},
+                 "response": {"content": {"text": json.dumps({"comments": [{"cid": "99", "user": U("zed_other", "Z")}]})}}}
+        return _soc_har([_soc_entry("/api/comment/list/", top, self.SECRETS),
+                         _soc_entry("/api/comment/list/reply/", rep, self.SECRETS, b64=True), other])
+
+    def test_tiktok_har_reads_only_the_comment_answers(self):
+        r = dork.social_network(self.tiktok())
+        self.assertNotIn("error", r)
+        self.assertEqual((r["source"], r["items"], r["participants"]), ("TikTok comments (HAR)", 4, 4))
+        self.assertEqual({(e["from"], e["to"], e["kind"]) for e in r["edges"]},
+                         {("bob_b", "alice", "reply"), ("dave", "bob_b", "reply"), ("alice", "bob_b", "mention")})
+        people = {p["name"]: p for p in r["people"]}
+        self.assertEqual((people["alice"]["display"], people["bob_b"]["display"], people["dave"]["display"]), ("Alice A", "Bob", ""))
+        self.assertEqual(people["bob_b"]["replies_got"], 1)                     # dave answered bob's reply, not alice's comment
+        self.assertEqual(people["alice"]["mentions_got"], 0)
+        self.assertNotIn("zed_other", people)                                    # an answer from another API is not a comment list
+        self.assertIn("2 comment answers read from the HAR", r["notes"][0])
+        self.assertEqual(r["time_range"], ["2023-11-14 22:13 UTC", "2023-11-14 22:18 UTC"])
+        out = json.dumps(r)
+        for word in self.SECRETS + ("sessionid", "sid_tt", "msToken", "Bearer", "Cookie", "X-Bogus", "MS4wLjABAAAA", "x-signature", "p16.example"):
+            self.assertNotIn(word, out)
+
+    def test_tiktok_har_without_comment_answers(self):
+        r = dork.social_network(_soc_har([{"request": {"url": "https://www.tiktok.com/foryou"}, "response": {"content": {"text": "<html>"}}}]))
+        self.assertIn("no TikTok comment answers", r["error"])
+        self.assertIn("Network panel", r["error"])
+        self.assertIn("error", dork.social_network(_soc_har([])))
+
+    def test_discord_export(self):
+        A = lambda n, nick=None, bot=False: {"id": "u" + n, "name": n, "discriminator": "0000", "nickname": nick or n, "isBot": bot}
+        msgs = [
+            {"id": "1", "type": "Default", "timestamp": "2024-03-01T10:00:00.123+00:00", "content": "hello all", "author": A("ann", "Annie"),
+             "mentions": [], "reactions": [{"emoji": {"name": "x"}, "count": 2, "users": [A("ben"), A("cy")]}]},
+            {"id": "2", "type": "Reply", "timestamp": "2024-03-01T10:01:00+00:00", "content": "hi ann", "author": A("ben"),
+             "mentions": [A("ann")], "reference": {"messageId": "1", "channelId": "c", "guildId": "g"}},
+            {"id": "3", "type": "Default", "timestamp": "2024-03-01T10:02:00Z", "content": "ping", "author": A("helper", bot=True),
+             "mentions": [A("cy")]},
+            {"id": "4", "type": "GuildMemberJoin", "timestamp": "2024-03-01T10:03:00Z", "content": "", "author": A("newbie")},
+        ]
+        r = dork.social_network(json.dumps({"guild": {"name": "Guild"}, "channel": {"name": "general"}, "messages": msgs}).encode())
+        self.assertEqual((r["source"], r["items"], r["participants"], r["reactions"]), ("Discord (DiscordChatExporter JSON)", 3, 4, 2))
+        self.assertEqual({(e["from"], e["to"], e["kind"]) for e in r["edges"]},
+                         {("ben", "ann", "reaction"), ("cy", "ann", "reaction"), ("ben", "ann", "reply"), ("helper", "cy", "mention")})
+        people = {p["name"]: p for p in r["people"]}
+        self.assertTrue(people["helper"]["bot"])
+        self.assertEqual(people["ann"]["display"], "Annie")
+        self.assertNotIn("newbie", people)                                       # a join notice is not a message
+        self.assertEqual(people["ann"]["mentions_got"], 0)                       # the reply ping is the reply itself
+        self.assertIn("Discord channel #general on Guild.", r["notes"])
+
+    def test_reddit_thread(self):
+        def t1(i, a, body, parent, t, replies=""):
+            return {"kind": "t1", "data": {"name": "t1_" + i, "author": a, "body": body, "parent_id": parent, "created_utc": t, "replies": replies}}
+        L = lambda ch: {"kind": "Listing", "data": {"children": ch}}
+        post = L([{"kind": "t3", "data": {"name": "t3_p", "author": "op", "title": "My post", "created_utc": 1700000000.0}}])
+        comments = L([t1("a", "x1", "top level", "t3_p", 1700000100, L([
+            t1("b", "op", "answer", "t1_a", 1700000200, L([t1("c", "[deleted]", "gone", "t1_b", 1700000300),
+                                                            {"kind": "more", "data": {"count": 7, "children": ["q"]}}]))])),
+            t1("d", "x2", "another", "t3_p", 1700000400)])
+        r = dork.social_network(json.dumps([post, comments]).encode())
+        self.assertEqual((r["source"], r["items"], r["participants"]), ("Reddit thread (.json)", 4, 3))
+        self.assertEqual({(e["from"], e["to"]) for e in r["edges"]}, {("x1", "op"), ("op", "x1"), ("x2", "op")})
+        self.assertIn("About 7 more comments", r["notes"][0])
+        self.assertTrue(r["pairs"][0]["mutual"])
+
+    def test_csv_with_semicolons_parent_ids_and_offsets(self):
+        csvt = ("ID;User;Parent ID;Comment;Created At\n1;@Ann;;hello there;2024-01-01 10:00\n2;bob;1;yo @ann;2024-01-01 10:05\n"
+                "3;cy;2;\"quoted; text\";2024-01-01T10:06:00+0100\n4;;1;no author;2024-01-01 10:07\n")
+        r = dork.social_network(csvt.encode("utf-8-sig"))
+        self.assertEqual((r["source"], r["items"]), ("CSV", 3))
+        self.assertEqual({(e["from"], e["to"], e["kind"]) for e in r["edges"]}, {("bob", "Ann", "reply"), ("cy", "bob", "reply")})
+        self.assertEqual(r["time_range"], ["2024-01-01 09:06 UTC", "2024-01-01 10:05 UTC"])
+        self.assertIn("parent = “Parent ID”", r["notes"][0])
+        self.assertEqual(r["hours"][9] + r["hours"][10], 3)
+
+    def test_json_list_json_lines_and_errors(self):
+        r = dork.social_network(json.dumps([{"user": {"screen_name": "a1"}, "in_reply_to_screen_name": "b1", "full_text": "hey",
+                                             "created_at": 1700000000000}, {"user": "b1", "text": "hi"}]).encode())
+        self.assertEqual((r["source"], [(e["from"], e["to"]) for e in r["edges"]]), ("JSON list", [("a1", "b1")]))
+        self.assertEqual(r["time_range"][0], "2023-11-14 22:13 UTC")            # milliseconds
+        r = dork.social_network(b'{"author":"a","reply_to":"b","text":"x"}\n\n{"author":"b","reply_to":"a","text":"y"}\n')
+        self.assertTrue(r["pairs"][0]["mutual"])
+        self.assertIn("no usable times", r["notes"][-1])
+        self.assertIsNone(r["timeline"])
+        for data, msg in ((b"", "Empty file"), (b"{", "not valid JSON"), (b"[1,2", "not valid JSON"), (b"[1,2,3]", "Unknown JSON"),
+                          (b'{"a":1}', "Unknown JSON"), (b"a,b\n1,2\n", "author column"), (b'[{"x":1}]', "author field"),
+                          (b"author,text\n", "No rows found"), (b"author,text\n,hello\n", "No comments")):
+            self.assertIn(msg, dork.social_network(data).get("error", ""), data)
+
+    def test_signals(self):
+        rows = [["author", "reply_to", "text", "time"]]
+        T = 1700000000
+        for i, a in enumerate(["s1", "s2", "s3", "s4"]):          # the same longer text, with different links and handles
+            rows.append([a, "", f"Vote for the new plan today, everyone!! https://x.example/{i} @someone{i}", T + i * 50])
+        for a in ["t1", "t2", "t3", "t4"]:                         # a short stock phrase is not a signal
+            rows.append([a, "", "thank you so much!!", T + 99])
+        for i in range(2):                                         # two friends who answered before…
+            rows.append([f"old{i}", "target", "earlier", T + 1000 + i])
+        for i in range(6):                                         # …and six newcomers within five minutes
+            rows.append([f"b{i}", "target", "you are wrong", T + 5000 + i * 50])
+        rows.append(["old0", "target", "me again", T + 5100])
+        for i in range(5): rows.append(["f1", "victim", f"reply {i}", T + 9000 + i])
+        rows.append(["f1", "other", "x", T + 9100])
+        buf = io.StringIO(); csv.writer(buf).writerows(rows)
+        r = dork.social_network(buf.getvalue().encode())
+        sig = r["signals"]
+        self.assertEqual([(s["accounts"], s["posts"], s["names"]) for s in sig["same_text"]], [(4, 4, ["s1", "s2", "s3", "s4"])])
+        self.assertEqual([(b["target"], b["accounts"], b["names"]) for b in sig["bursts"]],
+                         [("target", 6, ["b0", "b1", "b2", "b3", "b4", "b5"])])
+        self.assertEqual(sig["focus"], [{"account": "f1", "target": "victim", "replies": 5, "of": 6}])
+        # spread the newcomers over an hour: no pile-on
+        rows2 = [r_ if r_[0][:1] != "b" else [r_[0], r_[1], r_[2], T + 5000 + int(r_[0][1:]) * 700] for r_ in rows]
+        buf = io.StringIO(); csv.writer(buf).writerows(rows2)
+        self.assertEqual(dork.social_network(buf.getvalue().encode())["signals"]["bursts"], [])
+
+    def test_clusters_pairs_network_and_determinism(self):
+        rows = [["author", "reply_to", "time"]]
+        for g, names in enumerate([["g1a", "g1b", "g1c", "g1d"], ["g2a", "g2b", "g2c"]]):
+            for x in names:
+                for y in names:
+                    if x != y: rows.append([x, y, 1700000000 + g])
+        rows.append(["g1a", "g2a", 1700000005])
+        buf = io.StringIO(); csv.writer(buf).writerows(rows)
+        data = buf.getvalue().encode()
+        r = dork.social_network(data)
+        self.assertEqual([(g["size"], sorted(g["members"])) for g in r["groups"]],
+                         [(4, ["g1a", "g1b", "g1c", "g1d"]), (3, ["g2a", "g2b", "g2c"])])
+        self.assertEqual(r["groups"][0]["interactions"], 12)
+        people = {p["name"]: p for p in r["people"]}
+        self.assertEqual((people["g1b"]["group"], people["g2c"]["group"]), (0, 1))
+        ids = {n["id"] for n in r["network"]["nodes"]}
+        self.assertEqual(len(ids), 7)
+        self.assertTrue(all(a in ids and b in ids and w > 0 for a, b, w in r["network"]["links"]))
+        self.assertTrue(all(p["mutual"] for p in r["pairs"] if p["a"][:2] == p["b"][:2]))
+        self.assertEqual(r["interactions"], 12 + 6 + 1)
+        self.assertEqual(json.dumps(r), json.dumps(dork.social_network(data)))      # same file, same answer
+
+    def test_timeline_units(self):
+        t = lambda rows: dork.social_network(("author,reply_to,time\n" + rows).encode())["timeline"]
+        d = t("a,b,2024-01-01\nb,a,2024-01-05T10:00:00Z\n")
+        self.assertEqual((d["unit"], d["points"]), ("day", [["2024-01-01", 1], ["2024-01-02", 0], ["2024-01-03", 0], ["2024-01-04", 0], ["2024-01-05", 1]]))
+        m = t("a,b,2020-11-01\nb,a,2024-02-05T10:00:00Z\n")
+        self.assertEqual((m["unit"], len(m["points"]), m["points"][0], m["points"][2], m["points"][-1]), ("month", 40, ["2020-11", 1], ["2021-01", 0], ["2024-02", 1]))
+        y = t("a,b,1975-11-01\nb,a,2999-02-05\n")
+        self.assertEqual((y["unit"], len(y["points"]), y["points"][-1]), ("year", 1025, ["2999", 1]))
+
+    def test_when(self):
+        w = dork._soc_when
+        self.assertEqual(w(1700000000), 1700000000)
+        self.assertEqual(w("1700000000123"), 1700000000.123)
+        self.assertEqual(w("2023-11-14T22:13:20Z"), 1700000000)
+        self.assertEqual(w("2023-11-14 23:13:20+0100"), 1700000000)
+        self.assertEqual(w("2023-11-14T22:13:20.123456789+00:00"), 1700000000.123456)
+        self.assertEqual(w("2023-11-14"), 1699920000)
+        for bad in (None, True, "", "nan", "inf", "-1", 0, 10 ** 30, float("nan"), "2024-13-45", "yesterday", "12:30", [], {}):
+            self.assertIsNone(w(bad), bad)
+
+    def test_hostile_input_never_crashes(self):
+        cases = [b"\xff\xfe\x00garbage", b"[" * 100000, b"{" * 100000 + b"}", b"\x00" * 1000, "ű;é\n\"x;y\n".encode(),
+                 json.dumps({"log": {"entries": [None, 5, {"request": {"url": "http://[::1"}}, {"request": {"url": "/api/comment/list/"},
+                                                  "response": {"content": {"text": "!!", "encoding": "base64"}}}]}}).encode(),
+                 json.dumps({"log": {"entries": [{"request": {"url": "/api/comment/list/"}, "response": {"content": {"text": json.dumps(
+                     {"comments": [None, 5, {"cid": 7, "user": None}, {"cid": "8", "user": {"unique_id": ["x"]}, "reply_comment": "no"}]})}}}]}}).encode(),
+                 json.dumps({"messages": [None, {"author": "x"}, {"author": {"name": {"a": 1}}, "reactions": [{"users": [5, {"name": None}]}]}]}).encode(),
+                 json.dumps([{"kind": "Listing", "data": {"children": [{"kind": "t1", "data": {"author": "a", "replies": {"kind": "Listing", "data": None}}},
+                                                                      {"kind": "more", "data": {"count": "lots"}}]}}]).encode(),
+                 json.dumps([{"author": "a", "time": 1e309, "reply_to": {"name": "b"}}, {"author": "b", "time": -5, "parent_id": [1]}]).encode(),
+                 ("author,text\n" + "x," + "y" * 200000 + "\n").encode(), b"author\n" + b"a\n" * 50]
+        for c in cases:
+            r = dork.social_network(c)
+            json.dumps(r)
+            self.assertTrue("error" in r or r["items"] >= 1, c[:40])
+
+    def test_large_file_is_quick(self):
+        import random as _r
+        rnd = _r.Random(5)
+        buf = io.StringIO(); wr = csv.writer(buf); wr.writerow(["author", "reply_to", "text", "time"])
+        for i in range(40000):
+            wr.writerow([f"u{rnd.randrange(3000)}", f"u{rnd.randrange(3000)}" if rnd.random() < .7 else "", f"text {rnd.randrange(900)} @u{rnd.randrange(3000)}",
+                         1700000000 + rnd.randrange(10 ** 7)])
+        s0 = time.time()
+        r = dork.social_network(buf.getvalue().encode())
+        self.assertLess(time.time() - s0, 30)
+        self.assertEqual(r["items"], 40000)
+        self.assertLessEqual(len(r["network"]["nodes"]), 40)
+        self.assertLessEqual(len(r["edges"]), 5000)
+
+    def test_route_and_cli(self):
+        st, ct, body, _ = dork.web_route_post("/api/social", self.tiktok())
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(body)["items"], 4)
+        self.assertNotIn(self.SECRETS[0].encode(), body)
+        st, ct, body, _ = dork.web_route_post("/api/social", b"")
+        self.assertEqual(st, 400)
+        self.assertEqual(dork.web_route("/api/social")[0], 404)                    # upload only
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "comments.har")
+            with open(p, "wb") as fh: fh.write(self.tiktok())
+            r = run(["--social", p])
+            out = r.stdout.decode("utf-8")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            for want in ("COMMENT NETWORK", "TikTok comments (HAR)", "Most active accounts", "bob_b", "Strongest pairs"):
+                self.assertIn(want, out)
+            for s in self.SECRETS: self.assertNotIn(s, out)
+        r = run(["--social", "-"], stdin="author,reply_to\na,b\nb,a\n")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("both ways", r.stdout.decode("utf-8"))
+        self.assertEqual(run(["--social"]).returncode, 1)
+        self.assertEqual(run(["--social", "-"], stdin="").returncode, 1)
+        self.assertIn("--social", run(["--help"]).stdout.decode("utf-8"))
+
+    def test_page(self):
+        page = dork.WEB_PAGE
+        nav = re.search(r'data-tab="idt".*?\n(.*?)\n', page).group(1)
+        self.assertIn('data-tab="soc"', nav)                                      # right after ID → timestamp, in Investigation
+        self.assertIn('<symbol id="i-chat"', page)
+        sec = re.search(r'<section id="tab-soc" hidden>(.*?)</section>', page, re.S).group(1)
+        for want in ('id="soc-file"', ".har", 'id="soc-msg"', 'id="soc-out"', "HAR files hold your login cookies",
+                     "headers, cookies and the tokens in the links are skipped and never shown", "DiscordChatExporter",
+                     "parsed on your own local server", "Nothing is fetched and nobody is looked up"):
+            self.assertIn(want, sec)
+        js = page_js("loadSoc", "renderSoc", "socNet", "socBars", "socLayout", "socToGraph", "socRows", "socTable", "socTip", "socTipAt")
+        self.assertIn('fetch("/api/social", {method: "POST"', js)
+        self.assertIn("32 * 1024 * 1024", js)
+        self.assertNotIn("innerHTML", js)
+        self.assertIn('$("soc-file").addEventListener("change", loadSoc);', page)
+        self.assertIn("not proof", js)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_layout_js(self):
+        """The drawing's layout, run in node: the same answer every time, every account inside the frame."""
+        js = page_js("socLayout")
+        prog = js + """
+const out = {};
+for (const [n, W, H] of [[1, 300, 300], [2, 720, 446], [27, 1080, 560], [40, 330, 314]]) {
+  const nodes = Array.from({length: n}, (_, i) => ({id: "n" + i}));
+  const links = [];
+  for (let i = 1; i < n; i++) links.push(["n" + i, "n" + Math.floor(i / 3), 1 + (i % 4)]);
+  const a = socLayout(nodes, links, W, H), b = socLayout(nodes, links, W, H);
+  out[n] = {same: JSON.stringify(a) === JSON.stringify(b), inside: a.every(([x, y]) => x >= 0 && x <= W && y >= 0 && y <= H && isFinite(x) && isFinite(y)), count: a.length};
+}
+console.log(JSON.stringify(out));
+"""
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "layout.js")
+            with open(f, "w", encoding="utf-8") as fh: fh.write(prog)
+            r = subprocess.run(["node", f], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        o = json.loads(r.stdout.decode("utf-8"))
+        for n in ("1", "2", "27", "40"):
+            self.assertEqual(o[n], {"same": True, "inside": True, "count": int(n)}, n)
+
+
 class TestHuntQueries(unittest.TestCase):
     def test_kind_detection(self):
         cases = {"5d41402abc4b2a76b9719d911017c592": "md5",
@@ -6333,6 +6628,7 @@ class TestNetLog(unittest.TestCase):
             "document": TestDocument.make_pdf(), "sqlite": TestSqlite.make_db("chrome"),
             "regf": TestRegf.make_hive(), "yara": struct.pack("<I", len(rules)) + rules + b"MZ\x90\x00",
             "evtx": _build_evtx_fixture(),
+            "social": "author,reply_to,text,time\nanna,ben,hi ben,1700000000\nben,anna,hi anna,1700000060\n".encode(),
         }
 
     def test_offline_tools_make_no_connections(self):

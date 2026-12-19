@@ -109,7 +109,7 @@ class ChunkSock:
 
 def prop(rnd):
     """One random property that must always hold. Returns None or a failure message."""
-    k = rnd.randrange(14)
+    k = rnd.randrange(15)
     if k == 0:
         t = "".join(rnd.choice(LETTERS + LETTERS.upper() + " .,!0123") for _ in range(rnd.randint(0, 60)))
         key = "".join(rnd.choice(LETTERS) for _ in range(rnd.randint(1, 12)))
@@ -299,6 +299,70 @@ def prop(rnd):
         if "error" not in r and r["match_count"] != sum(1 for x in r["rules"] if x["matched"] and not x["private"]):
             return "yara match_count"
         if not all(set(x) == {"rule", "error"} for x in r.get("errors", [])): return "yara error shape"
+    elif k == 14:      # comment network: random HAR / Discord / Reddit / CSV / JSON exports never crash and never echo a HAR secret
+        import base64
+        secret = "s3cr3t" + str(rnd.randrange(10 ** 9))
+        names = ["a", "b", "c", "@d", "E", "ü", "", " ", "x" * 90, "[deleted]", None, 5, {"name": "n"}, ["l"], "ß" * 50]
+        txt = lambda: "".join(rnd.choice(PIECES) for _ in range(rnd.randint(0, 6))) + rnd.choice(("", " @a", " @b hi", "@c", " @E"))
+        tm = lambda: rnd.choice((None, "", 0, -5, 1700000000 + rnd.randrange(10 ** 7), 1.7e12, "2024-01-02T03:04:05.123456789Z",
+                                 "2024-01-02 03:04", "2024-13-45", "nan", 10 ** 30, "+0100", True, 2 ** 70, "1e5"))
+        pick = lambda: rnd.choice(names)
+        kind = rnd.randrange(6)
+        if kind == 0:      # a HAR: credentials planted everywhere a browser keeps them
+            entries = []
+            for _ in range(rnd.randint(0, 4)):
+                cs = [{"cid": rnd.choice((str(rnd.randrange(30)), rnd.randrange(30), None)), "text": txt(), "create_time": tm(),
+                       "user": rnd.choice(({"unique_id": pick(), "nickname": pick()}, {"nickname": pick()}, {}, None, "u")),
+                       "reply_id": rnd.choice(("0", str(rnd.randrange(30)), None, 7)), "reply_to_reply_id": rnd.choice(("0", str(rnd.randrange(30)), None)),
+                       "reply_to_username": rnd.choice((None, "", pick())),
+                       "reply_comment": rnd.choice((None, [], "x", [{"cid": str(rnd.randrange(30)), "user": {"unique_id": "r"}, "reply_id": "1"}]))}
+                      for _ in range(rnd.randint(0, 8))]
+                body = json.dumps({"comments": cs}) if rnd.random() < .85 else rnd.choice(("{", "[]", "null", json.dumps({"comments": 5}), ""))
+                content = {"text": body}
+                if rnd.random() < 0.3:
+                    content = {"text": base64.b64encode(body.encode()).decode() if rnd.random() < .8 else "!!" + secret, "encoding": "base64"}
+                url = rnd.choice(("https://www.tiktok.com/api/comment/list/", "https://www.tiktok.com/api/comment/list/reply/",
+                                  "https://x.example/api/other", "http://[::1", "")) + "?msToken=" + secret
+                entries.append(rnd.choice((None, 5, {"request": {"url": url, "headers": [{"name": "Cookie", "value": secret}],
+                                                                 "cookies": [{"name": "sid", "value": secret}], "postData": {"text": secret}},
+                                                     "response": {"headers": [{"name": "Set-Cookie", "value": secret}], "content": content}})))
+            raw = json.dumps({"log": {"entries": entries}})
+        elif kind == 1:    # a DiscordChatExporter file
+            ms = [{"id": str(i), "type": rnd.choice(("Default", "Reply", "GuildMemberJoin", None, 3)), "timestamp": tm(), "content": txt(),
+                   "author": rnd.choice(({"name": pick(), "nickname": pick(), "isBot": rnd.random() < .2}, None, "x")),
+                   "reference": rnd.choice((None, {"messageId": str(rnd.randrange(40))}, "r")),
+                   "mentions": rnd.choice(([], [{"name": pick()}], None, [5])),
+                   "reactions": rnd.choice(([], [{"users": [{"name": pick()}, 5]}], None))} for i in range(rnd.randint(0, 40))]
+            raw = json.dumps({"channel": {"name": txt()}, "messages": ms})
+        elif kind == 2:    # a Reddit thread
+            def node(d):
+                if d <= 0 or rnd.random() < 0.3:
+                    return {"kind": rnd.choice(("t1", "more", "t3", "x")), "data": rnd.choice(({"author": pick(), "body": txt(), "name": "t1_" + str(rnd.randrange(20)),
+                            "parent_id": "t1_" + str(rnd.randrange(20)), "created_utc": tm(), "count": rnd.choice((3, "x", -1))}, None))}
+                return {"kind": "Listing", "data": {"children": [node(d - 1) for _ in range(rnd.randint(0, 4))]}}
+            raw = json.dumps([node(4) for _ in range(rnd.randint(1, 2))])
+        elif kind == 3:    # a CSV with odd separators and quotes
+            sep = rnd.choice(",;\t|")
+            cols = rnd.sample(["author", "reply_to", "text", "time", "id", "parent_id", "User", "x"], rnd.randint(1, 6))
+            lines = [sep.join(cols)] + [sep.join(rnd.choice(('"' + txt().replace('"', '""') + '"', txt(), str(rnd.randrange(30)), "", '"')) for _ in cols)
+                                        for _ in range(rnd.randint(0, 30))]
+            raw = "\n".join(lines)
+        elif kind == 4:    # a JSON list or JSON lines
+            rows = [{rnd.choice(("author", "user", "from", "text", "reply_to", "time", "parent", "id")): rnd.choice((pick(), txt(), tm(), [], {}))
+                     for _ in range(rnd.randint(0, 5))} for _ in range(rnd.randint(0, 20))]
+            raw = json.dumps(rows) if rnd.random() < .5 else "\n".join(json.dumps(r) for r in rows)
+        else:              # anything at all
+            raw = bytes(rnd.randrange(256) for _ in range(rnd.randint(0, 400)))
+        data = raw if isinstance(raw, bytes) else raw.encode("utf-8", "surrogatepass")
+        r = dork.social_network(data)
+        out = json.dumps(r)
+        if secret in out: return "social: a HAR credential reached the result"
+        if "error" not in r:
+            if r["items"] < 1 or len(r["hours"]) != 24 or sum(r["hours"]) > r["items"] or r["participants"] < len(r["people"]):
+                return "social: counts"
+            ids = {n["id"] for n in r["network"]["nodes"]}
+            if not all(a in ids and b in ids and w > 0 for a, b, w in r["network"]["links"]): return "social: network links"
+            if not all(e["count"] >= 1 for e in r["edges"]): return "social: edge counts"
     else:
         data = bytes(rnd.randrange(256) for _ in range(rnd.randint(0, 3000)))
         if rnd.random() < 0.5: data = rnd.choice((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF89a", b"%PDF-1.4")) + data

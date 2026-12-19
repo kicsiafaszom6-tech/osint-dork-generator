@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ral0VDaYX0CTKYM7doBW/8v3ncDoCaavI+Ql7lDWe/U=' 'sha256-jbzAC7RS092BCM/PzqcM71XVQiyTfpbXOZIguhoUvEg=' 'sha256-njt/+/k8K4JK9kIWAoHIurAnczHNS+cMVVrRzq8x2dQ='; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ral0VDaYX0CTKYM7doBW/8v3ncDoCaavI+Ql7lDWe/U=' 'sha256-jbzAC7RS092BCM/PzqcM71XVQiyTfpbXOZIguhoUvEg=' 'sha256-RyZIFTQyhOJU1MktgFv7FLuE/2/s8fERxLCTjRMqGNA='; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'">
 <meta name="description" content="Free, open-source OSINT and digital forensics toolkit that runs in your browser: Google dorks, DNS, RDAP, a YARA engine, PCAP, PE and EVTX parsers, a cipher lab and more. Nothing to install, nothing uploaded.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="The OSINT Vault — free OSINT & forensics toolkit, online">
@@ -975,6 +975,48 @@ html:not([data-theme=light],[data-theme=sepia],[data-theme=white],[data-theme=st
   .facts{display:grid;grid-template-columns:repeat(2,max-content);gap:6px 18px;font-size:13px}
   .facts span::before,.facts span+span::before{content:"";display:inline-block;width:5px;height:5px;margin:0 8px 2px 0;background:var(--accent);transform:rotate(45deg)}
 }
+/* ── comment network. Cluster colours: checked for colour-blind separation (all pairs) on the dark surfaces and, with the
+   labels and table beside them, on the light ones. The other charts use one hue. ── */
+.soc-viz{--c0:var(--faint);--c1:#00a888;--c2:#e76624;--c3:#9887ef}
+html[data-theme=light] .soc-viz,html[data-theme=sepia] .soc-viz,html[data-theme=white] .soc-viz,html[data-theme=stone] .soc-viz{--c1:#00b894;--c2:#f47230;--c3:#6a4ce2}
+.soc-warn{margin-top:12px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--warn) 45%,var(--line));border-radius:8px;
+  background:color-mix(in srgb,var(--warn) 8%,transparent);color:var(--text)}
+.soc-how{margin-top:10px}
+.soc-steps{margin:8px 0 0;padding-left:18px;color:var(--mute);font-size:13.5px;line-height:1.55}
+.soc-steps li+li{margin-top:6px}
+.soc-steps b{color:var(--text)}
+.soc-fig{position:relative;padding:12px 14px}
+.soc-fig>.note:first-child{margin-top:0}
+.soc-net,.soc-chart{position:relative;margin-top:8px}
+.soc-net svg,.soc-chart svg{display:block;width:100%;height:auto;overflow:visible}
+.soc-links line{stroke:var(--line-strong);stroke-linecap:round;transition:opacity .15s}
+.soc-links line.on{stroke:var(--mute)}
+.soc-node{outline:none;transition:opacity .15s}
+.soc-node .hit{fill:transparent}
+.soc-node .dot{fill:var(--c0);stroke:var(--surface);stroke-width:2}
+.soc-node.c1 .dot{fill:var(--c1)}.soc-node.c2 .dot{fill:var(--c2)}.soc-node.c3 .dot{fill:var(--c3)}
+.soc-node text{font-size:11.5px;font-weight:500;fill:var(--text);paint-order:stroke;stroke:var(--surface);stroke-width:3px;stroke-linejoin:round;pointer-events:none}
+.soc-node:focus-visible .dot,.soc-node.on .dot{stroke:var(--text)}
+.soc-net.focus .soc-node:not(.on):not(.nb){opacity:.3}
+.soc-net.focus .soc-links line:not(.on){opacity:.18}
+.soc-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px;font-size:12.5px;color:var(--mute)}
+.soc-key i{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--c0);margin-right:6px;vertical-align:-1px}
+.soc-key.c1 i{background:var(--c1)}.soc-key.c2 i{background:var(--c2)}.soc-key.c3 i{background:var(--c3)}
+.soc-tip{position:absolute;z-index:3;pointer-events:none;max-width:260px;padding:7px 10px;border:1px solid var(--line-strong);border-radius:8px;
+  background:var(--surface-2);box-shadow:var(--shadow);font-size:12.5px;color:var(--mute);line-height:1.45}
+.soc-tip b{display:block;color:var(--text);font-size:14px}
+.soc-grid{stroke:var(--line);stroke-width:1}
+.soc-base{stroke:var(--line-strong);stroke-width:1}
+.soc-axis{font-size:11px;fill:var(--mute);font-variant-numeric:tabular-nums}
+.soc-bar{fill:var(--accent);transition:opacity .15s}
+.soc-chart svg{outline:none}
+.soc-chart svg:focus-visible{outline:2px solid var(--accent);outline-offset:4px;border-radius:4px}
+.soc-chart.focus .soc-bar:not(.on){opacity:.45}
+.soc-tv{margin-top:6px}
+.soc-tv>summary{font-size:12.5px;color:var(--mute)}
+.soc-sig code{white-space:pre-wrap}
+.soc-members{font-size:13.5px;color:var(--text);overflow-wrap:anywhere}
+.soc-members .soc-key{margin-right:4px}
 /* ── online edition: Python status and the note about what runs where ── */
 .py-pill{display:inline-flex;align-items:center;gap:7px;flex:none;padding:4px 10px 4px 8px;border:1px solid var(--line);
   border-radius:999px;background:var(--surface-2);color:var(--mute);font-size:12px;white-space:nowrap;cursor:default}
@@ -1061,6 +1103,7 @@ html:not([data-theme=light],[data-theme=sepia],[data-theme=white],[data-theme=st
   <symbol id="i-build" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h6"/><path d="m16 16 2 2 4-4"/></symbol>
   <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></symbol>
   <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 4h10a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H9l-4 3v-3H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/><path d="M19 9h1a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-1v3l-4-3h-3a2 2 0 0 1-2-2"/></symbol>
   <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.2-4 4.2-6 8-6s6.8 2 8 6"/></symbol>
   <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></symbol>
   <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></symbol>
@@ -1193,6 +1236,7 @@ html:not([data-theme=light],[data-theme=sepia],[data-theme=white],[data-theme=st
   <button data-tab="img" data-desc="Where else does this image appear? 5 engines"><svg class="i"><use href="#i-eye"/></svg>Reverse image search</button>
   <button data-tab="ua" data-desc="Browser, OS, device – human or bot?"><svg class="i"><use href="#i-device"/></svg>User-Agent</button>
   <button data-tab="idt" data-desc="When was the post / account created? Discord, X, TikTok"><svg class="i"><use href="#i-clock"/></svg>ID → timestamp</button>
+  <button data-tab="soc" data-desc="Who replies to whom: TikTok, Discord, Reddit or CSV exports"><svg class="i"><use href="#i-chat"/></svg>Comment network</button>
   <button data-tab="txt" data-desc="Invisible characters, Cyrillic 'a', hidden message"><svg class="i"><use href="#i-eye"/></svg>Hidden text</button>
   <button data-tab="evid" data-desc="Hash + metadata certificate, page archiving"><svg class="i"><use href="#i-seal"/></svg>Evidence capture</button>
   <div class="nav-group" data-desc="Cicada 3301-level puzzles: ciphers, runes, hidden data">Puzzle lab</div>
@@ -1806,6 +1850,26 @@ html:not([data-theme=light],[data-theme=sepia],[data-theme=white],[data-theme=st
   <div id="idt-out"></div>
 </section>
 
+<section id="tab-soc" hidden>
+  <div class="sec-head"><h2>Comment network</h2>
+    <p>Who replies to whom and who mentions whom, from an export you saved yourself: a TikTok comment section (HAR file), a Discord channel (DiscordChatExporter JSON), a Reddit thread (.json) or any CSV / JSON list with author, reply-to, text and time columns. It ranks the most active accounts and the strongest pairs, finds clusters whose replies mostly stay inside, and flags patterns worth a closer look: the same longer text from several accounts, many new accounts replying to one within minutes, an account that replies almost only to one other. Nothing is fetched and nobody is looked up: the counts are the file's own, and the file is parsed inside this browser tab.</p></div>
+  <div class="panel">
+    <label for="soc-file">Export file</label>
+    <input id="soc-file" type="file" accept=".har,.json,.jsonl,.ndjson,.csv,.tsv,.txt,application/json,text/csv">
+    <p class="note soc-warn" id="soc-har-warn"><span><b>HAR files hold your login cookies.</b> Only the comment data in it is read here: headers, cookies and the tokens in the links are skipped and never shown. Don't send a HAR file to anyone.</span></p>
+    <details class="soc-how"><summary>How to save each kind of file</summary>
+      <ul class="soc-steps">
+        <li><b>TikTok comments (HAR).</b> Open the video in your browser, press F12 and choose the Network tab, then reload the page. Scroll through the comments and open the replies you want, then save the list as a HAR file (the export button, or right-click › Save all as HAR). If the browser offers a sanitized export without cookies, use that one. Only the comments your browser loaded end up in the file.</li>
+        <li><b>Discord.</b> Export the channel with DiscordChatExporter in JSON format, from a server or channel you're allowed to archive.</li>
+        <li><b>Reddit.</b> Add <code>.json</code> to the end of the thread's address, open it and save the page (Ctrl+S). Comments behind “load more” are not in it.</li>
+        <li><b>CSV or JSON list.</b> One row per comment with an <code>author</code> column and, where you have them, <code>reply_to</code> (the account answered), <code>text</code>, <code>time</code>, <code>id</code> and <code>parent_id</code>. Comma, semicolon or tab separators all work.</li>
+      </ul>
+    </details>
+  </div>
+  <p class="msg" id="soc-msg"></p>
+  <div id="soc-out"></div>
+</section>
+
 <section id="tab-txt" hidden>
   <div class="sec-head"><h2>Hidden text inspector</h2>
     <p>Invisible characters (watermark, tracking), direction override (fake file extension), a message hidden in 'tag' characters, Cyrillic/Greek look-alike letters ('pаypal') and punycode domains. It also gives a cleaned-up version.</p></div>
@@ -1929,7 +1993,7 @@ html:not([data-theme=light],[data-theme=sepia],[data-theme=white],[data-theme=st
 
   <div class="cat np-head"><svg class="i"><use href="#i-lock"/></svg>Tools that never touch the network</div>
   <div class="card"><p class="desc">The test suite runs each of these with real input and checks that it opens zero connections. Uploaded files are analysed in memory on this machine and are not stored.</p>
-    <div class="np-off"><b>File forensics</b><ul class="np-list"><li data-offline="pe"><a href="#pe">PE analyzer</a></li><li data-offline="lnk"><a href="#lnk">LNK analyzer</a></li><li data-offline="pcap"><a href="#pcap">PCAP analyzer</a></li><li data-offline="document"><a href="#document">Document analyzer</a></li><li data-offline="sqlite"><a href="#sqlite">SQLite inspector</a></li><li data-offline="regf"><a href="#regf">Registry hive</a></li><li data-offline="yara"><a href="#yara">YARA scanner</a></li><li data-offline="evtx"><a href="#evtx">Event log (EVTX)</a></li></ul></div>
+    <div class="np-off"><b>File forensics</b><ul class="np-list"><li data-offline="pe"><a href="#pe">PE analyzer</a></li><li data-offline="lnk"><a href="#lnk">LNK analyzer</a></li><li data-offline="pcap"><a href="#pcap">PCAP analyzer</a></li><li data-offline="document"><a href="#document">Document analyzer</a></li><li data-offline="sqlite"><a href="#sqlite">SQLite inspector</a></li><li data-offline="regf"><a href="#regf">Registry hive</a></li><li data-offline="yara"><a href="#yara">YARA scanner</a></li><li data-offline="evtx"><a href="#evtx">Event log (EVTX)</a></li><li data-offline="social"><a href="#soc">Comment network</a></li></ul></div>
     <div class="np-off"><b>Text, data &amp; dorks</b><ul class="np-list"><li data-offline="iocs"><a href="#ioc">IOC extractor</a></li><li data-offline="psdeobf"><a href="#psdeobf">PowerShell deobfuscator</a></li><li data-offline="hunt"><a href="#hunt">Hunting queries</a></li><li data-offline="weblog"><a href="#weblog">Web log analyzer</a></li><li data-offline="url"><a href="#url">URL analyzer</a></li><li data-offline="mailheaders"><a href="#mh">Email header</a></li><li data-offline="hash"><a href="#hash">Hash</a></li><li data-offline="encode"><a href="#codec">Encoding</a></li><li data-offline="time"><a href="#time">Timestamp</a></li><li data-offline="idtime"><a href="#idt">ID → timestamp</a></li><li data-offline="textinspect"><a href="#txt">Hidden text</a></li><li data-offline="useragent"><a href="#ua">User-Agent</a></li><li data-offline="ip"><a href="#ip">IP / CIDR</a></li><li data-offline="phone"><a href="#phone">Phone number</a></li><li data-offline="iban"><a href="#iban">IBAN</a></li><li data-offline="crypto"><a href="#crypto">Crypto address</a></li><li data-offline="geo"><a href="#geo">Coordinates</a></li><li data-offline="sun"><a href="#sun">Sun &amp; shadow</a></li><li data-offline="typo"><a href="#typo">Typosquatting (the list)</a></li><li data-offline="puzzle"><a href="#pz">Cipher cracker</a></li><li data-offline="runes"><a href="#rune">Runes</a></li><li data-offline="recon"><a href="#recon">Domain recon (links)</a></li><li data-offline="globe-data"><a href="#globe">Globe (map, day &amp; night, your pins)</a></li><li data-offline="dorks"><a href="#dorks">Dork library</a></li><li data-offline="build"><a href="#build">Builder</a></li><li data-offline="lint"><a href="#build">Dork linter</a></li></ul></div></div>
 </section>
 
@@ -5093,7 +5157,7 @@ async function evidenceVerify() {
 }
 
 // ── always fresh: an open page notices a new server version by itself ──
-const BUILD = "3324038d7852";
+const BUILD = "23f731ef443e";
 let reloadOnShow = false;
 async function checkVersion() {
   try {
@@ -6130,6 +6194,328 @@ async function loadYara() {
   const fk = kv([["File", f.name], ["Size", fmtBytes(d.size)], ["SHA-256", d.sha256]]);
   const fa = el("div", "acts"); fa.style.gridColumn = "1 / -1"; fa.appendChild(copyBtn(d.sha256)); fk.appendChild(fa);
   out.appendChild(fk);
+}
+// ── comment network (POST /api/social): stat tiles, who-talks-to-whom drawing, activity charts, tables, signals ──
+const SOC_COLORS = 3;   // the first three clusters get a colour (they stay apart for colour-blind eyes too); the rest stay neutral
+const socN = (n) => Number(n).toLocaleString("en");
+const socShort = (n) => n >= 10000 ? (n / 1000).toFixed(n >= 100000 ? 0 : 1).replace(/\.0$/, "") + "K" : socN(n);
+async function loadSoc() {
+  const inp = $("soc-file"), out = $("soc-out"), msg = $("soc-msg"), t = ticket("soc");
+  const f = inp.files && inp.files[0];
+  if (!f) { out.replaceChildren(); msg.textContent = ""; return; }
+  if (f.size > 32 * 1024 * 1024) { msg.className = "msg"; msg.textContent = "File larger than 32 MB — use the command line: --social " + f.name; return; }
+  msg.className = "msg"; msg.textContent = "Reading " + f.name + " …";
+  let d;
+  busy(1);
+  try {
+    const r = await fetch("/api/social", {method: "POST", headers: {"Accept": "application/json"}, body: f});
+    d = await jsonOf(r, "Bad response from the server.");
+    if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+  } catch (e) { busy(-1); if (!stale("soc", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
+  busy(-1);
+  if (stale("soc", t)) return;
+  out.replaceChildren();
+  if (d.error) { msg.className = "msg"; msg.textContent = d.error; return; }
+  msg.className = "msg okmsg";
+  msg.textContent = `${d.source} · ${socN(d.items)} ${d.items === 1 ? "comment or message" : "comments and messages"}` +
+    (d.time_range ? ` · ${d.time_range[0]} → ${d.time_range[1]}` : "");
+  renderSoc(d, out);
+}
+function socRows(cols, rows, n = 15) {   // a long table: the first rows, and a button for all of them
+  const box = el("div"), more = el("button", "btn small", `Show all ${rows.length}`), acts = el("div", "acts");
+  let all = false;
+  const draw = () => box.replaceChildren(npTable(cols, all ? rows : rows.slice(0, n)), ...(rows.length > n ? [acts] : []));
+  more.type = "button"; acts.appendChild(more);
+  more.addEventListener("click", () => { all = !all; more.textContent = all ? `Show the first ${n}` : `Show all ${rows.length}`; draw(); });
+  draw();
+  return box;
+}
+function socTable(title, cols, rows) {   // the table twin of a chart
+  const det = el("details", "soc-tv"); det.append(el("summary", "", title), npTable(cols, rows)); return det;
+}
+function socTip(wrap, tip, anchor, value, lines) {   // value first, then what it is
+  tip.replaceChildren(el("b", "", value)); for (const l of lines) if (l) tip.appendChild(el("div", "", l));
+  tip.hidden = false;
+  const w = wrap.getBoundingClientRect(), a = anchor.getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight;
+  let x = a.left - w.left + a.width / 2 + 12, y = a.top - w.top - th - 6;
+  if (x + tw > w.width) x = Math.max(0, a.left - w.left + a.width / 2 - tw - 12);
+  if (y < 0) y = a.bottom - w.top + 6;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+function socLayout(nodes, links, W, H) {   // force-directed, deterministic start (a sunflower spiral), busiest nodes first
+  const n = nodes.length, idx = new Map(nodes.map((v, i) => [v.id, i]));
+  const P = nodes.map((v, i) => { const a = i * 2.39996, r = 0.35 * Math.min(W, H) * Math.sqrt((i + 0.5) / n); return [W / 2 + r * Math.cos(a), H / 2 + r * Math.sin(a)]; });
+  const E = links.map(([a, b, w]) => [idx.get(a), idx.get(b), w]).filter((e) => e[0] !== undefined && e[1] !== undefined);
+  const wmax = Math.max(1, ...E.map((e) => e[2])), k = Math.sqrt((W * H) / Math.max(n, 1)) * 0.48, cut = (3 * k) * (3 * k);
+  const gx = 0.1 * Math.min(1, H / W), gy = 0.1 * Math.min(1, W / H);   // the pull to the centre follows the frame's shape
+  for (let s = 0, S = 420; s < S; s++) {
+    const temp = (Math.min(W, H) / 9) * (1 - s / S) + 0.3, D = P.map(() => [0, 0]);
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      const dx = P[i][0] - P[j][0], dy = P[i][1] - P[j][1], d2 = dx * dx + dy * dy || 0.01;
+      if (d2 > cut) continue;                                      // far apart: no push (keeps the drawing compact)
+      const f = (k * k) / d2;
+      D[i][0] += dx * f; D[i][1] += dy * f; D[j][0] -= dx * f; D[j][1] -= dy * f;
+    }
+    for (const [i, j, w] of E) {
+      const dx = P[i][0] - P[j][0], dy = P[i][1] - P[j][1], f = (Math.hypot(dx, dy) / k) * (0.6 + 0.4 * w / wmax);
+      D[i][0] -= dx * f; D[i][1] -= dy * f; D[j][0] += dx * f; D[j][1] += dy * f;
+    }
+    P.forEach((p, i) => {
+      D[i][0] += (W / 2 - p[0]) * gx; D[i][1] += (H / 2 - p[1]) * gy;
+      const l = Math.hypot(D[i][0], D[i][1]) || 1, m = Math.min(l, temp);
+      p[0] += (D[i][0] / l) * m; p[1] += (D[i][1] / l) * m;
+    });
+  }
+  // fit the result into the frame, keeping its proportions
+  const xs = P.map((p) => p[0]), ys = P.map((p) => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const mx = 36, my = 26, fx = (W - 2 * mx) / Math.max(x1 - x0, 1), fy = (H - 2 * my) / Math.max(y1 - y0, 1), f = Math.min(fx, fy, 2.5);
+  const sx = Math.min(fx, f * 1.6), sy = Math.min(fy, f * 1.6);        // stretch up to 1.6 × to use a wide or tall frame
+  const ox = (W - (x1 - x0) * sx) / 2, oy = (H - (y1 - y0) * sy) / 2;
+  return P.map((p) => [ox + (p[0] - x0) * sx, oy + (p[1] - y0) * sy]);
+}
+function socNet(d, W) {
+  const H = Math.round(W < 520 ? W * 0.95 : Math.min(560, Math.max(300, W * 0.62))), nodes = d.network.nodes, links = d.network.links, P = socLayout(nodes, links, W, H);
+  const idx = new Map(nodes.map((v, i) => [v.id, i])), who = new Map(d.people.map((p) => [p.name, p]));
+  const wrap = el("div", "soc-net"), tip = el("div", "soc-tip");
+  const svg = gSvgEl("svg", {viewBox: `0 0 ${W} ${H}`, role: "group", "aria-label": `Who talks to whom: the ${nodes.length} busiest accounts`});
+  const gl = gSvgEl("g", {class: "soc-links"}), gn = gSvgEl("g", {class: "soc-nodes"});
+  const wmax = Math.max(1, ...links.map((l) => l[2])), nmax = Math.max(1, ...nodes.map((v) => v.weight));
+  const lines = nodes.map(() => []), nbrs = nodes.map(() => new Set());
+  for (const [a, b, w] of links) {
+    const i = idx.get(a), j = idx.get(b);
+    if (i === undefined || j === undefined) continue;
+    const ln = gSvgEl("line", {x1: P[i][0].toFixed(1), y1: P[i][1].toFixed(1), x2: P[j][0].toFixed(1), y2: P[j][1].toFixed(1),
+      "stroke-width": (1 + 3 * Math.sqrt(w / wmax)).toFixed(2)});
+    gl.appendChild(ln); lines[i].push(ln); lines[j].push(ln); nbrs[i].add(j); nbrs[j].add(i);
+  }
+  const marks = [], R = nodes.map((v) => 4 + 9 * Math.sqrt(v.weight / nmax)), taken = P.map((p, i) => [p[0] - R[i], p[1] - R[i], p[0] + R[i], p[1] + R[i]]);
+  const clash = (b) => b[0] < 2 || b[2] > W - 2 || b[1] < 2 || b[3] > H - 2 || taken.some((t) => b[0] < t[2] && b[2] > t[0] && b[1] < t[3] && b[3] > t[1]);
+  const place = (i, text) => {   // right, left, above, below; none free: no label (hover, focus and the table still give it)
+    const [x, y] = P[i], r = R[i], w = text.length * 6.6 + 2, h = 14;
+    for (const [bx, by, ax, anchor] of [[x + r + 4, y - h / 2, r + 4, "start"], [x - r - 4 - w, y - h / 2, -(r + 4), "end"],
+                                          [x - w / 2, y - r - 3 - h, 0, "middle"], [x - w / 2, y + r + 3, 0, "middle"]]) {
+      const box = [bx, by, bx + w, by + h];
+      if (clash(box)) continue;
+      taken.push(box);
+      return gSvgEl("text", {x: ax.toFixed(1), y: (by - y + h - 3.5).toFixed(1), "text-anchor": anchor}, text);
+    }
+    return null;
+  };
+  nodes.forEach((v, i) => {
+    const r = R[i], c = v.group !== null && v.group < SOC_COLORS ? v.group + 1 : 0;
+    const p = who.get(v.name), cl = v.group !== null ? `cluster ${v.group + 1}` : "no cluster";
+    const g = gSvgEl("g", {class: "soc-node" + (c ? " c" + c : ""), tabindex: "0", transform: `translate(${P[i][0].toFixed(1)} ${P[i][1].toFixed(1)})`,
+      "aria-label": `${v.name}: ${v.weight} replies and mentions, ${cl}`});
+    g.append(gSvgEl("circle", {class: "hit", r: Math.max(12, r + 4).toFixed(1)}), gSvgEl("circle", {class: "dot", r: r.toFixed(1)}));
+    const lab = i < 14 ? place(i, gShort(v.name, 20)) : null;   // the busiest carry their name where it fits
+    if (lab) g.appendChild(lab);
+    const on = () => {
+      wrap.classList.add("focus"); g.classList.add("on");
+      lines[i].forEach((l) => l.classList.add("on")); nbrs[i].forEach((j) => marks[j].classList.add("nb"));
+      socTip(wrap, tip, g.querySelector(".dot"), `${socN(v.weight)} replies and mentions`, [v.name + (p && p.display ? ` (${p.display})` : ""),
+        cl[0].toUpperCase() + cl.slice(1) + (p ? ` · ${socN(p.posts)} posts` : ""), p && p.talks_with.length ? "Talks most with " + p.talks_with.join(", ") : ""]);
+    };
+    const off = () => {
+      wrap.classList.remove("focus"); g.classList.remove("on"); tip.hidden = true;
+      lines[i].forEach((l) => l.classList.remove("on")); nbrs[i].forEach((j) => marks[j].classList.remove("nb"));
+    };
+    g.addEventListener("pointerenter", on); g.addEventListener("click", on);
+    g.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch" && document.activeElement !== g) off(); });   // a tap keeps it until the next tap
+    g.addEventListener("focus", on); g.addEventListener("blur", off);
+    marks.push(g); gn.appendChild(g);
+  });
+  tip.hidden = true;
+  svg.append(gl, gn); wrap.append(svg, tip);
+  return wrap;
+}
+function socBars(vals, axisLabel, tipOf, aria, W) {   // one series, one hue: columns <= 24px, 4px rounded tops, 2px gaps
+  const H = 190, L = 44, R = 6, T = 12, B = 26, n = vals.length, pw = W - L - R, ph = H - T - B;
+  const max = Math.max(1, ...vals), pow = Math.pow(10, Math.floor(Math.log10(max)));
+  const top = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map((f) => f * pow).find((v) => v >= max && Number.isInteger(v)) || max;
+  const slot = pw / n, bw = Math.max(1, Math.min(24, slot - 2)), Y = (v) => T + ph - (v / top) * ph;
+  const wrap = el("div", "soc-chart"), tip = el("div", "soc-tip");
+  const svg = gSvgEl("svg", {viewBox: `0 0 ${W} ${H}`, tabindex: "0", role: "img", "aria-label": aria + " (left and right arrow keys read each bar)"});
+  for (const v of Number.isInteger(top / 2) ? [top / 2, top] : [top]) {
+    svg.appendChild(gSvgEl("line", {class: "soc-grid", x1: L, x2: W - R, y1: Y(v).toFixed(1), y2: Y(v).toFixed(1)}));
+    svg.appendChild(gSvgEl("text", {class: "soc-axis", x: L - 6, y: (Y(v) + 4).toFixed(1), "text-anchor": "end"}, socShort(v)));
+  }
+  svg.appendChild(gSvgEl("text", {class: "soc-axis", x: L - 6, y: (Y(0) + 4).toFixed(1), "text-anchor": "end"}, "0"));
+  const bars = vals.map((v, i) => {
+    const x = L + i * slot + (slot - bw) / 2, h = (v / top) * ph, y = T + ph - h, r = Math.min(4, bw / 2, h);
+    const b = gSvgEl("path", {class: "soc-bar", d: h <= 0 ? "" : `M${x.toFixed(1)},${(T + ph).toFixed(1)}V${(y + r).toFixed(1)}A${r},${r} 0 0 1 ${(x + r).toFixed(1)},${y.toFixed(1)}` +
+      `H${(x + bw - r).toFixed(1)}A${r},${r} 0 0 1 ${(x + bw).toFixed(1)},${(y + r).toFixed(1)}V${(T + ph).toFixed(1)}Z`});
+    svg.appendChild(b);
+    const lab = axisLabel(i);
+    if (lab) svg.appendChild(gSvgEl("text", {class: "soc-axis", x: (L + i * slot + slot / 2).toFixed(1), y: H - 8, "text-anchor": "middle"}, lab));
+    return b;
+  });
+  svg.appendChild(gSvgEl("line", {class: "soc-base", x1: L, x2: W - R, y1: T + ph, y2: T + ph}));
+  const hit = gSvgEl("rect", {x: L, y: T, width: pw, height: ph, fill: "transparent"});
+  svg.appendChild(hit);
+  let cur = -1;
+  const pick = (i) => {
+    i = Math.max(0, Math.min(n - 1, i));
+    if (cur >= 0) bars[cur].classList.remove("on");
+    cur = i; bars[i].classList.add("on"); wrap.classList.add("focus");
+    const [val, what] = tipOf(i);
+    socTipAt(wrap, tip, svg, (L + i * slot + slot / 2) / W, Y(vals[i]) / H, val, [what]);
+  };
+  const clear = () => { if (cur >= 0) bars[cur].classList.remove("on"); cur = -1; wrap.classList.remove("focus"); tip.hidden = true; };
+  hit.addEventListener("pointermove", (e) => { const b = svg.getBoundingClientRect(); pick(Math.floor(((e.clientX - b.left) / b.width * W - L) / slot)); });
+  hit.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch" && document.activeElement !== svg) clear(); });
+  svg.addEventListener("focus", () => pick(cur >= 0 ? cur : vals.indexOf(Math.max(...vals))));
+  svg.addEventListener("blur", clear);
+  svg.addEventListener("keydown", (e) => {
+    const step = {ArrowLeft: -1, ArrowRight: 1}[e.key];
+    if (step) { e.preventDefault(); pick((cur < 0 ? 0 : cur) + step); }
+    else if (e.key === "Home" || e.key === "End") { e.preventDefault(); pick(e.key === "Home" ? 0 : n - 1); }
+  });
+  tip.hidden = true; tip.setAttribute("aria-live", "polite");
+  wrap.append(svg, tip);
+  return wrap;
+}
+function socTipAt(wrap, tip, svg, fx, fy, value, lines) {   // a tooltip at a point given as a fraction of the drawing
+  tip.replaceChildren(el("b", "", value)); for (const l of lines) if (l) tip.appendChild(el("div", "", l));
+  tip.hidden = false;
+  const w = wrap.getBoundingClientRect(), s = svg.getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight;
+  let x = s.left - w.left + fx * s.width + 10, y = s.top - w.top + fy * s.height - th - 8;
+  if (x + tw > w.width) x = Math.max(0, x - tw - 20);
+  if (y < 0) y = 0;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+function socToGraph(d) {   // the busiest accounts and the links among them, onto the link chart
+  const g = gLoad(), room = Math.max(0, 400 - g.nodes.length), made = new Map(), src = "Comment network: " + d.source;
+  for (const v of d.network.nodes.slice(0, Math.min(40, room))) {
+    const n = gAddNode(g, "user", v.name, `${src}. ${v.weight} replies and mentions in the file.`);
+    if (n) made.set(v.id, n);
+  }
+  if (!made.size) return "The link chart is full (400 nodes)";
+  let k = 0;
+  for (const [a, b, w] of d.network.links) {
+    if (k >= 80 || g.edges.length >= 1000) break;
+    const x = made.get(a), y = made.get(b);
+    if (x && y && gLink(g, x.id, y.id, `replies and mentions ×${w}`, "", src)) k++;
+  }
+  gLayout(g, 120);
+  return gSave(g) ? `On the chart ✓ (${made.size} accounts, ${k} links)` : "Not saved (browser storage is off or full)";
+}
+function renderSoc(d, out) {
+  const viz = el("div", "soc-viz");
+  out.appendChild(viz);
+  const cw = Math.max(280, Math.round((viz.clientWidth || 760) - 30));   // the drawing area inside a card, in CSS pixels
+  const tiles = el("div", "stats");
+  tiles.append(stat(socN(d.items), d.items === 1 ? "comment / message" : "comments / messages"), stat(socN(d.participants), d.participants === 1 ? "account" : "accounts"),
+    stat(socN(d.interactions), "replies + mentions"));
+  if (d.reactions) tiles.append(stat(socN(d.reactions), d.reactions === 1 ? "reaction" : "reactions"));
+  tiles.append(stat(socN(d.groups.length), d.groups.length === 1 ? "cluster" : "clusters"));
+  viz.appendChild(tiles);
+  if (d.truncated) viz.appendChild(el("p", "note", "Read the first 200,000 comments or messages; the rest of the file was skipped."));
+  const acts = el("div", "acts"), add = el("button", "btn small", "Add to link chart");
+  add.type = "button";
+  add.addEventListener("click", () => { add.textContent = socToGraph(d); setTimeout(() => (add.textContent = "Add to link chart"), 3500); });
+  const csv = el("a", "btn small", "Download links (CSV)"), json = el("a", "btn small", "Download all (JSON)");
+  csv.href = URL.createObjectURL(new Blob([csvText([["from", "to", "kind", "count", "first", "last"]].concat(
+    d.edges.map((e) => [e.from, e.to, e.kind, e.count, e.first, e.last])))], {type: "text/csv"}));
+  csv.download = "comment-network-links.csv";
+  json.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 1)], {type: "application/json"}));
+  json.download = "comment-network.json";
+  if (d.network.nodes.length) acts.appendChild(add);
+  acts.append(csv, json);
+  viz.appendChild(acts);
+  const grp = (i) => (i === null || i === undefined ? "" : String(i + 1));
+  if (d.network.nodes.length >= 2) {
+    viz.appendChild(el("div", "cat", "Who talks to whom"));
+    const c = el("div", "card soc-fig");
+    c.appendChild(el("p", "note", `The ${d.network.nodes.length} busiest accounts. A line joins two accounts that replied to or mentioned each other, thicker for more; a bigger circle took part in more. Point at or tab to an account for its numbers.`));
+    c.appendChild(socNet(d, cw));
+    const shown = d.groups.slice(0, SOC_COLORS).filter((_, i) => d.network.nodes.some((v) => v.group === i));
+    if (shown.length) {
+      const lg = el("div", "soc-legend");
+      shown.forEach((g, i) => { const k = el("span", "soc-key c" + (i + 1)); k.append(el("i"), document.createTextNode(`Cluster ${i + 1} (${socN(g.size)} accounts)`)); lg.appendChild(k); });
+      if (d.network.nodes.some((v) => v.group === null || v.group >= SOC_COLORS)) {
+        const k = el("span", "soc-key"); k.append(el("i"), document.createTextNode(d.groups.length > SOC_COLORS ? "Other clusters and accounts" : "Other accounts")); lg.appendChild(k);
+      }
+      c.appendChild(lg);
+    }
+    c.appendChild(socTable("Show as table", ["Account", "Replies and mentions", "Cluster"], d.network.nodes.map((v) => [v.name, v.weight, grp(v.group)])));
+    viz.appendChild(c);
+  }
+  if (d.people.length) {
+    viz.appendChild(el("div", "cat", "Most active accounts"));
+    const c = el("div", "card");
+    // first and last post in one short column: the hour when the file covers a day or two, else the day (the year is in the line above)
+    const tr = d.time_range || ["", ""], at = (s) => Date.parse(s.slice(0, 16).replace(" ", "T") + ":00Z");
+    const hours = tr[0] && at(tr[1]) - at(tr[0]) < 2 * 86400e3, oneYear = tr[0].slice(0, 4) === tr[1].slice(0, 4);
+    const day = (s) => !s ? "" : hours ? s.slice(5, 16) : oneYear ? s.slice(5, 10) : s.slice(0, 10);
+    const active = (p) => day(p.first) === day(p.last) ? day(p.first) : `${day(p.first)} → ${day(p.last)}`;
+    c.appendChild(socRows(["Account", "Posts", "Replies out", "Replies in", "Mentioned", "Reactions", "Cluster", "Talks most with", "Active (UTC)"],
+      d.people.map((p) => [p.name + (p.display ? ` (${p.display})` : "") + (p.bot ? " · bot" : ""), p.posts, p.replies_sent, p.replies_got, p.mentions_got,
+        p.reactions_got, grp(p.group), p.talks_with.join(", "), active(p)])));
+    viz.appendChild(c);
+  }
+  if (d.pairs.length) {
+    viz.appendChild(el("div", "cat", "Strongest pairs"));
+    const c = el("div", "card");
+    c.appendChild(socRows(["Account A", "Account B", "A → B replies", "B → A replies", "Mentions", "Both ways"],
+      d.pairs.map((p) => [p.a, p.b, p.a_to_b, p.b_to_a, p.mentions, p.mutual ? "yes" : ""])));
+    viz.appendChild(c);
+  }
+  if (d.groups.length) {
+    viz.appendChild(el("div", "cat", "Clusters"));
+    viz.appendChild(el("p", "note", "Accounts whose replies and mentions mostly stay inside the cluster (label propagation on the reply and mention links)."));
+    d.groups.forEach((g, i) => {
+      const c = el("div", "card"), head = el("div", "soc-members");
+      const k = el("span", "soc-key" + (i < SOC_COLORS ? " c" + (i + 1) : "")); k.appendChild(el("i"));
+      head.append(k, el("b", "", `Cluster ${i + 1}`), document.createTextNode(` · ${socN(g.size)} accounts · ${socN(g.interactions)} replies and mentions inside`));
+      c.append(head, el("div", "desc", g.members.join(", ") + (g.size > g.members.length ? ` … and ${socN(g.size - g.members.length)} more` : "")));
+      viz.appendChild(c);
+    });
+  }
+  const sg = d.signals, nsig = sg.same_text.length + sg.bursts.length + sg.focus.length;
+  viz.appendChild(el("div", "cat", "Signals worth a closer look"));
+  viz.appendChild(el("p", "note", "Patterns in this file, not proof: fans, friends, moderators and copy-paste trends make them too. Check the accounts and the context before drawing a conclusion."));
+  if (!nsig) viz.appendChild(el("p", "note", "None here: no longer text posted by 3 or more accounts, no 5 or more accounts replying to one account for the first time within 10 minutes, no account sending 80% of 5 or more replies to one other."));
+  for (const s of sg.same_text) {
+    const c = el("div", "card soc-sig");
+    c.append(el("div", "", `Same text from ${s.accounts} accounts (${s.posts} posts)`), el("code", "", s.text),
+      el("div", "desc", s.names.join(", ") + (s.accounts > s.names.length ? " …" : "") + (s.first ? ` · ${s.first} → ${s.last}` : "")));
+    const a = el("div", "acts"); a.appendChild(noteBtn(`Comment network: same text from ${s.accounts} accounts: “${s.text.slice(0, 120)}” (${s.names.slice(0, 6).join(", ")})`));
+    c.appendChild(a); viz.appendChild(c);
+  }
+  for (const b of sg.bursts) {
+    const c = el("div", "card soc-sig");
+    c.append(el("div", "", `${b.accounts} accounts replied to ${b.target} for the first time, within 10 minutes`),
+      el("div", "desc", b.names.join(", ") + (b.accounts > b.names.length ? " …" : "") + ` · ${b.from} → ${b.to}`));
+    const a = el("div", "acts"); a.appendChild(noteBtn(`Comment network: ${b.accounts} accounts replied to ${b.target} for the first time within 10 minutes (${b.from} → ${b.to}): ${b.names.slice(0, 6).join(", ")}`));
+    c.appendChild(a); viz.appendChild(c);
+  }
+  for (const f of sg.focus) {
+    const c = el("div", "card soc-sig");
+    c.append(el("div", "", `${f.account} sent ${f.replies} of ${f.of} replies to ${f.target}`));
+    const a = el("div", "acts"); a.appendChild(noteBtn(`Comment network: ${f.account} sent ${f.replies} of ${f.of} replies to ${f.target}`));
+    c.appendChild(a); viz.appendChild(c);
+  }
+  if (d.time_range) {
+    viz.appendChild(el("div", "cat", "When"));
+    const c = el("div", "card soc-fig"), hrs = d.hours;
+    c.appendChild(el("p", "note", "Comments and messages per hour of the day, in UTC. Most people post while awake, so a clear quiet stretch hints at a time zone."));
+    const hstep = cw < 420 ? 6 : 3;
+    c.appendChild(socBars(hrs, (i) => (i % hstep ? "" : String(i).padStart(2, "0")), (i) => [`${socN(hrs[i])} ${hrs[i] === 1 ? "post" : "posts"}`,
+      `${String(i).padStart(2, "0")}:00–${String(i).padStart(2, "0")}:59 UTC`], "Posts per hour of the day, UTC", cw));
+    c.appendChild(socTable("Show as table", ["Hour (UTC)", "Posts"], hrs.map((v, i) => [`${String(i).padStart(2, "0")}:00`, v])));
+    viz.appendChild(c);
+    const tl = d.timeline;
+    if (tl && tl.points.length > 1) {
+      const pts = tl.points, every = Math.ceil(pts.length / Math.max(2, Math.floor((cw - 50) / 95))), unit = {day: "day", month: "month", year: "year"}[tl.unit] || "day";
+      const c2 = el("div", "card soc-fig");
+      c2.appendChild(el("p", "note", `Comments and messages per ${unit} (UTC), quiet ${unit}s included.`));
+      c2.appendChild(socBars(pts.map((p) => p[1]), (i) => (i % every === 0 && (every === 1 || i <= pts.length - 1 - every / 2) ? pts[i][0] : ""),
+        (i) => [`${socN(pts[i][1])} ${pts[i][1] === 1 ? "post" : "posts"}`, pts[i][0]], `Posts per ${unit}, UTC`, cw));
+      c2.appendChild(socTable("Show as table", [unit[0].toUpperCase() + unit.slice(1), "Posts"], pts.filter((p) => p[1]).map((p) => [p[0], p[1]])));
+      viz.appendChild(c2);
+    }
+  }
+  for (const n of d.notes) viz.appendChild(el("p", "note", n));
 }
 async function loadEvtx() {
   const inp = $("evtx-file"), out = $("evtx-out"), msg = $("evtx-msg"), t = ticket("evtx");
@@ -7443,6 +7829,7 @@ async function init() {
   $("regf-file").addEventListener("change", loadRegf);
   $("yara-go").addEventListener("click", loadYara);
   $("evtx-file").addEventListener("change", loadEvtx);
+  $("soc-file").addEventListener("change", loadSoc);
   document.querySelectorAll("input[name=cd-mode]").forEach((r) => r.addEventListener("change", loadCodec));
   $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); loadTypo(); loadPhone(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
   loadDorks();

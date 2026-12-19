@@ -770,6 +770,7 @@ def action_help():
         ("--regf <hive|->", "Windows registry hive: keys, values, persistence/execution artifacts"),
         ("--yara <rules.yar> <file> [-d name=value]", "YARA: match a file against YARA rules (full rule language; pe, elf, math, hash, string, time, console modules)"),
         ("--evtx <log.evtx|->", "Windows Event Log: decode EVTX records, flag notable security events"),
+        ("--social <export|->", "comment network: who replies to whom, from a TikTok HAR, Discord or Reddit export, or a CSV"),
         ("--defang / --refang", "defang / refang indicators"),
         ("--ip <address|CIDR>", "IP type, network math, recon links"),
         ("--lint <dork>", "check a query (syntax, removed operators)"),
@@ -5724,6 +5725,55 @@ def action_evtx(data: bytes):
         print(f"\n  {C.YELLOW}Note:{C.RESET} stopped at 50 000 records; use the CLI for the full file.")
     print(f"\n  {C.GRAY}SHA-256: {d['sha256']}{C.RESET}")
     pause()
+
+
+def action_social(data: bytes) -> dict:
+    header()
+    print(f"{C.BOLD}  COMMENT NETWORK{C.RESET} {C.GRAY}— who replies to whom and who mentions whom, from a saved export{C.RESET}\n")
+    d = social_network(data)
+    if "error" in d:
+        warn(d["error"]); pause(); return d
+    print(f"  {C.GRAY}Source:{C.RESET} {d['source']}  {C.GRAY}Comments / messages:{C.RESET} {d['items']}  "
+          f"{C.GRAY}Accounts:{C.RESET} {d['participants']}  {C.GRAY}Replies + mentions:{C.RESET} {d['interactions']}"
+          + (f"  {C.GRAY}Reactions:{C.RESET} {d['reactions']}" if d["reactions"] else ""))
+    if d["time_range"]:
+        print(f"  {C.GRAY}Time range:{C.RESET} {d['time_range'][0]} … {d['time_range'][1]}")
+    if d["people"]:
+        print(f"\n  {C.BOLD}Most active accounts:{C.RESET} {C.GRAY}(posts · replies sent / received · mentioned){C.RESET}")
+        for p in d["people"][:20]:
+            tag = f" {C.YELLOW}[bot]{C.RESET}" if p["bot"] else ""
+            shown = f" {C.GRAY}({p['display']}){C.RESET}" if p["display"] else ""
+            talks = f" {C.GRAY}· talks most with {', '.join(p['talks_with'])}{C.RESET}" if p["talks_with"] else ""
+            print(f"    {C.CYAN}{p['name']:<24}{C.RESET}{shown}{tag} {p['posts']} · {p['replies_sent']} / {p['replies_got']}"
+                  f" · {p['mentions_got']}{talks}")
+    if d["pairs"]:
+        print(f"\n  {C.BOLD}Strongest pairs:{C.RESET} {C.GRAY}(replies each way, mentions){C.RESET}")
+        for p in d["pairs"][:20]:
+            both = f" {C.GREEN}both ways{C.RESET}" if p["mutual"] else ""
+            print(f"    {C.CYAN}{p['a']}{C.RESET} → {C.CYAN}{p['b']}{C.RESET} {p['a_to_b']}  ·  {p['b']} → {p['a']} {p['b_to_a']}"
+                  f"  ·  mentions {p['mentions']}{both}")
+    if d["groups"]:
+        print(f"\n  {C.BOLD}Clusters{C.RESET} {C.GRAY}(accounts whose replies and mentions mostly stay inside the cluster){C.RESET}")
+        for i, g in enumerate(d["groups"][:8], 1):
+            more = f" {C.GRAY}+{g['size'] - len(g['members'])} more{C.RESET}" if g["size"] > len(g["members"]) else ""
+            print(f"    {C.BOLD}{i}.{C.RESET} {g['size']} accounts, {g['interactions']} interactions inside: "
+                  f"{', '.join(g['members'][:10])}{more}")
+    sig = d["signals"]
+    if sig["same_text"] or sig["bursts"] or sig["focus"]:
+        print(f"\n  {C.BOLD}Signals worth a closer look{C.RESET} {C.GRAY}(patterns, not proof){C.RESET}")
+        for s in sig["same_text"][:8]:
+            print(f"    {C.YELLOW}same text{C.RESET} from {s['accounts']} accounts ({s['posts']} posts): {C.GRAY}“{s['text'][:120]}”{C.RESET}")
+        for b in sig["bursts"][:8]:
+            print(f"    {C.YELLOW}pile-on{C.RESET} {b['accounts']} accounts replied to {C.CYAN}{b['target']}{C.RESET} for the first time, "
+                  f"within 10 minutes {C.GRAY}({b['from']} … {b['to']}: {', '.join(b['names'][:8])}){C.RESET}")
+        for f in sig["focus"][:8]:
+            print(f"    {C.YELLOW}focus{C.RESET} {C.CYAN}{f['account']}{C.RESET} sent {f['replies']} of {f['of']} replies to "
+                  f"{C.CYAN}{f['target']}{C.RESET}")
+    for n in d["notes"]:
+        print(f"\n  {C.GRAY}{n}{C.RESET}", end="")
+    print()
+    pause()
+    return d
 
 
 class YaraError(Exception):
@@ -18269,6 +18319,48 @@ html:not([data-theme=light],[data-theme=sepia],[data-theme=white],[data-theme=st
   .facts{display:grid;grid-template-columns:repeat(2,max-content);gap:6px 18px;font-size:13px}
   .facts span::before,.facts span+span::before{content:"";display:inline-block;width:5px;height:5px;margin:0 8px 2px 0;background:var(--accent);transform:rotate(45deg)}
 }
+/* ── comment network. Cluster colours: checked for colour-blind separation (all pairs) on the dark surfaces and, with the
+   labels and table beside them, on the light ones. The other charts use one hue. ── */
+.soc-viz{--c0:var(--faint);--c1:#00a888;--c2:#e76624;--c3:#9887ef}
+html[data-theme=light] .soc-viz,html[data-theme=sepia] .soc-viz,html[data-theme=white] .soc-viz,html[data-theme=stone] .soc-viz{--c1:#00b894;--c2:#f47230;--c3:#6a4ce2}
+.soc-warn{margin-top:12px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--warn) 45%,var(--line));border-radius:8px;
+  background:color-mix(in srgb,var(--warn) 8%,transparent);color:var(--text)}
+.soc-how{margin-top:10px}
+.soc-steps{margin:8px 0 0;padding-left:18px;color:var(--mute);font-size:13.5px;line-height:1.55}
+.soc-steps li+li{margin-top:6px}
+.soc-steps b{color:var(--text)}
+.soc-fig{position:relative;padding:12px 14px}
+.soc-fig>.note:first-child{margin-top:0}
+.soc-net,.soc-chart{position:relative;margin-top:8px}
+.soc-net svg,.soc-chart svg{display:block;width:100%;height:auto;overflow:visible}
+.soc-links line{stroke:var(--line-strong);stroke-linecap:round;transition:opacity .15s}
+.soc-links line.on{stroke:var(--mute)}
+.soc-node{outline:none;transition:opacity .15s}
+.soc-node .hit{fill:transparent}
+.soc-node .dot{fill:var(--c0);stroke:var(--surface);stroke-width:2}
+.soc-node.c1 .dot{fill:var(--c1)}.soc-node.c2 .dot{fill:var(--c2)}.soc-node.c3 .dot{fill:var(--c3)}
+.soc-node text{font-size:11.5px;font-weight:500;fill:var(--text);paint-order:stroke;stroke:var(--surface);stroke-width:3px;stroke-linejoin:round;pointer-events:none}
+.soc-node:focus-visible .dot,.soc-node.on .dot{stroke:var(--text)}
+.soc-net.focus .soc-node:not(.on):not(.nb){opacity:.3}
+.soc-net.focus .soc-links line:not(.on){opacity:.18}
+.soc-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px;font-size:12.5px;color:var(--mute)}
+.soc-key i{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--c0);margin-right:6px;vertical-align:-1px}
+.soc-key.c1 i{background:var(--c1)}.soc-key.c2 i{background:var(--c2)}.soc-key.c3 i{background:var(--c3)}
+.soc-tip{position:absolute;z-index:3;pointer-events:none;max-width:260px;padding:7px 10px;border:1px solid var(--line-strong);border-radius:8px;
+  background:var(--surface-2);box-shadow:var(--shadow);font-size:12.5px;color:var(--mute);line-height:1.45}
+.soc-tip b{display:block;color:var(--text);font-size:14px}
+.soc-grid{stroke:var(--line);stroke-width:1}
+.soc-base{stroke:var(--line-strong);stroke-width:1}
+.soc-axis{font-size:11px;fill:var(--mute);font-variant-numeric:tabular-nums}
+.soc-bar{fill:var(--accent);transition:opacity .15s}
+.soc-chart svg{outline:none}
+.soc-chart svg:focus-visible{outline:2px solid var(--accent);outline-offset:4px;border-radius:4px}
+.soc-chart.focus .soc-bar:not(.on){opacity:.45}
+.soc-tv{margin-top:6px}
+.soc-tv>summary{font-size:12.5px;color:var(--mute)}
+.soc-sig code{white-space:pre-wrap}
+.soc-members{font-size:13.5px;color:var(--text);overflow-wrap:anywhere}
+.soc-members .soc-key{margin-right:4px}
 </style>
 </head>
 <body>
@@ -18277,6 +18369,7 @@ html:not([data-theme=light],[data-theme=sepia],[data-theme=white],[data-theme=st
   <symbol id="i-build" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h6"/><path d="m16 16 2 2 4-4"/></symbol>
   <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></symbol>
   <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 4h10a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H9l-4 3v-3H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/><path d="M19 9h1a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-1v3l-4-3h-3a2 2 0 0 1-2-2"/></symbol>
   <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.2-4 4.2-6 8-6s6.8 2 8 6"/></symbol>
   <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></symbol>
   <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></symbol>
@@ -18407,6 +18500,7 @@ html:not([data-theme=light],[data-theme=sepia],[data-theme=white],[data-theme=st
   <button data-tab="img" data-desc="Where else does this image appear? 5 engines"><svg class="i"><use href="#i-eye"/></svg>Reverse image search</button>
   <button data-tab="ua" data-desc="Browser, OS, device – human or bot?"><svg class="i"><use href="#i-device"/></svg>User-Agent</button>
   <button data-tab="idt" data-desc="When was the post / account created? Discord, X, TikTok"><svg class="i"><use href="#i-clock"/></svg>ID → timestamp</button>
+  <button data-tab="soc" data-desc="Who replies to whom: TikTok, Discord, Reddit or CSV exports"><svg class="i"><use href="#i-chat"/></svg>Comment network</button>
   <button data-tab="txt" data-desc="Invisible characters, Cyrillic 'a', hidden message"><svg class="i"><use href="#i-eye"/></svg>Hidden text</button>
   <button data-tab="evid" data-desc="Hash + metadata certificate, page archiving"><svg class="i"><use href="#i-seal"/></svg>Evidence capture</button>
   <div class="nav-group" data-desc="Cicada 3301-level puzzles: ciphers, runes, hidden data">Puzzle lab</div>
@@ -19020,6 +19114,26 @@ html:not([data-theme=light],[data-theme=sepia],[data-theme=white],[data-theme=st
   <div id="idt-out"></div>
 </section>
 
+<section id="tab-soc" hidden>
+  <div class="sec-head"><h2>Comment network</h2>
+    <p>Who replies to whom and who mentions whom, from an export you saved yourself: a TikTok comment section (HAR file), a Discord channel (DiscordChatExporter JSON), a Reddit thread (.json) or any CSV / JSON list with author, reply-to, text and time columns. It ranks the most active accounts and the strongest pairs, finds clusters whose replies mostly stay inside, and flags patterns worth a closer look: the same longer text from several accounts, many new accounts replying to one within minutes, an account that replies almost only to one other. Nothing is fetched and nobody is looked up: the counts are the file's own, and the file is parsed on your own local server.</p></div>
+  <div class="panel">
+    <label for="soc-file">Export file</label>
+    <input id="soc-file" type="file" accept=".har,.json,.jsonl,.ndjson,.csv,.tsv,.txt,application/json,text/csv">
+    <p class="note soc-warn" id="soc-har-warn"><span><b>HAR files hold your login cookies.</b> Only the comment data in it is read here: headers, cookies and the tokens in the links are skipped and never shown. Don't send a HAR file to anyone.</span></p>
+    <details class="soc-how"><summary>How to save each kind of file</summary>
+      <ul class="soc-steps">
+        <li><b>TikTok comments (HAR).</b> Open the video in your browser, press F12 and choose the Network tab, then reload the page. Scroll through the comments and open the replies you want, then save the list as a HAR file (the export button, or right-click › Save all as HAR). If the browser offers a sanitized export without cookies, use that one. Only the comments your browser loaded end up in the file.</li>
+        <li><b>Discord.</b> Export the channel with DiscordChatExporter in JSON format, from a server or channel you're allowed to archive.</li>
+        <li><b>Reddit.</b> Add <code>.json</code> to the end of the thread's address, open it and save the page (Ctrl+S). Comments behind “load more” are not in it.</li>
+        <li><b>CSV or JSON list.</b> One row per comment with an <code>author</code> column and, where you have them, <code>reply_to</code> (the account answered), <code>text</code>, <code>time</code>, <code>id</code> and <code>parent_id</code>. Comma, semicolon or tab separators all work.</li>
+      </ul>
+    </details>
+  </div>
+  <p class="msg" id="soc-msg"></p>
+  <div id="soc-out"></div>
+</section>
+
 <section id="tab-txt" hidden>
   <div class="sec-head"><h2>Hidden text inspector</h2>
     <p>Invisible characters (watermark, tracking), direction override (fake file extension), a message hidden in 'tag' characters, Cyrillic/Greek look-alike letters ('pаypal') and punycode domains. It also gives a cleaned-up version.</p></div>
@@ -19142,7 +19256,7 @@ html:not([data-theme=light],[data-theme=sepia],[data-theme=white],[data-theme=st
 
   <div class="cat np-head"><svg class="i"><use href="#i-lock"/></svg>Tools that never touch the network</div>
   <div class="card"><p class="desc">The test suite runs each of these with real input and checks that it opens zero connections. Uploaded files are analysed in memory on this machine and are not stored.</p>
-    <div class="np-off"><b>File forensics</b><ul class="np-list"><li data-offline="pe"><a href="#pe">PE analyzer</a></li><li data-offline="lnk"><a href="#lnk">LNK analyzer</a></li><li data-offline="pcap"><a href="#pcap">PCAP analyzer</a></li><li data-offline="document"><a href="#document">Document analyzer</a></li><li data-offline="sqlite"><a href="#sqlite">SQLite inspector</a></li><li data-offline="regf"><a href="#regf">Registry hive</a></li><li data-offline="yara"><a href="#yara">YARA scanner</a></li><li data-offline="evtx"><a href="#evtx">Event log (EVTX)</a></li></ul></div>
+    <div class="np-off"><b>File forensics</b><ul class="np-list"><li data-offline="pe"><a href="#pe">PE analyzer</a></li><li data-offline="lnk"><a href="#lnk">LNK analyzer</a></li><li data-offline="pcap"><a href="#pcap">PCAP analyzer</a></li><li data-offline="document"><a href="#document">Document analyzer</a></li><li data-offline="sqlite"><a href="#sqlite">SQLite inspector</a></li><li data-offline="regf"><a href="#regf">Registry hive</a></li><li data-offline="yara"><a href="#yara">YARA scanner</a></li><li data-offline="evtx"><a href="#evtx">Event log (EVTX)</a></li><li data-offline="social"><a href="#soc">Comment network</a></li></ul></div>
     <div class="np-off"><b>Text, data &amp; dorks</b><ul class="np-list"><li data-offline="iocs"><a href="#ioc">IOC extractor</a></li><li data-offline="psdeobf"><a href="#psdeobf">PowerShell deobfuscator</a></li><li data-offline="hunt"><a href="#hunt">Hunting queries</a></li><li data-offline="weblog"><a href="#weblog">Web log analyzer</a></li><li data-offline="url"><a href="#url">URL analyzer</a></li><li data-offline="mailheaders"><a href="#mh">Email header</a></li><li data-offline="hash"><a href="#hash">Hash</a></li><li data-offline="encode"><a href="#codec">Encoding</a></li><li data-offline="time"><a href="#time">Timestamp</a></li><li data-offline="idtime"><a href="#idt">ID → timestamp</a></li><li data-offline="textinspect"><a href="#txt">Hidden text</a></li><li data-offline="useragent"><a href="#ua">User-Agent</a></li><li data-offline="ip"><a href="#ip">IP / CIDR</a></li><li data-offline="phone"><a href="#phone">Phone number</a></li><li data-offline="iban"><a href="#iban">IBAN</a></li><li data-offline="crypto"><a href="#crypto">Crypto address</a></li><li data-offline="geo"><a href="#geo">Coordinates</a></li><li data-offline="sun"><a href="#sun">Sun &amp; shadow</a></li><li data-offline="typo"><a href="#typo">Typosquatting (the list)</a></li><li data-offline="puzzle"><a href="#pz">Cipher cracker</a></li><li data-offline="runes"><a href="#rune">Runes</a></li><li data-offline="recon"><a href="#recon">Domain recon (links)</a></li><li data-offline="globe-data"><a href="#globe">Globe (map, day &amp; night, your pins)</a></li><li data-offline="dorks"><a href="#dorks">Dork library</a></li><li data-offline="build"><a href="#build">Builder</a></li><li data-offline="lint"><a href="#build">Dork linter</a></li></ul></div></div>
 </section>
 
@@ -23344,6 +23458,328 @@ async function loadYara() {
   const fa = el("div", "acts"); fa.style.gridColumn = "1 / -1"; fa.appendChild(copyBtn(d.sha256)); fk.appendChild(fa);
   out.appendChild(fk);
 }
+// ── comment network (POST /api/social): stat tiles, who-talks-to-whom drawing, activity charts, tables, signals ──
+const SOC_COLORS = 3;   // the first three clusters get a colour (they stay apart for colour-blind eyes too); the rest stay neutral
+const socN = (n) => Number(n).toLocaleString("en");
+const socShort = (n) => n >= 10000 ? (n / 1000).toFixed(n >= 100000 ? 0 : 1).replace(/\.0$/, "") + "K" : socN(n);
+async function loadSoc() {
+  const inp = $("soc-file"), out = $("soc-out"), msg = $("soc-msg"), t = ticket("soc");
+  const f = inp.files && inp.files[0];
+  if (!f) { out.replaceChildren(); msg.textContent = ""; return; }
+  if (f.size > 32 * 1024 * 1024) { msg.className = "msg"; msg.textContent = "File larger than 32 MB — use the command line: --social " + f.name; return; }
+  msg.className = "msg"; msg.textContent = "Reading " + f.name + " …";
+  let d;
+  busy(1);
+  try {
+    const r = await fetch("/api/social", {method: "POST", headers: {"Accept": "application/json"}, body: f});
+    d = await jsonOf(r, "Bad response from the server.");
+    if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+  } catch (e) { busy(-1); if (!stale("soc", t)) { msg.className = "msg"; msg.textContent = e.message; } return; }
+  busy(-1);
+  if (stale("soc", t)) return;
+  out.replaceChildren();
+  if (d.error) { msg.className = "msg"; msg.textContent = d.error; return; }
+  msg.className = "msg okmsg";
+  msg.textContent = `${d.source} · ${socN(d.items)} ${d.items === 1 ? "comment or message" : "comments and messages"}` +
+    (d.time_range ? ` · ${d.time_range[0]} → ${d.time_range[1]}` : "");
+  renderSoc(d, out);
+}
+function socRows(cols, rows, n = 15) {   // a long table: the first rows, and a button for all of them
+  const box = el("div"), more = el("button", "btn small", `Show all ${rows.length}`), acts = el("div", "acts");
+  let all = false;
+  const draw = () => box.replaceChildren(npTable(cols, all ? rows : rows.slice(0, n)), ...(rows.length > n ? [acts] : []));
+  more.type = "button"; acts.appendChild(more);
+  more.addEventListener("click", () => { all = !all; more.textContent = all ? `Show the first ${n}` : `Show all ${rows.length}`; draw(); });
+  draw();
+  return box;
+}
+function socTable(title, cols, rows) {   // the table twin of a chart
+  const det = el("details", "soc-tv"); det.append(el("summary", "", title), npTable(cols, rows)); return det;
+}
+function socTip(wrap, tip, anchor, value, lines) {   // value first, then what it is
+  tip.replaceChildren(el("b", "", value)); for (const l of lines) if (l) tip.appendChild(el("div", "", l));
+  tip.hidden = false;
+  const w = wrap.getBoundingClientRect(), a = anchor.getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight;
+  let x = a.left - w.left + a.width / 2 + 12, y = a.top - w.top - th - 6;
+  if (x + tw > w.width) x = Math.max(0, a.left - w.left + a.width / 2 - tw - 12);
+  if (y < 0) y = a.bottom - w.top + 6;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+function socLayout(nodes, links, W, H) {   // force-directed, deterministic start (a sunflower spiral), busiest nodes first
+  const n = nodes.length, idx = new Map(nodes.map((v, i) => [v.id, i]));
+  const P = nodes.map((v, i) => { const a = i * 2.39996, r = 0.35 * Math.min(W, H) * Math.sqrt((i + 0.5) / n); return [W / 2 + r * Math.cos(a), H / 2 + r * Math.sin(a)]; });
+  const E = links.map(([a, b, w]) => [idx.get(a), idx.get(b), w]).filter((e) => e[0] !== undefined && e[1] !== undefined);
+  const wmax = Math.max(1, ...E.map((e) => e[2])), k = Math.sqrt((W * H) / Math.max(n, 1)) * 0.48, cut = (3 * k) * (3 * k);
+  const gx = 0.1 * Math.min(1, H / W), gy = 0.1 * Math.min(1, W / H);   // the pull to the centre follows the frame's shape
+  for (let s = 0, S = 420; s < S; s++) {
+    const temp = (Math.min(W, H) / 9) * (1 - s / S) + 0.3, D = P.map(() => [0, 0]);
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      const dx = P[i][0] - P[j][0], dy = P[i][1] - P[j][1], d2 = dx * dx + dy * dy || 0.01;
+      if (d2 > cut) continue;                                      // far apart: no push (keeps the drawing compact)
+      const f = (k * k) / d2;
+      D[i][0] += dx * f; D[i][1] += dy * f; D[j][0] -= dx * f; D[j][1] -= dy * f;
+    }
+    for (const [i, j, w] of E) {
+      const dx = P[i][0] - P[j][0], dy = P[i][1] - P[j][1], f = (Math.hypot(dx, dy) / k) * (0.6 + 0.4 * w / wmax);
+      D[i][0] -= dx * f; D[i][1] -= dy * f; D[j][0] += dx * f; D[j][1] += dy * f;
+    }
+    P.forEach((p, i) => {
+      D[i][0] += (W / 2 - p[0]) * gx; D[i][1] += (H / 2 - p[1]) * gy;
+      const l = Math.hypot(D[i][0], D[i][1]) || 1, m = Math.min(l, temp);
+      p[0] += (D[i][0] / l) * m; p[1] += (D[i][1] / l) * m;
+    });
+  }
+  // fit the result into the frame, keeping its proportions
+  const xs = P.map((p) => p[0]), ys = P.map((p) => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const mx = 36, my = 26, fx = (W - 2 * mx) / Math.max(x1 - x0, 1), fy = (H - 2 * my) / Math.max(y1 - y0, 1), f = Math.min(fx, fy, 2.5);
+  const sx = Math.min(fx, f * 1.6), sy = Math.min(fy, f * 1.6);        // stretch up to 1.6 × to use a wide or tall frame
+  const ox = (W - (x1 - x0) * sx) / 2, oy = (H - (y1 - y0) * sy) / 2;
+  return P.map((p) => [ox + (p[0] - x0) * sx, oy + (p[1] - y0) * sy]);
+}
+function socNet(d, W) {
+  const H = Math.round(W < 520 ? W * 0.95 : Math.min(560, Math.max(300, W * 0.62))), nodes = d.network.nodes, links = d.network.links, P = socLayout(nodes, links, W, H);
+  const idx = new Map(nodes.map((v, i) => [v.id, i])), who = new Map(d.people.map((p) => [p.name, p]));
+  const wrap = el("div", "soc-net"), tip = el("div", "soc-tip");
+  const svg = gSvgEl("svg", {viewBox: `0 0 ${W} ${H}`, role: "group", "aria-label": `Who talks to whom: the ${nodes.length} busiest accounts`});
+  const gl = gSvgEl("g", {class: "soc-links"}), gn = gSvgEl("g", {class: "soc-nodes"});
+  const wmax = Math.max(1, ...links.map((l) => l[2])), nmax = Math.max(1, ...nodes.map((v) => v.weight));
+  const lines = nodes.map(() => []), nbrs = nodes.map(() => new Set());
+  for (const [a, b, w] of links) {
+    const i = idx.get(a), j = idx.get(b);
+    if (i === undefined || j === undefined) continue;
+    const ln = gSvgEl("line", {x1: P[i][0].toFixed(1), y1: P[i][1].toFixed(1), x2: P[j][0].toFixed(1), y2: P[j][1].toFixed(1),
+      "stroke-width": (1 + 3 * Math.sqrt(w / wmax)).toFixed(2)});
+    gl.appendChild(ln); lines[i].push(ln); lines[j].push(ln); nbrs[i].add(j); nbrs[j].add(i);
+  }
+  const marks = [], R = nodes.map((v) => 4 + 9 * Math.sqrt(v.weight / nmax)), taken = P.map((p, i) => [p[0] - R[i], p[1] - R[i], p[0] + R[i], p[1] + R[i]]);
+  const clash = (b) => b[0] < 2 || b[2] > W - 2 || b[1] < 2 || b[3] > H - 2 || taken.some((t) => b[0] < t[2] && b[2] > t[0] && b[1] < t[3] && b[3] > t[1]);
+  const place = (i, text) => {   // right, left, above, below; none free: no label (hover, focus and the table still give it)
+    const [x, y] = P[i], r = R[i], w = text.length * 6.6 + 2, h = 14;
+    for (const [bx, by, ax, anchor] of [[x + r + 4, y - h / 2, r + 4, "start"], [x - r - 4 - w, y - h / 2, -(r + 4), "end"],
+                                          [x - w / 2, y - r - 3 - h, 0, "middle"], [x - w / 2, y + r + 3, 0, "middle"]]) {
+      const box = [bx, by, bx + w, by + h];
+      if (clash(box)) continue;
+      taken.push(box);
+      return gSvgEl("text", {x: ax.toFixed(1), y: (by - y + h - 3.5).toFixed(1), "text-anchor": anchor}, text);
+    }
+    return null;
+  };
+  nodes.forEach((v, i) => {
+    const r = R[i], c = v.group !== null && v.group < SOC_COLORS ? v.group + 1 : 0;
+    const p = who.get(v.name), cl = v.group !== null ? `cluster ${v.group + 1}` : "no cluster";
+    const g = gSvgEl("g", {class: "soc-node" + (c ? " c" + c : ""), tabindex: "0", transform: `translate(${P[i][0].toFixed(1)} ${P[i][1].toFixed(1)})`,
+      "aria-label": `${v.name}: ${v.weight} replies and mentions, ${cl}`});
+    g.append(gSvgEl("circle", {class: "hit", r: Math.max(12, r + 4).toFixed(1)}), gSvgEl("circle", {class: "dot", r: r.toFixed(1)}));
+    const lab = i < 14 ? place(i, gShort(v.name, 20)) : null;   // the busiest carry their name where it fits
+    if (lab) g.appendChild(lab);
+    const on = () => {
+      wrap.classList.add("focus"); g.classList.add("on");
+      lines[i].forEach((l) => l.classList.add("on")); nbrs[i].forEach((j) => marks[j].classList.add("nb"));
+      socTip(wrap, tip, g.querySelector(".dot"), `${socN(v.weight)} replies and mentions`, [v.name + (p && p.display ? ` (${p.display})` : ""),
+        cl[0].toUpperCase() + cl.slice(1) + (p ? ` · ${socN(p.posts)} posts` : ""), p && p.talks_with.length ? "Talks most with " + p.talks_with.join(", ") : ""]);
+    };
+    const off = () => {
+      wrap.classList.remove("focus"); g.classList.remove("on"); tip.hidden = true;
+      lines[i].forEach((l) => l.classList.remove("on")); nbrs[i].forEach((j) => marks[j].classList.remove("nb"));
+    };
+    g.addEventListener("pointerenter", on); g.addEventListener("click", on);
+    g.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch" && document.activeElement !== g) off(); });   // a tap keeps it until the next tap
+    g.addEventListener("focus", on); g.addEventListener("blur", off);
+    marks.push(g); gn.appendChild(g);
+  });
+  tip.hidden = true;
+  svg.append(gl, gn); wrap.append(svg, tip);
+  return wrap;
+}
+function socBars(vals, axisLabel, tipOf, aria, W) {   // one series, one hue: columns <= 24px, 4px rounded tops, 2px gaps
+  const H = 190, L = 44, R = 6, T = 12, B = 26, n = vals.length, pw = W - L - R, ph = H - T - B;
+  const max = Math.max(1, ...vals), pow = Math.pow(10, Math.floor(Math.log10(max)));
+  const top = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map((f) => f * pow).find((v) => v >= max && Number.isInteger(v)) || max;
+  const slot = pw / n, bw = Math.max(1, Math.min(24, slot - 2)), Y = (v) => T + ph - (v / top) * ph;
+  const wrap = el("div", "soc-chart"), tip = el("div", "soc-tip");
+  const svg = gSvgEl("svg", {viewBox: `0 0 ${W} ${H}`, tabindex: "0", role: "img", "aria-label": aria + " (left and right arrow keys read each bar)"});
+  for (const v of Number.isInteger(top / 2) ? [top / 2, top] : [top]) {
+    svg.appendChild(gSvgEl("line", {class: "soc-grid", x1: L, x2: W - R, y1: Y(v).toFixed(1), y2: Y(v).toFixed(1)}));
+    svg.appendChild(gSvgEl("text", {class: "soc-axis", x: L - 6, y: (Y(v) + 4).toFixed(1), "text-anchor": "end"}, socShort(v)));
+  }
+  svg.appendChild(gSvgEl("text", {class: "soc-axis", x: L - 6, y: (Y(0) + 4).toFixed(1), "text-anchor": "end"}, "0"));
+  const bars = vals.map((v, i) => {
+    const x = L + i * slot + (slot - bw) / 2, h = (v / top) * ph, y = T + ph - h, r = Math.min(4, bw / 2, h);
+    const b = gSvgEl("path", {class: "soc-bar", d: h <= 0 ? "" : `M${x.toFixed(1)},${(T + ph).toFixed(1)}V${(y + r).toFixed(1)}A${r},${r} 0 0 1 ${(x + r).toFixed(1)},${y.toFixed(1)}` +
+      `H${(x + bw - r).toFixed(1)}A${r},${r} 0 0 1 ${(x + bw).toFixed(1)},${(y + r).toFixed(1)}V${(T + ph).toFixed(1)}Z`});
+    svg.appendChild(b);
+    const lab = axisLabel(i);
+    if (lab) svg.appendChild(gSvgEl("text", {class: "soc-axis", x: (L + i * slot + slot / 2).toFixed(1), y: H - 8, "text-anchor": "middle"}, lab));
+    return b;
+  });
+  svg.appendChild(gSvgEl("line", {class: "soc-base", x1: L, x2: W - R, y1: T + ph, y2: T + ph}));
+  const hit = gSvgEl("rect", {x: L, y: T, width: pw, height: ph, fill: "transparent"});
+  svg.appendChild(hit);
+  let cur = -1;
+  const pick = (i) => {
+    i = Math.max(0, Math.min(n - 1, i));
+    if (cur >= 0) bars[cur].classList.remove("on");
+    cur = i; bars[i].classList.add("on"); wrap.classList.add("focus");
+    const [val, what] = tipOf(i);
+    socTipAt(wrap, tip, svg, (L + i * slot + slot / 2) / W, Y(vals[i]) / H, val, [what]);
+  };
+  const clear = () => { if (cur >= 0) bars[cur].classList.remove("on"); cur = -1; wrap.classList.remove("focus"); tip.hidden = true; };
+  hit.addEventListener("pointermove", (e) => { const b = svg.getBoundingClientRect(); pick(Math.floor(((e.clientX - b.left) / b.width * W - L) / slot)); });
+  hit.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch" && document.activeElement !== svg) clear(); });
+  svg.addEventListener("focus", () => pick(cur >= 0 ? cur : vals.indexOf(Math.max(...vals))));
+  svg.addEventListener("blur", clear);
+  svg.addEventListener("keydown", (e) => {
+    const step = {ArrowLeft: -1, ArrowRight: 1}[e.key];
+    if (step) { e.preventDefault(); pick((cur < 0 ? 0 : cur) + step); }
+    else if (e.key === "Home" || e.key === "End") { e.preventDefault(); pick(e.key === "Home" ? 0 : n - 1); }
+  });
+  tip.hidden = true; tip.setAttribute("aria-live", "polite");
+  wrap.append(svg, tip);
+  return wrap;
+}
+function socTipAt(wrap, tip, svg, fx, fy, value, lines) {   // a tooltip at a point given as a fraction of the drawing
+  tip.replaceChildren(el("b", "", value)); for (const l of lines) if (l) tip.appendChild(el("div", "", l));
+  tip.hidden = false;
+  const w = wrap.getBoundingClientRect(), s = svg.getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight;
+  let x = s.left - w.left + fx * s.width + 10, y = s.top - w.top + fy * s.height - th - 8;
+  if (x + tw > w.width) x = Math.max(0, x - tw - 20);
+  if (y < 0) y = 0;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+function socToGraph(d) {   // the busiest accounts and the links among them, onto the link chart
+  const g = gLoad(), room = Math.max(0, 400 - g.nodes.length), made = new Map(), src = "Comment network: " + d.source;
+  for (const v of d.network.nodes.slice(0, Math.min(40, room))) {
+    const n = gAddNode(g, "user", v.name, `${src}. ${v.weight} replies and mentions in the file.`);
+    if (n) made.set(v.id, n);
+  }
+  if (!made.size) return "The link chart is full (400 nodes)";
+  let k = 0;
+  for (const [a, b, w] of d.network.links) {
+    if (k >= 80 || g.edges.length >= 1000) break;
+    const x = made.get(a), y = made.get(b);
+    if (x && y && gLink(g, x.id, y.id, `replies and mentions ×${w}`, "", src)) k++;
+  }
+  gLayout(g, 120);
+  return gSave(g) ? `On the chart ✓ (${made.size} accounts, ${k} links)` : "Not saved (browser storage is off or full)";
+}
+function renderSoc(d, out) {
+  const viz = el("div", "soc-viz");
+  out.appendChild(viz);
+  const cw = Math.max(280, Math.round((viz.clientWidth || 760) - 30));   // the drawing area inside a card, in CSS pixels
+  const tiles = el("div", "stats");
+  tiles.append(stat(socN(d.items), d.items === 1 ? "comment / message" : "comments / messages"), stat(socN(d.participants), d.participants === 1 ? "account" : "accounts"),
+    stat(socN(d.interactions), "replies + mentions"));
+  if (d.reactions) tiles.append(stat(socN(d.reactions), d.reactions === 1 ? "reaction" : "reactions"));
+  tiles.append(stat(socN(d.groups.length), d.groups.length === 1 ? "cluster" : "clusters"));
+  viz.appendChild(tiles);
+  if (d.truncated) viz.appendChild(el("p", "note", "Read the first 200,000 comments or messages; the rest of the file was skipped."));
+  const acts = el("div", "acts"), add = el("button", "btn small", "Add to link chart");
+  add.type = "button";
+  add.addEventListener("click", () => { add.textContent = socToGraph(d); setTimeout(() => (add.textContent = "Add to link chart"), 3500); });
+  const csv = el("a", "btn small", "Download links (CSV)"), json = el("a", "btn small", "Download all (JSON)");
+  csv.href = URL.createObjectURL(new Blob([csvText([["from", "to", "kind", "count", "first", "last"]].concat(
+    d.edges.map((e) => [e.from, e.to, e.kind, e.count, e.first, e.last])))], {type: "text/csv"}));
+  csv.download = "comment-network-links.csv";
+  json.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 1)], {type: "application/json"}));
+  json.download = "comment-network.json";
+  if (d.network.nodes.length) acts.appendChild(add);
+  acts.append(csv, json);
+  viz.appendChild(acts);
+  const grp = (i) => (i === null || i === undefined ? "" : String(i + 1));
+  if (d.network.nodes.length >= 2) {
+    viz.appendChild(el("div", "cat", "Who talks to whom"));
+    const c = el("div", "card soc-fig");
+    c.appendChild(el("p", "note", `The ${d.network.nodes.length} busiest accounts. A line joins two accounts that replied to or mentioned each other, thicker for more; a bigger circle took part in more. Point at or tab to an account for its numbers.`));
+    c.appendChild(socNet(d, cw));
+    const shown = d.groups.slice(0, SOC_COLORS).filter((_, i) => d.network.nodes.some((v) => v.group === i));
+    if (shown.length) {
+      const lg = el("div", "soc-legend");
+      shown.forEach((g, i) => { const k = el("span", "soc-key c" + (i + 1)); k.append(el("i"), document.createTextNode(`Cluster ${i + 1} (${socN(g.size)} accounts)`)); lg.appendChild(k); });
+      if (d.network.nodes.some((v) => v.group === null || v.group >= SOC_COLORS)) {
+        const k = el("span", "soc-key"); k.append(el("i"), document.createTextNode(d.groups.length > SOC_COLORS ? "Other clusters and accounts" : "Other accounts")); lg.appendChild(k);
+      }
+      c.appendChild(lg);
+    }
+    c.appendChild(socTable("Show as table", ["Account", "Replies and mentions", "Cluster"], d.network.nodes.map((v) => [v.name, v.weight, grp(v.group)])));
+    viz.appendChild(c);
+  }
+  if (d.people.length) {
+    viz.appendChild(el("div", "cat", "Most active accounts"));
+    const c = el("div", "card");
+    // first and last post in one short column: the hour when the file covers a day or two, else the day (the year is in the line above)
+    const tr = d.time_range || ["", ""], at = (s) => Date.parse(s.slice(0, 16).replace(" ", "T") + ":00Z");
+    const hours = tr[0] && at(tr[1]) - at(tr[0]) < 2 * 86400e3, oneYear = tr[0].slice(0, 4) === tr[1].slice(0, 4);
+    const day = (s) => !s ? "" : hours ? s.slice(5, 16) : oneYear ? s.slice(5, 10) : s.slice(0, 10);
+    const active = (p) => day(p.first) === day(p.last) ? day(p.first) : `${day(p.first)} → ${day(p.last)}`;
+    c.appendChild(socRows(["Account", "Posts", "Replies out", "Replies in", "Mentioned", "Reactions", "Cluster", "Talks most with", "Active (UTC)"],
+      d.people.map((p) => [p.name + (p.display ? ` (${p.display})` : "") + (p.bot ? " · bot" : ""), p.posts, p.replies_sent, p.replies_got, p.mentions_got,
+        p.reactions_got, grp(p.group), p.talks_with.join(", "), active(p)])));
+    viz.appendChild(c);
+  }
+  if (d.pairs.length) {
+    viz.appendChild(el("div", "cat", "Strongest pairs"));
+    const c = el("div", "card");
+    c.appendChild(socRows(["Account A", "Account B", "A → B replies", "B → A replies", "Mentions", "Both ways"],
+      d.pairs.map((p) => [p.a, p.b, p.a_to_b, p.b_to_a, p.mentions, p.mutual ? "yes" : ""])));
+    viz.appendChild(c);
+  }
+  if (d.groups.length) {
+    viz.appendChild(el("div", "cat", "Clusters"));
+    viz.appendChild(el("p", "note", "Accounts whose replies and mentions mostly stay inside the cluster (label propagation on the reply and mention links)."));
+    d.groups.forEach((g, i) => {
+      const c = el("div", "card"), head = el("div", "soc-members");
+      const k = el("span", "soc-key" + (i < SOC_COLORS ? " c" + (i + 1) : "")); k.appendChild(el("i"));
+      head.append(k, el("b", "", `Cluster ${i + 1}`), document.createTextNode(` · ${socN(g.size)} accounts · ${socN(g.interactions)} replies and mentions inside`));
+      c.append(head, el("div", "desc", g.members.join(", ") + (g.size > g.members.length ? ` … and ${socN(g.size - g.members.length)} more` : "")));
+      viz.appendChild(c);
+    });
+  }
+  const sg = d.signals, nsig = sg.same_text.length + sg.bursts.length + sg.focus.length;
+  viz.appendChild(el("div", "cat", "Signals worth a closer look"));
+  viz.appendChild(el("p", "note", "Patterns in this file, not proof: fans, friends, moderators and copy-paste trends make them too. Check the accounts and the context before drawing a conclusion."));
+  if (!nsig) viz.appendChild(el("p", "note", "None here: no longer text posted by 3 or more accounts, no 5 or more accounts replying to one account for the first time within 10 minutes, no account sending 80% of 5 or more replies to one other."));
+  for (const s of sg.same_text) {
+    const c = el("div", "card soc-sig");
+    c.append(el("div", "", `Same text from ${s.accounts} accounts (${s.posts} posts)`), el("code", "", s.text),
+      el("div", "desc", s.names.join(", ") + (s.accounts > s.names.length ? " …" : "") + (s.first ? ` · ${s.first} → ${s.last}` : "")));
+    const a = el("div", "acts"); a.appendChild(noteBtn(`Comment network: same text from ${s.accounts} accounts: “${s.text.slice(0, 120)}” (${s.names.slice(0, 6).join(", ")})`));
+    c.appendChild(a); viz.appendChild(c);
+  }
+  for (const b of sg.bursts) {
+    const c = el("div", "card soc-sig");
+    c.append(el("div", "", `${b.accounts} accounts replied to ${b.target} for the first time, within 10 minutes`),
+      el("div", "desc", b.names.join(", ") + (b.accounts > b.names.length ? " …" : "") + ` · ${b.from} → ${b.to}`));
+    const a = el("div", "acts"); a.appendChild(noteBtn(`Comment network: ${b.accounts} accounts replied to ${b.target} for the first time within 10 minutes (${b.from} → ${b.to}): ${b.names.slice(0, 6).join(", ")}`));
+    c.appendChild(a); viz.appendChild(c);
+  }
+  for (const f of sg.focus) {
+    const c = el("div", "card soc-sig");
+    c.append(el("div", "", `${f.account} sent ${f.replies} of ${f.of} replies to ${f.target}`));
+    const a = el("div", "acts"); a.appendChild(noteBtn(`Comment network: ${f.account} sent ${f.replies} of ${f.of} replies to ${f.target}`));
+    c.appendChild(a); viz.appendChild(c);
+  }
+  if (d.time_range) {
+    viz.appendChild(el("div", "cat", "When"));
+    const c = el("div", "card soc-fig"), hrs = d.hours;
+    c.appendChild(el("p", "note", "Comments and messages per hour of the day, in UTC. Most people post while awake, so a clear quiet stretch hints at a time zone."));
+    const hstep = cw < 420 ? 6 : 3;
+    c.appendChild(socBars(hrs, (i) => (i % hstep ? "" : String(i).padStart(2, "0")), (i) => [`${socN(hrs[i])} ${hrs[i] === 1 ? "post" : "posts"}`,
+      `${String(i).padStart(2, "0")}:00–${String(i).padStart(2, "0")}:59 UTC`], "Posts per hour of the day, UTC", cw));
+    c.appendChild(socTable("Show as table", ["Hour (UTC)", "Posts"], hrs.map((v, i) => [`${String(i).padStart(2, "0")}:00`, v])));
+    viz.appendChild(c);
+    const tl = d.timeline;
+    if (tl && tl.points.length > 1) {
+      const pts = tl.points, every = Math.ceil(pts.length / Math.max(2, Math.floor((cw - 50) / 95))), unit = {day: "day", month: "month", year: "year"}[tl.unit] || "day";
+      const c2 = el("div", "card soc-fig");
+      c2.appendChild(el("p", "note", `Comments and messages per ${unit} (UTC), quiet ${unit}s included.`));
+      c2.appendChild(socBars(pts.map((p) => p[1]), (i) => (i % every === 0 && (every === 1 || i <= pts.length - 1 - every / 2) ? pts[i][0] : ""),
+        (i) => [`${socN(pts[i][1])} ${pts[i][1] === 1 ? "post" : "posts"}`, pts[i][0]], `Posts per ${unit}, UTC`, cw));
+      c2.appendChild(socTable("Show as table", [unit[0].toUpperCase() + unit.slice(1), "Posts"], pts.filter((p) => p[1]).map((p) => [p[0], p[1]])));
+      viz.appendChild(c2);
+    }
+  }
+  for (const n of d.notes) viz.appendChild(el("p", "note", n));
+}
 async function loadEvtx() {
   const inp = $("evtx-file"), out = $("evtx-out"), msg = $("evtx-msg"), t = ticket("evtx");
   const f = inp.files && inp.files[0];
@@ -24656,6 +25092,7 @@ async function init() {
   $("regf-file").addEventListener("change", loadRegf);
   $("yara-go").addEventListener("click", loadYara);
   $("evtx-file").addEventListener("change", loadEvtx);
+  $("soc-file").addEventListener("change", loadSoc);
   document.querySelectorAll("input[name=cd-mode]").forEach((r) => r.addEventListener("change", loadCodec));
   $("engine").addEventListener("change", () => { loadDorks(); loadBuild(); loadLinks("recon"); loadLinks("user"); loadEmails(); loadTypo(); loadPhone(); renderExport(); if (!$("tab-fav").hidden) renderFavs(); });
   loadDorks();
@@ -25327,6 +25764,493 @@ def web_route(path: str):
     return bad("Not found.", 404)
 
 
+# ── comment network: who replies to whom and who mentions whom, from an export you saved ──
+# Reads a TikTok HAR (only the comment API answers in it), a DiscordChatExporter JSON, a Reddit thread's .json, or a CSV /
+# JSON list with author, reply-to, text and time columns. Nothing is fetched and nobody is looked up: the counts are the
+# file's own, and the patterns it flags are signals for a closer look, not proof of anything.
+_SOC_LIMIT = 200_000                                                  # comments / messages read at most
+_SOC_HANDLE = re.compile(r"(?<![\w@.])@([A-Za-z0-9_](?:[A-Za-z0-9_.]{0,30}[A-Za-z0-9_])?)")
+_SOC_TIKTOK_PATH = re.compile(r"/api/comment/list(?:/reply)?/?$")
+_SOC_DISCORD_SYSTEM = {"RecipientAdd", "RecipientRemove", "Call", "ChannelNameChange", "ChannelIconChange",
+                       "ChannelPinnedMessage", "GuildMemberJoin", "ThreadCreated"}
+_SOC_COLS = (   # column names a CSV or JSON list may use, in order of preference
+    ("author", ("author", "username", "user", "user_name", "screen_name", "handle", "account", "from", "sender", "commenter",
+                "name")),
+    ("to", ("reply_to", "replyto", "in_reply_to", "reply_to_user", "in_reply_to_user", "in_reply_to_screen_name",
+            "parent_author", "to", "target", "recipient")),
+    ("text", ("text", "content", "message", "comment", "body", "contents", "full_text")),
+    ("time", ("time", "timestamp", "date", "datetime", "created_at", "created_utc", "created", "create_time", "posted")),
+    ("id", ("id", "message_id", "comment_id", "cid", "msg_id", "id_str")),
+    ("parent", ("parent_id", "parent", "reply_to_id", "in_reply_to_id", "in_reply_to_status_id", "in_reply_to_status_id_str")),
+)
+
+
+def _soc_when(v) -> Optional[float]:
+    """Unix seconds from a number (seconds or milliseconds) or an ISO 8601 / 'YYYY-MM-DD HH:MM[:SS]' string, else None."""
+    import datetime as _dt
+    if v is None or isinstance(v, bool): return None
+    if isinstance(v, (int, float)):
+        x = float(v)
+    else:
+        s = str(v).strip()[:64]
+        if not s: return None
+        if re.fullmatch(r"-?\d+(?:\.\d+)?", s):
+            x = float(s)
+        else:
+            s = re.sub(r"[Zz]$", "+00:00", s)
+            s = re.sub(r"^(\d{4}-\d{2}-\d{2})[ T](\d)", r"\1T\2", s)
+            s = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], s, count=1)     # 3.8 wants 3 or 6 digits
+            s = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", s)
+            try:
+                t = _dt.datetime.fromisoformat(s)
+            except ValueError:
+                return None
+            if t.tzinfo is None: t = t.replace(tzinfo=_dt.timezone.utc)
+            try:
+                return t.timestamp()
+            except (OverflowError, ValueError, OSError):
+                return None
+    if x != x or abs(x) == float("inf"): return None
+    if x > 1e11: x /= 1000.0                                          # milliseconds
+    return x if 0 < x < 32503680000 else None                         # 1970 … 3000
+
+
+def _soc_val(v):
+    """A plain value from a cell: a user object gives its handle, a list or an empty value gives None."""
+    if isinstance(v, dict):
+        for k in ("username", "unique_id", "screen_name", "handle", "login", "name", "nickname"):
+            if isinstance(v.get(k), (str, int)) and str(v[k]).strip(): return v[k]
+        return None
+    if isinstance(v, (list, tuple)) or v == "": return None
+    return v
+
+
+def _soc_item(author, text="", when=None, iid=None, parent=None, to=None, name=None, mentions=None, reactors=None, bot=False):
+    a = str(_soc_val(author) or "").strip().lstrip("@").strip()
+    if not a: return None
+    text, iid, parent, to, name = (_soc_val(x) for x in (text, iid, parent, to, name))
+    text = str(text or "")[:4000]
+    to = str(to).strip().lstrip("@").strip()[:80] if to is not None else ""
+    return {"author": a[:80], "name": (str(name).strip()[:80] if name else "") or a[:80], "text": text, "t": _soc_when(when),
+            "id": str(iid).strip()[:80] if iid is not None else None,
+            "parent": str(parent).strip()[:80] if parent not in (None, 0, "0") else None,
+            "to": to or None,
+            "mentions": list(mentions) if mentions is not None else _SOC_HANDLE.findall(text),
+            "reactors": list(reactors or ()), "bot": bool(bot)}
+
+
+def _soc_tiktok(har: dict, notes: list) -> list:
+    """Comments from the TikTok comment API answers recorded in a HAR. Only the URL's path is used to find them, and only the
+    answer's body is read: request and response headers, cookies, the query string (msToken, signatures) and posted data are
+    never touched, so none of them can reach the result."""
+    import base64, binascii
+    items, seen, answers = [], set(), 0
+    log = har.get("log") if isinstance(har.get("log"), dict) else {}
+    for e in log.get("entries") if isinstance(log.get("entries"), list) else []:
+        if len(items) >= _SOC_LIMIT: break
+        if not isinstance(e, dict): continue
+        req = e.get("request") if isinstance(e.get("request"), dict) else {}
+        try:
+            path = urllib.parse.urlsplit(str(req.get("url") or "")).path
+        except ValueError:
+            continue
+        if not _SOC_TIKTOK_PATH.search(path): continue
+        resp = e.get("response") if isinstance(e.get("response"), dict) else {}
+        content = resp.get("content") if isinstance(resp.get("content"), dict) else {}
+        body = content.get("text")
+        if not isinstance(body, str) or not body: continue
+        if content.get("encoding") == "base64":
+            try:
+                body = base64.b64decode(body).decode("utf-8", "replace")
+            except (ValueError, binascii.Error):
+                continue
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get("comments"), list): continue
+        answers += 1
+        stack, i = list(data["comments"]), 0
+        while i < len(stack) and len(items) < _SOC_LIMIT:
+            c = stack[i]; i += 1
+            if not isinstance(c, dict): continue
+            if isinstance(c.get("reply_comment"), list): stack.extend(c["reply_comment"])      # the first replies, shown inline
+            cid = str(c.get("cid") or "")
+            if not cid or cid in seen: continue
+            seen.add(cid)
+            u = c.get("user") if isinstance(c.get("user"), dict) else {}
+            handle = str(u.get("unique_id") or "").strip()
+            parent = str(c.get("reply_to_reply_id") or "0")
+            if parent in ("", "0"): parent = str(c.get("reply_id") or "0")
+            it = _soc_item(handle or u.get("nickname") or u.get("uid"), c.get("text"), c.get("create_time"), cid, parent,
+                           c.get("reply_to_username") or None, u.get("nickname") or handle)
+            if it: items.append(it)
+    if not answers:
+        notes.append("This HAR holds no TikTok comment answers. Open the video, start recording in the browser's Network panel, "
+                     "scroll through the comments (open the replies you want), then save the HAR.")
+    else:
+        notes.append(f"{answers} comment answer{'s' if answers != 1 else ''} read from the HAR. Only what your browser loaded is in "
+                     "it: scroll further and open more replies for a fuller picture.")
+    return items
+
+
+def _soc_discord(d: dict, notes: list) -> list:
+    items = []
+    for m in d.get("messages")[:_SOC_LIMIT]:
+        if not isinstance(m, dict) or m.get("type") in _SOC_DISCORD_SYSTEM: continue
+        a = m.get("author") if isinstance(m.get("author"), dict) else {}
+        ref = m.get("reference") if isinstance(m.get("reference"), dict) else {}
+        mentions = [str(x.get("name")) for x in (m.get("mentions") if isinstance(m.get("mentions"), list) else [])
+                    if isinstance(x, dict) and x.get("name")]
+        reactors = []
+        for r in m.get("reactions") if isinstance(m.get("reactions"), list) else []:
+            if isinstance(r, dict) and isinstance(r.get("users"), list):
+                reactors += [str(u.get("name")) for u in r["users"] if isinstance(u, dict) and u.get("name")]
+        it = _soc_item(a.get("name"), m.get("content"), m.get("timestamp"), m.get("id"), ref.get("messageId"), None,
+                       a.get("nickname") or a.get("name"), mentions, reactors, a.get("isBot"))
+        if it: items.append(it)
+    ch = d.get("channel") if isinstance(d.get("channel"), dict) else {}
+    g = d.get("guild") if isinstance(d.get("guild"), dict) else {}
+    if ch.get("name"):
+        notes.append(f"Discord channel #{str(ch['name'])[:80]}" + (f" on {str(g['name'])[:80]}" if g.get("name") else "") + ".")
+    return items
+
+
+def _soc_is_reddit(obj) -> bool:
+    first = obj[0] if isinstance(obj, list) and obj else obj
+    return isinstance(first, dict) and first.get("kind") == "Listing" and isinstance(first.get("data"), dict)
+
+
+def _soc_reddit(obj, notes: list) -> list:
+    items, hidden, stack = [], 0, [obj]
+    while stack and len(items) < _SOC_LIMIT:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(reversed(node)); continue
+        if not isinstance(node, dict): continue
+        kind, data = node.get("kind"), node.get("data")
+        if not isinstance(data, dict): continue
+        if kind == "Listing":
+            stack.append(data.get("children") if isinstance(data.get("children"), list) else []); continue
+        if kind == "more":
+            c = data.get("count")
+            hidden += c if type(c) is int and c > 0 else 0
+            continue
+        if kind not in ("t1", "t3"): continue
+        author = str(data.get("author") or "")
+        if author and author not in ("[deleted]", "[removed]"):
+            it = _soc_item(author, data.get("body") if kind == "t1" else data.get("title"), data.get("created_utc"),
+                           data.get("name"), data.get("parent_id") if kind == "t1" else None)
+            if it: items.append(it)
+        if isinstance(data.get("replies"), dict): stack.append(data["replies"])
+    if hidden:
+        notes.append(f"About {hidden} more comments sit behind “load more” on Reddit and are not in the file.")
+    return items
+
+
+def _soc_rows(rows: list, notes: list) -> Optional[list]:
+    """Items from a list of rows (dicts): the columns are found by name. None when no author column."""
+    names = {}
+    for r in rows[:200]:
+        for k in r.keys():
+            names.setdefault(re.sub(r"[^a-z0-9]+", "_", str(k).strip().lower()).strip("_"), k)
+    col = {}
+    for role, options in _SOC_COLS:
+        for o in options:
+            if o in names and names[o] not in col.values():
+                col[role] = names[o]; break
+    if "author" not in col: return None
+    items = []
+    for r in rows[:_SOC_LIMIT]:
+        if not isinstance(r, dict): continue
+        v = {role: r.get(c) for role, c in col.items()}
+        it = _soc_item(v.get("author"), v.get("text"), _soc_val(v.get("time")), v.get("id"), v.get("parent"), v.get("to"))
+        if it: items.append(it)
+    notes.append("Columns used: " + ", ".join(f"{role} = “{str(c)[:40]}”" for role, c in col.items()) + ".")
+    return items
+
+
+def _soc_csv(text: str, notes: list) -> list:
+    try:
+        dialect = csv.Sniffer().sniff(text[:20000], delimiters=",;\t|")
+    except csv.Error:
+        dialect = csv.excel
+    rows = []
+    try:
+        for r in csv.DictReader(io.StringIO(text), dialect=dialect):
+            rows.append(r)
+            if len(rows) >= _SOC_LIMIT: break
+    except csv.Error as e:
+        notes.append(f"Reading stopped at row {len(rows) + 1}: {str(e)[:120]}.")
+    return rows
+
+
+def _soc_lines(text: str) -> Optional[list]:
+    """JSON Lines: one object per line. None unless every non-empty line among the first 1000 is a JSON object."""
+    rows = []
+    for n, line in enumerate(text.splitlines()):
+        line = line.strip()
+        if not line: continue
+        try:
+            o = json.loads(line)
+        except (ValueError, RecursionError):
+            o = None
+        if not isinstance(o, dict):
+            if n < 1000: return None
+            continue
+        rows.append(o)
+        if len(rows) >= _SOC_LIMIT: break
+    return rows or None
+
+
+def _soc_analyze(items: list, source: str, notes: list) -> dict:
+    import collections, heapq, datetime as _dt
+    iso = lambda t: _dt.datetime.fromtimestamp(t, _dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if t is not None else ""
+    folded = {}
+
+    def fold(h):
+        f = folded.get(h)
+        if f is None:
+            f = folded[h] = str(h or "").strip().lstrip("@").casefold()[:80]
+        return f
+    people = {}
+
+    def who(handle, display=None):
+        k = fold(handle)
+        if k and k not in people:
+            people[k] = {"handle": str(handle).strip().lstrip("@")[:80], "display": "", "posts": 0, "replies_sent": 0,
+                         "replies_got": 0, "mentions_sent": 0, "mentions_got": 0, "reactions_got": 0, "first": None,
+                         "last": None, "bot": False}
+        if k and display and not people[k]["display"]: people[k]["display"] = str(display).strip()[:80]
+        return k or None
+
+    # authors first, so a handle is written the way its owner writes it; a mention or reply-to may use the display name
+    # (TikTok writes that one): it counts for an author only when no one else shows that name
+    shown_as = collections.defaultdict(set)
+    for it in items:
+        shown_as[fold(it["name"])].add(who(it["author"], it["name"]))
+
+    def resolve(x):
+        f = fold(x)
+        if f in people or len(shown_as.get(f, ())) != 1: return who(x)
+        return next(iter(shown_as[f]))
+    by_id = {it["id"]: it for it in items if it["id"]}
+    edges, span = collections.Counter(), {}
+    reply_out = collections.defaultdict(collections.Counter)
+    hours, days = [0] * 24, collections.Counter()
+    same, raw = collections.defaultdict(list), {}
+    replies_at = collections.defaultdict(list)                       # target -> [(time, author)]
+    for it in items:
+        a = who(it["author"], it["name"])
+        P, t = people[a], it["t"]
+        P["posts"] += 1
+        P["bot"] = P["bot"] or it["bot"]
+        if t is not None:
+            P["first"] = t if P["first"] is None else min(P["first"], t)
+            P["last"] = t if P["last"] is None else max(P["last"], t)
+            hours[int(t % 86400 // 3600)] += 1                       # UTC
+            days[int(t // 86400)] += 1
+        found = []
+        par = by_id.get(it["parent"]) if it["parent"] else None
+        target = who(par["author"]) if par is not None and par is not it else resolve(it["to"]) if it["to"] else None
+        if target and target != a:
+            found.append((a, target, "reply"))
+            P["replies_sent"] += 1; people[target]["replies_got"] += 1
+            reply_out[a][target] += 1
+            replies_at[target].append((t, a))
+        for m in dict.fromkeys(it["mentions"]):
+            k = resolve(m)
+            if k and k not in (a, target):
+                found.append((a, k, "mention"))
+                P["mentions_sent"] += 1; people[k]["mentions_got"] += 1
+        for r in dict.fromkeys(it["reactors"]):
+            k = resolve(r)
+            if k and k != a:
+                found.append((k, a, "reaction"))
+                P["reactions_got"] += 1
+        for e in found:
+            edges[e] += 1
+            if t is not None:
+                s = span.setdefault(e, [t, t]); s[0] = min(s[0], t); s[1] = max(s[1], t)
+        norm = re.sub(r"\s+", " ", _SOC_HANDLE.sub(" ", re.sub(r"https?://\S+", " ", it["text"]))).strip().casefold() \
+            if len(it["text"]) >= 30 else ""
+        if len(norm) >= 30 and norm.count(" ") >= 4:                # short stock phrases ("thank you so much") are left out
+            same[norm].append((a, t)); raw.setdefault(norm, it["text"])
+    name = lambda k: people[k]["handle"]
+
+    # pairs: replies both ways and mentions (reactions are counted, but they do not make a pair)
+    pair = collections.defaultdict(lambda: [0, 0, 0, 0])              # (a, b) a < b -> [a→b, b→a, mentions, reactions]
+    for (x, y, kind), n in edges.items():
+        a, b = sorted((x, y))
+        p = pair[(a, b)]
+        if kind == "reply": p[0 if x == a else 1] += n
+        elif kind == "mention": p[2] += n
+        else: p[3] += n
+    weight = {ab: p[0] + p[1] + p[2] for ab, p in pair.items() if p[0] + p[1] + p[2] > 0}
+    adj = collections.defaultdict(dict)
+    for (a, b), w in weight.items():
+        adj[a][b] = w; adj[b][a] = w
+    deg = {k: sum(v.values()) for k, v in adj.items()}
+
+    # groups: label propagation on the interaction graph (deterministic: fixed order, ties go to the smallest label)
+    label = {k: k for k in adj}
+    order = sorted(adj, key=lambda k: (-deg[k], k))
+    for _ in range(20):
+        moved = 0
+        for k in order:
+            score = {}
+            for nb, w in adj[k].items():
+                l = label[nb]; score[l] = score.get(l, 0) + w
+            best = max(score.values())
+            mine = score.get(label[k], 0)
+            if mine < best:
+                label[k] = min(l for l, v in score.items() if v == best); moved += 1
+        if moved * 200 < len(order): break                            # settled: fewer than 0.5 % still moving
+    members, inside = collections.defaultdict(list), collections.Counter()
+    for k, l in label.items(): members[l].append(k)
+    for (a, b), w in weight.items():
+        if label[a] == label[b]: inside[label[a]] += w
+    groups = []
+    for l, ms in members.items():
+        if len(ms) < 3: continue
+        ms.sort(key=lambda k: (-deg[k], k))
+        groups.append((len(ms), inside[l], ms))
+    groups.sort(key=lambda g: (-g[0], -g[1], g[2][0]))
+    group_of = {k: i for i, g in enumerate(groups[:12]) for k in g[2]}
+
+    # signals: patterns worth a closer look, given as counts
+    same_text = []
+    for norm, lst in same.items():
+        accounts = list(dict.fromkeys(a for a, _ in lst))
+        if len(accounts) >= 3:
+            ts = [t for _, t in lst if t is not None]
+            same_text.append({"text": raw[norm][:200], "accounts": len(accounts), "posts": len(lst),
+                              "names": [name(a) for a in accounts[:12]],
+                              "first": iso(min(ts)) if ts else "", "last": iso(max(ts)) if ts else ""})
+    same_text.sort(key=lambda s: (-s["accounts"], -s["posts"], s["text"]))
+    # a pile-on: within 10 minutes, 5 or more accounts reply to one account for the first time in the file (friends who
+    # talk all the time do not count, strangers arriving together do)
+    bursts = []
+    for target, lst in replies_at.items():
+        first = {}
+        for t, a in lst:
+            if t is not None and (a not in first or t < first[a]): first[a] = t
+        ts = sorted((t, a) for a, t in first.items())
+        best, best_i, best_j, j = 0, 0, 0, 0
+        for i in range(len(ts)):
+            while ts[i][0] - ts[j][0] > 600: j += 1
+            if i - j + 1 > best: best, best_i, best_j = i - j + 1, i, j
+        if best >= 5:
+            bursts.append({"target": name(target), "accounts": best, "names": [name(a) for _, a in ts[best_j:best_i + 1][:12]],
+                           "from": iso(ts[best_j][0]), "to": iso(ts[best_i][0])})
+    bursts.sort(key=lambda b: (-b["accounts"], b["target"]))
+    focus = []
+    for k, c in reply_out.items():
+        sent = people[k]["replies_sent"]
+        top, n = c.most_common(1)[0]
+        if sent >= 5 and n / sent >= 0.8:
+            focus.append({"account": name(k), "target": name(top), "replies": n, "of": sent})
+    focus.sort(key=lambda f: (-f["replies"], f["account"]))
+
+    def partners(k, n=3):
+        return [name(o) for o, _ in sorted(adj.get(k, {}).items(), key=lambda z: (-z[1], z[0]))[:n]]
+    ranked = sorted(people, key=lambda k: (-(deg.get(k, 0) + people[k]["posts"]), k))
+    top_people = []
+    for k in ranked[:60]:
+        P = people[k]
+        top_people.append({"name": P["handle"], "display": P["display"] if fold(P["display"]) not in ("", k) else "",
+                           "posts": P["posts"], "replies_sent": P["replies_sent"], "replies_got": P["replies_got"],
+                           "mentions_got": P["mentions_got"], "reactions_got": P["reactions_got"], "interactions": deg.get(k, 0),
+                           "bot": P["bot"], "group": group_of.get(k), "first": iso(P["first"]), "last": iso(P["last"]),
+                           "talks_with": partners(k)})
+    pairs = []
+    for _, (a, b) in heapq.nsmallest(80, ((-w, ab) for ab, w in weight.items())):       # the 80 strongest, ties by name
+        p = pair[(a, b)]
+        pairs.append({"a": name(a), "b": name(b), "a_to_b": p[0], "b_to_a": p[1], "mentions": p[2], "reactions": p[3],
+                      "total": p[0] + p[1] + p[2], "mutual": p[0] > 0 and p[1] > 0})
+    # the drawing: the busiest accounts and the links among them
+    show = sorted(adj, key=lambda k: (-deg[k], k))[:40]
+    shown = set(show)
+    net = {"nodes": [{"id": k, "name": name(k), "weight": deg[k], "group": group_of.get(k)} for k in show],
+           "links": sorted(([a, b, w] for (a, b), w in weight.items() if a in shown and b in shown),
+                           key=lambda z: (-z[2], z[0], z[1]))[:160]}
+    times = [it["t"] for it in items if it["t"] is not None]
+    timeline = None                                                    # activity over time, with the quiet days / months as zero
+    if days:
+        day = lambda n: _dt.datetime.fromtimestamp(n * 86400, _dt.timezone.utc)
+        d0, d1 = min(days), max(days)
+        if d1 - d0 < 400:
+            timeline = {"unit": "day", "points": [[day(n).strftime("%Y-%m-%d"), days[n]] for n in range(d0, d1 + 1)]}
+        else:
+            per = collections.Counter()
+            for n, c in days.items(): per[day(n).strftime("%Y-%m")] += c
+            y0, m0 = map(int, min(per).split("-")); y1, m1 = map(int, max(per).split("-"))
+            months = (y1 - y0) * 12 + m1 - m0 + 1
+            if months <= 600:
+                keys = [f"{y0 + (m0 - 1 + i) // 12:04d}-{(m0 - 1 + i) % 12 + 1:02d}" for i in range(months)]
+                timeline = {"unit": "month", "points": [[k, per[k]] for k in keys]}
+            else:
+                per_y = collections.Counter()
+                for k, c in per.items(): per_y[int(k[:4])] += c
+                timeline = {"unit": "year", "points": [[f"{y:04d}", per_y[y]] for y in range(min(per_y), max(per_y) + 1)]}
+    if not times:
+        notes.append("The file has no usable times, so there is no activity chart and no burst check.")
+    else:
+        notes.append("Times are in UTC.")
+    return {"source": source, "items": len(items), "participants": len(people), "interactions": sum(weight.values()),
+            "reactions": sum(n for (x, y, kind), n in edges.items() if kind == "reaction"),
+            "time_range": [iso(min(times)), iso(max(times))] if times else None,
+            "people": top_people, "pairs": pairs,
+            "groups": [{"size": s, "interactions": w, "members": [name(k) for k in ms[:15]]} for s, w, ms in groups[:12]],
+            "network": net, "signals": {"same_text": same_text[:20], "bursts": bursts[:20], "focus": focus[:20]},
+            "edges": [{"from": name(x), "to": name(y), "kind": kind, "count": n,
+                       "first": iso(span[(x, y, kind)][0]) if (x, y, kind) in span else "",
+                       "last": iso(span[(x, y, kind)][1]) if (x, y, kind) in span else ""}
+                      for (x, y, kind), n in edges.most_common(5000)],
+            "hours": hours, "timeline": timeline, "truncated": len(items) >= _SOC_LIMIT, "notes": notes}
+
+
+def social_network(data: bytes) -> dict:
+    """Who replies to whom and who mentions whom, from a saved export (see the comment above _SOC_LIMIT)."""
+    if not data: return {"error": "Empty file."}
+    if len(data) > 256 * 1024 * 1024: return {"error": "File too large (256 MB max)."}
+    text = data.decode("utf-8-sig", "replace")
+    if "\x00" in text: text = text.replace("\x00", "")
+    notes, items, source = [], None, ""
+    head = text.lstrip()[:1]
+    if head in ("{", "["):
+        try:
+            obj = json.loads(text)
+        except (ValueError, RecursionError):
+            obj = None
+        if obj is None:
+            obj = _soc_lines(text) if head == "{" else None
+            if obj is None:
+                return {"error": "This is not valid JSON. Save the HAR, Discord or Reddit file again, or use a CSV."}
+        if isinstance(obj, dict) and isinstance(obj.get("log"), dict) and "entries" in obj["log"]:
+            source, items = "TikTok comments (HAR)", _soc_tiktok(obj, notes)
+            if not items: return {"error": notes[0] if notes else "No TikTok comments in this HAR."}
+        elif isinstance(obj, dict) and isinstance(obj.get("messages"), list):
+            source, items = "Discord (DiscordChatExporter JSON)", _soc_discord(obj, notes)
+        elif obj is not None and _soc_is_reddit(obj):
+            source, items = "Reddit thread (.json)", _soc_reddit(obj, notes)
+        elif isinstance(obj, list) and obj and all(isinstance(x, dict) for x in obj[:50]):
+            source, items = "JSON list", _soc_rows([x for x in obj if isinstance(x, dict)], notes)
+            if items is None:
+                return {"error": "The JSON objects need an author field (author, username, user or from)."}
+        elif obj is not None:
+            return {"error": "Unknown JSON. Expected a HAR file, a DiscordChatExporter JSON, a Reddit thread's .json, "
+                             "or a list of {author, reply_to, text, time} objects."}
+    if items is None:
+        rows = _soc_csv(text, notes)
+        if not rows: return {"error": "No rows found. A CSV needs a first row with column names (author, reply_to, text, time)."}
+        source, items = "CSV", _soc_rows(rows, notes)
+        if items is None:
+            return {"error": "The CSV needs an author column (author, username, user or from) in its first row."}
+    if not items: return {"error": "No comments or messages with an author in this file."}
+    return _soc_analyze(items, source, notes)
+
+
 def web_route_post(path: str, body: bytes):
     """POST API router for binary / file uploads — parallel to web_route (which is GET-only).
     Returns the same (status, content_type, body_bytes, extra_headers) tuple and never
@@ -25387,6 +26311,10 @@ def web_route_post(path: str, body: bytes):
         if not body:
             return bad("No file uploaded.")
         return js(analyze_evtx(body))
+    if route == "/api/social":
+        if not body:
+            return bad("No file uploaded.")
+        return js(social_network(body))
     if route == "/api/netlog-clear":
         _net_clear()
         return js(net_log())
@@ -26151,6 +27079,16 @@ def cli_main():
         r = analyze_evtx(data)
         if "error" in r: return 1
         return 2 if any(n["level"] == "high" for n in r.get("notable", [])) else 0
+    if cmd == "--social":
+        if len(args) < 2: err("Usage: --social <export.har | .json | .csv | ->"); return 1
+        try:
+            if args[1] == "-":
+                data = sys.stdin.buffer.read(256 * 1024 * 1024 + 1)
+            else:
+                with open(args[1], "rb") as fh: data = fh.read(256 * 1024 * 1024 + 1)
+        except OSError as e:
+            err(f"Cannot read file: {e}"); return 1
+        return 1 if "error" in action_social(data) else 0
     if cmd in ("--lint", "--url", "--hash"):
         if len(args) < 2: err(f"{cmd} needs a value."); return 1
         val = " ".join(args[1:])

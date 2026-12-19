@@ -69,6 +69,15 @@ const shots = (process.argv.find((a) => a.startsWith("--shots=")) || "").slice(8
   await page.waitForFunction(() => /Demo_Hit/.test(document.getElementById("yara-out").textContent), null, { timeout: 60000 }).catch(() => {});
   ok("YARA: a rule matches a chosen file", /Demo_Hit/.test(await text("#yara-out")), `${Date.now() - t0} ms`);
 
+  await open(page, "soc");
+  t0 = Date.now();
+  await page.setInputFiles("#soc-file", { name: "comments.csv", mimeType: "text/csv",
+    buffer: Buffer.from("author,reply_to,text,time\nanna,ben,hi ben,2024-05-01T10:00:00Z\nben,anna,hi anna,2024-05-01T10:01:00Z\n" +
+                        "cara,anna,hey there,2024-05-01T10:02:00Z\nanna,cara,yo @ben,2024-05-01T10:03:00Z\n") });
+  await page.waitForSelector("#soc-out .soc-net svg .soc-node", { timeout: 60000 }).catch(() => {});
+  const soc = await page.evaluate(() => [document.querySelectorAll("#soc-out .soc-net .soc-node").length, document.getElementById("soc-msg").textContent]);
+  ok("comment network: a CSV becomes a drawing of who replies to whom", soc[0] === 3 && /^CSV · 4 comments/.test(soc[1]), `${Date.now() - t0} ms · ${soc.join(" · ")}`);
+
   const api = (path) => page.evaluate(async (p) => { const r = await fetch(p); return [r.status, await r.text()]; }, path);
   let r = await api("/api/iocs?text=" + encodeURIComponent("evil.example.com 1.2.3.4 hxxp://bad[.]example/x 44d88612fea8a8f36de82e1278abb02f"));
   ok("IOC extractor", r[0] === 200 && r[1].includes("1.2.3.4") && r[1].includes("44d88612fea8a8f36de82e1278abb02f"), r[1]);

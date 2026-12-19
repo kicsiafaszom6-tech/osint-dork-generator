@@ -23,7 +23,7 @@ the files you open stay on your device. The first visit downloads about 7 MB (Py
 the toolkit) and starts in a few seconds; later visits start in about 2 seconds from the browser's cache.
 
 - **Works there:** everything that runs offline (dorks, builder and linter, IOC extractor, decoders, hashes,
-  cipher cracker, PE / LNK / PCAP / document / SQLite / registry / EVTX analyzers, the YARA engine, timestamps,
+  cipher cracker, PE / LNK / PCAP / document / SQLite / registry / EVTX analyzers, the comment network, the YARA engine, timestamps,
   phone numbers, IBANs, the globe and the photo clue...), plus the online lookups whose services let web pages
   read them, checked in a real browser by CI on every change: DNS records, WHOIS / RDAP, email security, the email
   address check, typosquatting "find registered" (slower than the app: one question at a time), subdomains (from
@@ -135,6 +135,7 @@ These read a file you give them; nothing is uploaded and none of them opens a ne
 | `--sqlite <file>` | SQLite: schema, browser history and cookie artifacts, row preview |
 | `--regf <hive>` | Windows registry hive: decoded artifacts (USB devices, ShimCache, UserAssist, SAM, autostart …) and suspicious settings |
 | `--evtx <file>` | Windows Event Log: decodes the EVTX records and flags notable security events |
+| `--social <file>` | **Comment network**: who replies to whom and who mentions whom, from an export you saved yourself: a TikTok comment section recorded as a HAR file, a DiscordChatExporter JSON, a Reddit thread's `.json`, or a CSV / JSON list with author, reply-to, text and time columns. From a HAR it reads only the answers of TikTok's comment API; headers, cookies, tokens and query strings are never read, so they cannot reach the output (a HAR still holds your login cookies: don't share it). It ranks the most active accounts and the strongest pairs, finds clusters (label propagation), counts activity per hour (UTC) and per day, and flags patterns for a closer look, not proof: the same longer text from 3 or more accounts, 5 or more accounts replying to one account for the first time within 10 minutes, an account that sends 80% of 5 or more replies to one other. The web page draws the network and can add it to the link chart. It fetches nothing and looks nobody up, so it only knows what the file holds: a HAR has just the comments your browser loaded |
 | `--psdeobf <text\|->` | PowerShell deobfuscation: Base64/`-enc`, Gzip, string concatenation, `[char]`, backticks |
 | `--weblog <file>` | Apache/Nginx access log: attacks (SQLi, XSS, path traversal), busiest IPs |
 | `--hunt <indicator>` | Sigma, KQL and SPL hunting queries for one indicator |
@@ -160,6 +161,7 @@ python3 dork.py --puzzle - < secret.txt --key cicada
 python3 dork.py --runes "A WARNING BELIEVE NOTHING"         # runes + prime sum
 python3 dork.py --stego suspicious-image.png
 python3 dork.py --yara rules.yar sample.bin -d filename=sample.bin
+python3 dork.py --social tiktok-comments.har               # who replies to whom (also Discord / Reddit exports, CSV)
 python3 dork.py --emailcheck someone@example.com
 python3 dork.py --doctor
 ```
@@ -181,7 +183,7 @@ Option mode does not clear the screen and does not wait for Enter, so the output
 - **No telemetry.** There are no analytics, no accounts, no tracking and no "phone home". The server listens on `127.0.0.1` unless you choose otherwise, and your settings, notes, favourites and globe pins stay in your browser. Region maps you download for the globe are kept in `~/.osint-vault/maps` (or `$OSINT_VAULT_DIR`). It checks for updates only when you run `--check-update` or `--update`.
 - **Locked down.** The page loads nothing from other sites: no CDN scripts, fonts, images or map tiles. A strict Content-Security-Policy (`connect-src 'self'`) makes the browser enforce that.
 - **Every connection is logged.** A Python audit hook (PEP 578) on `socket.connect` records every outbound connection the server makes, with the tool that made it. You can see the log on **Workspace → Privacy & network**, which also lists each online tool, the service it contacts and what it sends. The log is kept in memory only.
-- **Proven offline.** The test suite runs 35 tools (hashes, decoders, all the file-forensics analyzers, the globe's map …) with real input and checks that each opens zero network connections.
+- **Proven offline.** The test suite runs 37 tools (hashes, decoders, all the file-forensics analyzers, the comment network, the globe's map …) with real input and checks that each opens zero network connections.
 
 ## Globe
 
