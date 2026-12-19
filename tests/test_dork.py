@@ -5577,13 +5577,14 @@ class TestMassFuzz(unittest.TestCase):
         self.assertIn("crashes 0, broken properties 0", r.stdout)
 
 class TestAppearance(unittest.TestCase):
-    """Dark by default; themes, text size, contrast, readability settings."""
+    """A dark theme (wine) by default; themes, text size, contrast, readability settings."""
     page = dork.WEB_PAGE
 
     def test_dark_is_default_and_applied_before_paint(self):
         head = self.page.split("<style>", 1)[0]
         self.assertIn("<script>", head)                       # runs before CSS/body: no white flash
-        self.assertIn('theme: "dark"', head)
+        self.assertIn('theme: "wine"', head)
+        self.assertIn('content="#170d11" id="theme-color"', head)
         self.assertNotIn("@media (prefers-color-scheme: light){\n  :root", self.page)   # OS light mode no longer forces light
 
     def test_every_theme_has_css_and_a_choice(self):
@@ -5613,7 +5614,7 @@ class TestAppearance(unittest.TestCase):
                 self.assertIn(f'name="ui-{k}" value="{v}"', self.page)
             for v in vals[1:]:
                 self.assertIn(f"html[data-{k}={v}]", self.page)
-        self.assertIn('layout: "side"', head)                               # the default
+        self.assertIn('layout: "tabs"', head)                               # the default
         for i in ("navbar", "navbar-in", "navchips", "navchips-in", "mega", "mega-in", "allnav", "allnav-q", "allnav-grid",
                   "allnav-x", "allnav-msg", "all-btn", "ui-looks"):
             self.assertEqual(self.page.count(f'id="{i}"'), 1, i)
@@ -5638,6 +5639,32 @@ class TestAppearance(unittest.TestCase):
         self.assertIn('e.key === "?"', js)                                  # ?: the keyboard shortcuts
         self.assertIn("Find a tool", self.page.split('<section id="tab-kb"', 1)[1].split("</section>", 1)[0])
         self.assertNotIn("Command palette", self.page)
+
+    def test_home_door_quick_links_and_live_counts(self):
+        """The home page: the vault door, quick links, and counts taken from the page and the server, never typed in."""
+        for i in ("home-door", "home-quick", "home-facts", "home-q", "home-groups"):
+            self.assertEqual(self.page.count(f'id="{i}"'), 1, i)
+        js = self.page.split("<script>")[-1]
+        for f in ("homeTop", "homeFacts", "buildHome"):
+            self.assertIn(f"function {f}(", js)
+        self.assertIn("homeTop();", js.split("async function init()", 1)[1][:160])       # drawn before the server answers
+        self.assertIn("homeFacts(meta);", js)
+        for t in json.loads(js.split("const HOME_QUICK = ", 1)[1].split(";", 1)[0]):
+            self.assertEqual(self.page.count(f'<button data-tab="{t}" data-desc='), 1, t)   # a tool, not a help page
+        pages = re.findall(r'<button data-tab="([a-z]+)" data-kind="page"', self.page)       # not counted as tools
+        self.assertEqual(sorted(pages), ["health", "kb", "privacy", "ref", "tips", "ui"])
+        facts = js.split("function homeFacts(", 1)[1].split("\n}", 1)[0]
+        self.assertIn("${tools} tools", facts)
+        self.assertIn("${dorks} ready-made dorks", facts)
+        self.assertIn("meta.categories", facts)
+        self.assertNotRegex(self.page, r">\s*\d+ (?:tools|ready-made dorks)\s*<")              # no count typed into the markup
+        self.assertIn("Everything runs on your own machine;", self.page.split('<section id="tab-home"', 1)[1][:1200])
+        # the default look is the first ready-made look, and it is what the page starts with
+        head = self.page.split("<style>", 1)[0]
+        looks = json.loads(js.split("const UI_LOOKS = ", 1)[1].split(";\n", 1)[0])
+        for k in ("layout", "theme", "accent", "heading", "corners"):
+            self.assertIn(f'{k}: "{looks[0][k]}"', head)
+        self.assertEqual(len({tuple(x[k] for k in ("layout", "theme", "accent", "heading", "corners")) for x in looks}), len(looks))
 
     def test_controls_exist_and_are_wired(self):
         for i in ("ui-size", "ui-size-up", "ui-size-down", "ui-size-out", "ui-contrast", "ui-spacing",

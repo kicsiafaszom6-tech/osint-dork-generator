@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-6Ax5P4BOaM10W7mkPv5Dr8pkinAwZqCfxhNeBlJmy/Y=' 'sha256-jbzAC7RS092BCM/PzqcM71XVQiyTfpbXOZIguhoUvEg=' 'sha256-3oD8oK1OArC6PxzMUvY1EQwfgabLTbWlm9jepnKRHqE='; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ral0VDaYX0CTKYM7doBW/8v3ncDoCaavI+Ql7lDWe/U=' 'sha256-jbzAC7RS092BCM/PzqcM71XVQiyTfpbXOZIguhoUvEg=' 'sha256-njt/+/k8K4JK9kIWAoHIurAnczHNS+cMVVrRzq8x2dQ='; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'">
 <meta name="description" content="Free, open-source OSINT and digital forensics toolkit that runs in your browser: Google dorks, DNS, RDAP, a YARA engine, PCAP, PE and EVTX parsers, a cipher lab and more. Nothing to install, nothing uploaded.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="The OSINT Vault — free OSINT & forensics toolkit, online">
@@ -12,15 +12,15 @@
 <meta name="twitter:card" content="summary">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>The OSINT Vault — free OSINT & forensics toolkit, online</title>
-<meta name="theme-color" content="#0d0e10" id="theme-color">
+<meta name="theme-color" content="#170d11" id="theme-color">
 <meta name="color-scheme" content="dark light">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <script>
 // Appearance (theme, text size, contrast …) is applied before the first paint, so nothing flashes white.
-const UI_KEY = "osint-ui", UI_DEFAULT = {theme: "dark", size: 100, contrast: false, spacing: false, font: "system", motion: false, accent: "gold", underline: false,
-                                         layout: "side", heading: "serif", corners: "soft", v: 2};
+const UI_KEY = "osint-ui", UI_DEFAULT = {theme: "wine", size: 100, contrast: false, spacing: false, font: "system", motion: false, accent: "gold", underline: false,
+                                         layout: "tabs", heading: "serif", corners: "soft", v: 2};
 const UI_BG = {dark: "#0d0e10", black: "#000000", dim: "#1e1f22", warm: "#17120d", forest: "#0e1a14", wine: "#170d11",
                light: "#f6f5f1", sepia: "#f4ecd8", white: "#ffffff", stone: "#e8e6e1"};
 const UI_LIGHT = ["light", "sepia", "white", "stone"];
@@ -36,15 +36,15 @@ function uiLoad() {
 }
 function uiApply(ui) {
   const r = document.documentElement;
-  let theme = UI_BG[ui.theme] ? ui.theme : (ui.theme === "auto" ? "auto" : "dark");
-  if (theme === "auto") theme = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  let theme = UI_BG[ui.theme] ? ui.theme : (ui.theme === "auto" ? "auto" : UI_DEFAULT.theme);
+  if (theme === "auto") theme = matchMedia("(prefers-color-scheme: light)").matches ? "light" : UI_DEFAULT.theme;
   r.dataset.theme = theme;
   r.dataset.contrast = ui.contrast ? "more" : "";
   r.dataset.spacing = ui.spacing ? "wide" : "";
   r.dataset.font = ["system", "readable", "dyslexic", "mono"].includes(ui.font) ? ui.font : "system";
   r.dataset.motion = ui.motion ? "reduce" : "";
   r.dataset.accent = UI_ACCENTS.includes(ui.accent) ? ui.accent : "gold";
-  r.dataset.layout = ["side", "top", "tabs", "hub"].includes(ui.layout) ? ui.layout : "side";
+  r.dataset.layout = ["side", "top", "tabs", "hub"].includes(ui.layout) ? ui.layout : UI_DEFAULT.layout;
   r.dataset.heading = ["serif", "sans", "mono"].includes(ui.heading) ? ui.heading : "serif";
   r.dataset.corners = ["soft", "square", "round"].includes(ui.corners) ? ui.corners : "soft";
   r.dataset.underline = ui.underline ? "1" : "";
@@ -891,9 +891,6 @@ html[data-layout=tabs] .navbar-in .chev{display:none}
 .allnav-group b{font-weight:500}
 .allnav-group button.on b{color:var(--accent);font-weight:600}
 body.allnav-open{overflow:hidden}
-html[data-layout=hub] #tab-home .hero{text-align:center}
-html[data-layout=hub] #tab-home .hero p{margin-left:auto;margin-right:auto}
-html[data-layout=hub] #tab-home .home-search{margin-left:auto;margin-right:auto;max-width:640px}
 @media (max-width:820px){
   html[data-layout=tabs] .menu-btn{display:none}
   .navbar{margin:8px -14px 0;padding:0 14px}
@@ -927,6 +924,57 @@ html[data-layout=hub] #tab-home .home-search{margin-left:auto;margin-right:auto;
 .cn-sample{width:20px;height:16px;border:2px solid var(--accent);border-right:0;border-bottom:0}
 .cn-soft{border-top-left-radius:6px}.cn-square{border-top-left-radius:0}.cn-round{border-top-left-radius:12px}
 .cat-gap{margin-top:16px}
+/* ── the house header: a solid bar, a larger crest, the name spaced out, a brass rule under it ── */
+.top{background:linear-gradient(180deg,color-mix(in srgb,var(--surface) 55%,var(--bg)),var(--bg));-webkit-backdrop-filter:none;backdrop-filter:none;
+  border-bottom-color:color-mix(in srgb,var(--accent) 28%,var(--line))}
+.brand small{color:color-mix(in srgb,var(--accent) 72%,var(--mute))}
+@media (min-width:821px){.logo{width:40px;height:40px}.logo .crest{width:24px;height:24px}.brand b{font-size:17px;letter-spacing:.2em}}
+html:not([data-theme=light],[data-theme=sepia],[data-theme=white],[data-theme=stone]) body{
+  background:radial-gradient(1200px 520px at 50% -160px,color-mix(in srgb,var(--accent) 10%,transparent),transparent 70%) no-repeat,var(--bg)}
+/* ── home: the vault door beside the search, quick links and live counts; each group in its own panel ── */
+#tab-home{container-type:inline-size}
+#tab-home .hero{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,.75fr);gap:44px;align-items:center;padding:22px 0 38px;margin-bottom:26px}
+#tab-home .hero h1{font-size:48px;line-height:1.08;margin:4px 0 0;text-wrap:balance}
+#tab-home .hero .lede{font-size:16.5px}
+#tab-home .home-search{max-width:540px}
+.door{display:block;width:100%;max-width:400px;height:auto;justify-self:center;overflow:visible}
+.door .r{fill:none;stroke:var(--accent)}
+.door .f{fill:var(--accent)}
+.door .hub{fill:var(--surface);stroke:var(--accent);stroke-width:2}
+.door .spoke{stroke:var(--accent);stroke-width:7;stroke-linecap:round}
+.quick{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:18px}
+.quick > span{margin-right:2px;color:var(--faint);font-size:13px}
+.facts{display:flex;flex-wrap:wrap;align-items:center;min-height:1.6em;margin-top:18px;color:var(--mute);font-size:13.5px;letter-spacing:.02em}
+.facts span+span::before{content:"";display:inline-block;width:5px;height:5px;margin:0 12px 2px;background:var(--accent);transform:rotate(45deg)}
+#recent:not(:empty){margin-bottom:22px}
+#recent .group{margin-top:0}
+#home-groups{columns:2 440px;column-gap:18px}
+#home-groups .group{break-inside:avoid;margin:0 0 18px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);overflow:hidden}
+#home-groups .group[hidden]{display:none}
+#home-groups .group-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin:0;padding:15px 18px 13px;border:0;border-bottom:1px solid var(--line);
+  background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 9%,transparent),transparent)}
+#home-groups .group-head::before{content:attr(data-n);min-width:28px;color:var(--accent);font:600 16px var(--display)}
+#home-groups .group-head h2{font-size:21px}
+#home-groups .group-head span{font-size:13px}
+#home-groups .tiles{display:grid;grid-template-columns:minmax(0,1fr);gap:0;padding:6px 8px 8px}
+#home-groups .tile{align-items:center;padding:8px 10px;border:0;border-radius:var(--r-ctl);background:none;box-shadow:none}
+#home-groups .tile:hover{background:var(--surface-2);box-shadow:none}
+#home-groups .tile .ic{width:32px;height:32px;border:0;background:var(--accent-soft)}
+#home-groups .tile .ic svg{width:17px;height:17px}
+@container (max-width:780px){
+  #tab-home .hero{grid-template-columns:minmax(0,1fr);gap:14px;padding:6px 0 26px}
+  #tab-home .door{order:-1;max-width:150px}
+  #tab-home .hero h1{font-size:31px}
+  .facts{display:grid;grid-template-columns:repeat(2,max-content);gap:6px 18px;font-size:13px}
+  .facts span::before,.facts span+span::before{content:"";display:inline-block;width:5px;height:5px;margin:0 8px 2px 0;background:var(--accent);transform:rotate(45deg)}
+}
+@media (max-width:820px){          /* the same for browsers without container queries */
+  #tab-home .hero{grid-template-columns:minmax(0,1fr);gap:14px;padding:6px 0 26px}
+  #tab-home .door{order:-1;max-width:150px}
+  #tab-home .hero h1{font-size:31px}
+  .facts{display:grid;grid-template-columns:repeat(2,max-content);gap:6px 18px;font-size:13px}
+  .facts span::before,.facts span+span::before{content:"";display:inline-block;width:5px;height:5px;margin:0 8px 2px 0;background:var(--accent);transform:rotate(45deg)}
+}
 /* ── online edition: Python status and the note about what runs where ── */
 .py-pill{display:inline-flex;align-items:center;gap:7px;flex:none;padding:4px 10px 4px 8px;border:1px solid var(--line);
   border-radius:999px;background:var(--surface-2);color:var(--mute);font-size:12px;white-space:nowrap;cursor:default}
@@ -1155,13 +1203,13 @@ html[data-layout=hub] #tab-home .home-search{margin-left:auto;margin-right:auto;
   <div class="nav-group" data-desc="Notes, background, saving">Workspace</div>
   <button data-tab="graph" data-desc="Links between people, addresses, domains on a graph, with timeline and report"><svg class="i"><use href="#i-graph"/></svg>Relationship graph</button>
   <button data-tab="notes" data-desc="Timestamped investigation notes"><svg class="i"><use href="#i-note"/></svg>Journal</button>
-  <button data-tab="tips" data-desc="Tips and best practices for OSINT"><svg class="i"><use href="#i-info"/></svg>Tips</button>
-  <button data-tab="ref" data-desc="Methodology, tools, legal background"><svg class="i"><use href="#i-book"/></svg>Knowledge base</button>
+  <button data-tab="tips" data-kind="page" data-desc="Tips and best practices for OSINT"><svg class="i"><use href="#i-info"/></svg>Tips</button>
+  <button data-tab="ref" data-kind="page" data-desc="Methodology, tools, legal background"><svg class="i"><use href="#i-book"/></svg>Knowledge base</button>
   <button data-tab="export" data-desc="Download dorks as txt / md / csv / json"><svg class="i"><use href="#i-down"/></svg>Export</button>
-  <button data-tab="health" data-desc="Are all sources working? Automatic repair"><svg class="i"><use href="#i-pulse"/></svg>System status</button>
-  <button data-tab="privacy" data-desc="Open source, no telemetry, and a live log of every connection"><svg class="i"><use href="#i-lock"/></svg>Privacy &amp; network</button>
-  <button data-tab="kb" data-desc="Keyboard shortcuts and quick guide"><svg class="i"><use href="#i-key"/></svg>Keyboard shortcuts</button>
-  <button data-tab="ui" data-desc="Layout, themes, colors, font size, contrast"><svg class="i"><use href="#i-gear"/></svg>Appearance</button>
+  <button data-tab="health" data-kind="page" data-desc="Are all sources working? Automatic repair"><svg class="i"><use href="#i-pulse"/></svg>System status</button>
+  <button data-tab="privacy" data-kind="page" data-desc="Open source, no telemetry, and a live log of every connection"><svg class="i"><use href="#i-lock"/></svg>Privacy &amp; network</button>
+  <button data-tab="kb" data-kind="page" data-desc="Keyboard shortcuts and quick guide"><svg class="i"><use href="#i-key"/></svg>Keyboard shortcuts</button>
+  <button data-tab="ui" data-kind="page" data-desc="Layout, themes, colors, font size, contrast"><svg class="i"><use href="#i-gear"/></svg>Appearance</button>
   <a class="logout" id="logout" href="/logout" hidden><svg class="i"><use href="#i-arrow"/></svg>Log out</a>
 </nav>
 <div class="scrim" id="scrim" hidden></div>
@@ -1170,10 +1218,15 @@ html[data-layout=hub] #tab-home .home-search{margin-left:auto;margin-right:auto;
 <div class="crumb" id="crumb" hidden></div>
 <section id="tab-home">
   <div class="hero">
-    <p class="eyebrow">Open-source intelligence · Digital forensics</p>
-    <h1>What do you want to find out?</h1>
-    <p>Open-source intelligence (OSINT) in one place: ready-made searches, target reconnaissance and analysis tools. Everything runs in your browser, on your own device; searches open in the search engine you choose.</p>
-    <div class="home-search"><svg class="i"><use href="#i-search"/></svg><input id="home-q" type="search" placeholder="Search a tool: phone number, image, link, hash…" autocomplete="off" aria-label="Search a tool"></div>
+    <div class="hero-text">
+      <p class="eyebrow">Open-source intelligence · Digital forensics</p>
+      <h1>What do you want to find out?</h1>
+      <p class="lede">Open-source intelligence (OSINT) in one place: ready-made searches, target reconnaissance and analysis tools. Everything runs in your browser, on your own device; searches open in the search engine you choose.</p>
+      <div class="home-search"><svg class="i"><use href="#i-search"/></svg><input id="home-q" type="search" placeholder="Search a tool: phone number, image, link, hash…" autocomplete="off" aria-label="Search a tool"></div>
+      <div class="quick" id="home-quick"><span>Start with:</span></div>
+      <div class="facts" id="home-facts"></div>
+    </div>
+    <svg class="door" id="home-door" viewBox="-200 -200 400 400" aria-hidden="true" focusable="false"></svg>
   </div>
   <div id="recent"></div>
   <div id="home-groups"></div>
@@ -1891,26 +1944,26 @@ html[data-layout=hub] #tab-home .home-search{margin-left:auto;margin-right:auto;
   <div class="panel">
     <span class="cat">Layout</span>
     <div class="choices lay-choices" role="radiogroup" aria-label="Layout">
-      <label><span class="lay" data-lay="side"></span><input type="radio" name="ui-layout" value="side"><span>Side menu<small>Every tool listed down the left</small></span></label>
+      <label><span class="lay" data-lay="tabs"></span><input type="radio" name="ui-layout" value="tabs"><span>Tabs (default)<small>A tab for each group, its tools in a row beneath</small></span></label>
       <label><span class="lay" data-lay="top"></span><input type="radio" name="ui-layout" value="top"><span>Top menu<small>Groups across the top; their tools drop down</small></span></label>
-      <label><span class="lay" data-lay="tabs"></span><input type="radio" name="ui-layout" value="tabs"><span>Tabs<small>A tab for each group, its tools in a row beneath</small></span></label>
+      <label><span class="lay" data-lay="side"></span><input type="radio" name="ui-layout" value="side"><span>Side menu<small>Every tool listed down the left</small></span></label>
       <label><span class="lay" data-lay="hub"></span><input type="radio" name="ui-layout" value="hub"><span>Launcher<small>No menu bar: every tool on one screen</small></span></label>
     </div>
   </div>
   <div class="panel">
     <span class="cat">Theme</span>
     <div class="choices" role="radiogroup" aria-label="Theme">
-      <label><input type="radio" name="ui-theme" value="dark"><span class="swatch" style="background:#0d0e10"></span>Dark</label>
+      <label><input type="radio" name="ui-theme" value="wine"><span class="swatch" style="background:linear-gradient(135deg,#170d11 50%,#523442 50%)"></span>Wine (dark red, default)</label>
+      <label><input type="radio" name="ui-theme" value="dark"><span class="swatch" style="background:#0d0e10"></span>Graphite (dark grey)</label>
       <label><input type="radio" name="ui-theme" value="black"><span class="swatch" style="background:#000000"></span>Black (OLED)</label>
       <label><input type="radio" name="ui-theme" value="dim"><span class="swatch" style="background:#1e1f22"></span>Dimmed grey</label>
       <label><input type="radio" name="ui-theme" value="warm"><span class="swatch" style="background:#17120d"></span>Night (warm, low blue light)</label>
       <label><input type="radio" name="ui-theme" value="forest"><span class="swatch" style="background:linear-gradient(135deg,#0e1a14 50%,#33503f 50%)"></span>Forest (dark green)</label>
-      <label><input type="radio" name="ui-theme" value="wine"><span class="swatch" style="background:linear-gradient(135deg,#170d11 50%,#523442 50%)"></span>Wine (dark red)</label>
       <label><input type="radio" name="ui-theme" value="sepia"><span class="swatch" style="background:#f4ecd8"></span>Paper (sepia)</label>
       <label><input type="radio" name="ui-theme" value="light"><span class="swatch" style="background:#f6f5f1"></span>Light</label>
       <label><input type="radio" name="ui-theme" value="white"><span class="swatch" style="background:#ffffff"></span>White</label>
       <label><input type="radio" name="ui-theme" value="stone"><span class="swatch" style="background:#e8e6e1"></span>Stone (light grey)</label>
-      <label><input type="radio" name="ui-theme" value="auto"><span class="swatch" style="background:linear-gradient(135deg,#0d0e10 50%,#f6f5f1 50%)"></span>Match system setting</label>
+      <label><input type="radio" name="ui-theme" value="auto"><span class="swatch" style="background:linear-gradient(135deg,#170d11 50%,#f6f5f1 50%)"></span>Match system setting</label>
     </div>
   </div>
   <div class="panel">
@@ -5040,7 +5093,7 @@ async function evidenceVerify() {
 }
 
 // ── always fresh: an open page notices a new server version by itself ──
-const BUILD = "2575dfee1e23";
+const BUILD = "3324038d7852";
 let reloadOnShow = false;
 async function checkVersion() {
   try {
@@ -6365,17 +6418,62 @@ function tile(tab) {
   t.addEventListener("click", () => go(tab));
   return t;
 }
+const ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
 function buildHome() {
   const host = $("home-groups");
-  let grid = null;
+  let grid = null, n = 0;
   for (const node of $("side").children) {
     if (node.classList.contains("nav-group")) {
       const g = el("section", "group"), head = el("div", "group-head");
+      head.dataset.n = (ROMAN[n] || String(n + 1)) + "."; n++;
       head.append(el("h2", "", node.textContent.trim()), el("span", "", node.dataset.desc || ""));
       grid = el("div", "tiles");
       g.append(head, grid); host.appendChild(g);
     } else if (grid && node.dataset.tab) { const t = tile(node.dataset.tab); t.style.setProperty("--i", String(grid.childElementCount)); grid.appendChild(t); }
   }
+}
+const HOME_QUICK = ["recon", "img", "exif"];          // a first step for a domain, a picture and a file
+function homeTop() {          // the vault door and the quick links: they need nothing from the server
+  const s = $("home-door");
+  if (!s.childElementCount) {   // rings, 24 bolts, a dial, a five-spoke wheel, and the crest at the hub
+    const add = (tag, attrs) => s.appendChild(gSvgEl(tag, attrs));
+    const at = (r, a) => [(r * Math.cos(a)).toFixed(1), (r * Math.sin(a)).toFixed(1)];
+    add("circle", {r: 196, class: "r", "stroke-width": 1.4, opacity: 0.55});
+    add("circle", {r: 186, class: "r", "stroke-width": 9, opacity: 0.22});
+    add("circle", {r: 176, class: "r", "stroke-width": 1.2});
+    for (let i = 0; i < 24; i++) { const [cx, cy] = at(162, i / 24 * 2 * Math.PI); add("circle", {cx, cy, r: 4.2, class: "f", opacity: 0.7}); }
+    add("circle", {r: 146, class: "r", "stroke-width": 1});
+    add("circle", {r: 112, class: "r", "stroke-width": 1.4});
+    for (let i = 0; i < 72; i++) {
+      const a = i / 72 * 2 * Math.PI, big = i % 6 === 0, [x1, y1] = at(112, a), [x2, y2] = at(big ? 99 : 106, a);
+      add("line", {x1, y1, x2, y2, class: "r", "stroke-width": big ? 1.4 : 0.8});
+    }
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5 * 2 - 0.5) * Math.PI, [x1, y1] = at(30, a), [x2, y2] = at(84, a), [cx, cy] = at(90, a);
+      add("line", {x1, y1, x2, y2, class: "spoke"});
+      add("circle", {cx, cy, r: 10, class: "f"});
+    }
+    add("circle", {r: 38, class: "hub"});
+    add("g", {transform: "scale(2.3) translate(-12 -12)"}).append(
+      gSvgEl("path", {class: "crest-shield", d: "M12 2.2 20 5.1v6.1c0 5-3.4 9.1-8 10.6-4.6-1.5-8-5.6-8-10.6V5.1z"}),
+      gSvgEl("path", {class: "crest-key", d: "M12 7.6a2.3 2.3 0 0 1 1.3 4.2l.9 4.4H9.8l.9-4.4A2.3 2.3 0 0 1 12 7.6z"}));
+  }
+  const q = $("home-quick");
+  if (q.querySelector("button")) return;
+  for (const tab of HOME_QUICK) {
+    const info = navInfo(tab);
+    if (!info) continue;
+    const c = el("button", "chip");
+    c.type = "button"; c.dataset.go = tab;
+    c.append(icon(info.icon), document.createTextNode(info.name));
+    c.addEventListener("click", () => go(tab));
+    q.appendChild(c);
+  }
+}
+function homeFacts(meta) {    // counted from the menu and the server, never typed in: help and settings pages are not tools
+  const tools = [...document.querySelectorAll("#side button[data-tab]")].filter((b) => b.dataset.tab !== "home" && b.dataset.kind !== "page").length;
+  const dorks = meta.categories.reduce((a, c) => a + c.count, 0);
+  $("home-facts").replaceChildren(...[`${tools} tools`, `${dorks} ready-made dorks`, "no account needed", "open source (MIT)"].map((t) => el("span", "", t)));
 }
 function renderRecent() {
   const host = $("recent");
@@ -6411,7 +6509,7 @@ function filterHome() {
 }
 // ── layouts (Appearance → Layout): a menu across the top, tabs, or a launcher, all built from the sidebar ──
 let NAV = [], navOpen = "", navFrom = null;
-function navLayout() { return document.documentElement.dataset.layout || "side"; }
+function navLayout() { return document.documentElement.dataset.layout || UI_DEFAULT.layout; }
 function navModel() {
   const groups = [];
   for (const node of $("side").children) {
@@ -6575,7 +6673,9 @@ function navInit() {
 }
 // Ready-made looks: each sets the layout, theme, accent, headings and corners at once ("sw": colours for its small drawing)
 const UI_LOOKS = [
-  {"id": "vault", "name": "Vault", "desc": "Graphite and brass, serif headings, menu across the top",
+  {"id": "vault", "name": "Vault", "desc": "Deep wine and brass, serif headings, tabs: the default",
+   "layout": "tabs", "theme": "wine", "accent": "gold", "heading": "serif", "corners": "soft", "sw": ["#170d11", "#2a1820", "#c9a659", "#c0a8b2"]},
+  {"id": "graphite", "name": "Graphite", "desc": "Graphite and brass, serif headings, menu across the top",
    "layout": "top", "theme": "dark", "accent": "gold", "heading": "serif", "corners": "soft", "sw": ["#0d0e10", "#1b1c20", "#c9a659", "#a3a19b"]},
   {"id": "corporate", "name": "Corporate", "desc": "Light stone and crimson, square corners, menu across the top",
    "layout": "top", "theme": "stone", "accent": "crimson", "heading": "serif", "corners": "square", "sw": ["#e8e6e1", "#f7f6f3", "#a3172b", "#4c4944"]},
@@ -6583,8 +6683,6 @@ const UI_LOOKS = [
    "layout": "tabs", "theme": "black", "accent": "green", "heading": "mono", "corners": "square", "sw": ["#000000", "#121214", "#4ade80", "#a3a19b"]},
   {"id": "swiss", "name": "Swiss", "desc": "White and orange, bold type, a launcher instead of a menu",
    "layout": "hub", "theme": "white", "accent": "orange", "heading": "sans", "corners": "square", "sw": ["#ffffff", "#f4f4f3", "#c2410c", "#4d4d4f"]},
-  {"id": "bordeaux", "name": "Bordeaux", "desc": "Deep wine and brass, serif headings, tabs",
-   "layout": "tabs", "theme": "wine", "accent": "gold", "heading": "serif", "corners": "soft", "sw": ["#170d11", "#2a1820", "#c9a659", "#c0a8b2"]},
   {"id": "forest", "name": "Forest", "desc": "Dark green and copper, rounded, a launcher instead of a menu",
    "layout": "hub", "theme": "forest", "accent": "copper", "heading": "sans", "corners": "round", "sw": ["#0e1a14", "#1a2e24", "#d68c58", "#a0b5aa"]},
   {"id": "classic", "name": "Classic", "desc": "Graphite and brass with the side menu",
@@ -7205,9 +7303,11 @@ function uiSync(ui) {
   $("theme-btn").title = (light ? "Dark mode" : "Light mode") + " (T)";
 }
 function uiSize(delta) { const ui = uiLoad(); ui.size = delta ? Math.min(200, Math.max(80, (Number(ui.size) || 100) + delta)) : 100; uiSave(ui); }
-function uiToggleTheme() {
-  const light = UI_LIGHT.includes(document.documentElement.dataset.theme);
-  uiSet("theme", light ? "dark" : "light");
+function uiToggleTheme() {     // between the dark and the light theme you chose last
+  const ui = uiLoad(), cur = document.documentElement.dataset.theme;
+  if (UI_LIGHT.includes(cur)) { ui.lightTheme = cur; ui.theme = UI_BG[ui.darkTheme] && !UI_LIGHT.includes(ui.darkTheme) ? ui.darkTheme : UI_DEFAULT.theme; }
+  else { ui.darkTheme = cur; ui.theme = UI_LIGHT.includes(ui.lightTheme) ? ui.lightTheme : "light"; }
+  uiSave(ui);
 }
 function uiInit() {
   document.querySelectorAll("input[name=ui-theme]").forEach((r) => r.addEventListener("change", () => uiSet("theme", r.value)));
@@ -7238,6 +7338,7 @@ function uiInit() {
 }
 async function init() {
   navInit();                  // the menus need nothing from the server, so they work while it starts
+  homeTop();
   const meta = await api("/api/meta");
   Object.assign(SEARCH, meta.search_urls);
   for (const [key, name] of Object.entries(meta.engines)) {
@@ -7250,6 +7351,7 @@ async function init() {
     ops.appendChild(c);
   }
   buildHome();
+  homeFacts(meta);
   document.querySelectorAll("#side button").forEach((b) => b.addEventListener("click", () => go(b.dataset.tab)));
   $("menu-btn").addEventListener("click", () => setMenu(!document.body.classList.contains("menu-open")));
   $("scrim").addEventListener("click", () => setMenu(false));

@@ -25,6 +25,11 @@ const shots = (process.argv.find((a) => a.startsWith("--shots=")) || "").slice(8
     return p.$eval("#py-pill", (e) => [e.dataset.state, e.title]);
   };
   const text = (sel) => page.$eval(sel, (e) => e.textContent);
+  // the default layout is tabs: a group's tab, then the tool in the row beneath it
+  const open = async (p, tab) => {
+    await p.click(`#navbar-in [data-group="${await p.evaluate((t) => navInfo(t).group, tab)}"]`);
+    await p.click(`#navchips-in [data-nav="${tab}"]`);
+  };
 
   let t0 = Date.now();
   await page.goto(base, { waitUntil: "domcontentloaded" });
@@ -32,21 +37,30 @@ const shots = (process.argv.find((a) => a.startsWith("--shots=")) || "").slice(8
   ok("Python starts in the tab", pill[0] === "ready", `${Date.now() - t0} ms · ${pill[1]}`);
   if (pill[0] !== "ready") { await browser.close(); process.exit(1); }
 
-  await page.click('button[data-tab="pz"]');
+  // home: the vault door, and counts taken from the menu and the server
+  await page.waitForFunction(() => /tools/.test(document.getElementById("home-facts").textContent), null, { timeout: 30000 }).catch(() => {});
+  const tools = await page.evaluate(() => [...document.querySelectorAll("#side button[data-tab]")].filter((b) => b.dataset.tab !== "home" && b.dataset.kind !== "page").length);
+  const facts = await text("#home-facts");
+  ok("home: the vault door is drawn", (await page.$$eval("#home-door circle", (c) => c.length)) > 30);
+  ok("home: the counts are the page's own", facts.startsWith(`${tools} tools`) && facts.includes("28 ready-made dorks"), facts);
+  await page.click('#home-quick [data-go="exif"]');
+  ok("home: a quick link opens its tool", await page.waitForFunction(() => !document.getElementById("tab-exif").hidden, null, { timeout: 15000 }).then(() => true, () => false));
+
+  await open(page, "pz");
   await page.fill("#pz-q", "Wkh vhfuhw phhwlqj lv dw qrrq");
   t0 = Date.now();
   await page.click("#pz-go");
   await page.waitForFunction(() => /secret meeting/i.test(document.getElementById("pz-out").textContent), null, { timeout: 60000 }).catch(() => {});
   ok("cipher cracker: Caesar", /secret meeting is at noon/i.test(await text("#pz-out")), `${Date.now() - t0} ms`);
 
-  await page.click('button[data-tab="hash"]');
+  await open(page, "hash");
   await page.fill("#hash-text", "hello");
   await page.waitForFunction(() => /5d41402abc4b2a76b9719d911017c592/.test(document.getElementById("hash-out").textContent), null, { timeout: 30000 }).catch(() => {});
   const hs = await text("#hash-out");
   ok("hash: MD5 and SHA-256 of 'hello'", hs.includes("5d41402abc4b2a76b9719d911017c592") &&
      hs.includes("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"));
 
-  await page.click('button[data-tab="yara"]');
+  await open(page, "yara");
   await page.fill("#yara-rules", 'rule Demo_Hit { strings: $a = "invoice" nocase $b = { 4D 5A } condition: $b at 0 and $a }');
   await page.setInputFiles("#yara-file", { name: "sample.bin", mimeType: "application/octet-stream",
     buffer: Buffer.concat([Buffer.from("MZ"), Buffer.alloc(64), Buffer.from("Open the INVOICE now")]) });
@@ -146,7 +160,15 @@ const shots = (process.argv.find((a) => a.startsWith("--shots=")) || "").slice(8
   const set = await L.evaluate(() => { const d = document.documentElement.dataset; return [d.layout, d.theme, d.accent, d.heading, d.corners].join(" "); });
   ok("a ready-made look sets all five at once", set === "top stone crimson serif square", set);
   await L.click("#ui-reset");
-  ok("Reset brings back the default layout", (await L.evaluate(() => document.documentElement.dataset.layout)) === "side");
+  const def = await L.evaluate(() => { const d = document.documentElement.dataset; return [d.layout, d.theme, d.accent].join(" "); });
+  ok("Reset brings back the default look", def === "tabs wine gold", def);
+  const theme = () => L.evaluate(() => document.documentElement.dataset.theme);
+  const flip = async () => { await L.click("#theme-btn"); const a = await theme(); await L.click("#theme-btn"); return [a, await theme()].join(" → "); };
+  let tt = await flip();
+  ok("the theme button: light, then back to the default", tt === "light → wine", tt);
+  await L.check("input[name=ui-theme][value=forest]");
+  tt = await flip();
+  ok("the theme button: light, then back to the dark theme you chose", tt === "light → forest", tt);
   await L.close();
 
   if (network) {
