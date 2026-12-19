@@ -5587,13 +5587,57 @@ class TestAppearance(unittest.TestCase):
         self.assertNotIn("@media (prefers-color-scheme: light){\n  :root", self.page)   # OS light mode no longer forces light
 
     def test_every_theme_has_css_and_a_choice(self):
-        for t in ("black", "dim", "warm", "light", "sepia"):
+        for t in ("black", "dim", "warm", "forest", "wine", "light", "sepia", "white", "stone"):
             self.assertIn(f"html[data-theme={t}]", self.page)
-        for t in ("dark", "black", "dim", "warm", "sepia", "light", "auto"):
+        for t in ("dark", "black", "dim", "warm", "forest", "wine", "sepia", "light", "white", "stone", "auto"):
             self.assertIn(f'name="ui-theme" value="{t}"', self.page)
-        for a in ("blue", "green", "purple", "orange", "pink", "red"):
+            if t != "auto":                                                # its colour for the browser bar
+                self.assertRegex(self.page.split("const UI_BG = ", 1)[1].split(";", 1)[0], rf'[{{\s]{t}: "#[0-9a-f]{{6}}"')
+        for a in ("gold", "crimson", "copper", "mono", "blue", "green", "purple", "orange", "pink", "red"):
             self.assertIn(f'name="ui-accent" value="{a}"', self.page)
             self.assertIn(f"--a-{a}:", self.page)
+            self.assertIn(f"html[data-accent={a}]", self.page)
+        light = self.page.split("const UI_LIGHT = ", 1)[1].split(";", 1)[0]
+        deep = next(line for line in self.page.splitlines() if "--a-gold:#7d5f17" in line).split("{", 1)[0]
+        for t in ("light", "sepia", "white", "stone"):                   # light themes get the deep accent shades
+            self.assertIn(f'"{t}"', light)
+            self.assertIn(f"html[data-theme={t}]", deep)
+
+    def test_layouts_looks_and_type(self):
+        """The layout (side menu, top menu, tabs, launcher), ready-made looks, heading font and corners."""
+        head = self.page.split("<style>", 1)[0]
+        for k, vals in (("layout", ("side", "top", "tabs", "hub")), ("heading", ("serif", "sans", "mono")),
+                        ("corners", ("soft", "square", "round"))):
+            self.assertIn(f"r.dataset.{k} = [" + ", ".join(f'"{v}"' for v in vals) + f"].includes(ui.{k})", head)   # applied before paint
+            for v in vals:
+                self.assertIn(f'name="ui-{k}" value="{v}"', self.page)
+            for v in vals[1:]:
+                self.assertIn(f"html[data-{k}={v}]", self.page)
+        self.assertIn('layout: "side"', head)                               # the default
+        for i in ("navbar", "navbar-in", "navchips", "navchips-in", "mega", "mega-in", "allnav", "allnav-q", "allnav-grid",
+                  "allnav-x", "allnav-msg", "all-btn", "ui-looks"):
+            self.assertEqual(self.page.count(f'id="{i}"'), 1, i)
+        self.assertEqual(self.page.count("</div></header>"), 1)            # the online edition's build anchors on it
+        js = self.page.split("<script>")[-1]
+        for f in ("navInit", "navModel", "navMega", "navChips", "navAll", "navFilter", "navKeys", "navSync", "navSetLayout",
+                  "layThumb", "buildLooks"):
+            self.assertIn(f"function {f}(", js)
+        self.assertIn("navSync(tab);", js.split("function show(", 1)[1].split("\n}", 1)[0])
+        self.assertIn("navInit();", js.split("async function init()", 1)[1][:80])     # menus work before the server answers
+        looks = json.loads(js.split("const UI_LOOKS = ", 1)[1].split(";\n", 1)[0])
+        self.assertGreaterEqual(len(looks), 6)
+        self.assertEqual(len({x["id"] for x in looks}), len(looks))
+        for x in looks:
+            self.assertIn(f'name="ui-theme" value="{x["theme"]}"', self.page)
+            self.assertIn(f'name="ui-accent" value="{x["accent"]}"', self.page)
+            for k in ("layout", "heading", "corners"):
+                self.assertIn(f'name="ui-{k}" value="{x[k]}"', self.page)
+            self.assertEqual(len(x["sw"]), 4)
+            self.assertTrue(all(re.fullmatch(r"#[0-9a-f]{6}", c) for c in x["sw"]), x)
+        self.assertIn('e.key === "k"', js)                                  # Ctrl+K: find a tool
+        self.assertIn('e.key === "?"', js)                                  # ?: the keyboard shortcuts
+        self.assertIn("Find a tool", self.page.split('<section id="tab-kb"', 1)[1].split("</section>", 1)[0])
+        self.assertNotIn("Command palette", self.page)
 
     def test_controls_exist_and_are_wired(self):
         for i in ("ui-size", "ui-size-up", "ui-size-down", "ui-size-out", "ui-contrast", "ui-spacing",
@@ -7308,6 +7352,7 @@ class TestWebEdition(unittest.TestCase):
                 d = json.loads(body)
                 self.assertEqual((st, d.get("app_only")), (501, True), route)
                 self.assertIn("python3 dork.py --serve", d["error"])
+                if route in dork._APP_ONLY_WHY: self.assertIn(dork._APP_ONLY_WHY[route], d["error"])
             self.assertIn("error", dork.tls_info("example.com"))
             st, _, _, why = dork._wc_fetch("https://example.com/", False, 5)
             self.assertIsNone(st)

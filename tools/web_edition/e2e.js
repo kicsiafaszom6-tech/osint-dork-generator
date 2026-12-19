@@ -83,7 +83,71 @@ const shots = (process.argv.find((a) => a.startsWith("--shots=")) || "").slice(8
   await ready(p3);
   ok("phone: no sideways scrolling", (await p3.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 0);
   if (shots) { await p3.waitForTimeout(1500); await p3.screenshot({ path: shots + "/phone.png" }); }
+  // phone: each layout's own menu reaches a tool, and nothing is wider than the screen
+  const shown = (p, tab) => p.waitForFunction((t) => !document.getElementById("tab-" + t).hidden, tab, { timeout: 15000 }).then(() => true, () => false);
+  const wide = (p) => p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  const phoneTo = { side: "hash", top: "dns", tabs: "exif", hub: "yara" };
+  for (const lay of ["side", "top", "tabs", "hub"]) {
+    await p3.evaluate((l) => { go("home"); const ui = uiLoad(); ui.layout = l; uiSave(ui); navSetLayout(); }, lay);
+    const tab = phoneTo[lay];
+    if (lay === "tabs") {
+      ok("phone, tabs: no menu button, the tabs show", !(await p3.isVisible("#menu-btn")) && await p3.isVisible("#navbar-in"));
+      await p3.tap(`#navbar-in [data-group="${await p3.evaluate((t) => navInfo(t).group, tab)}"]`);
+      await p3.tap(`#navchips-in [data-nav="${tab}"]`);
+    } else {
+      await p3.tap("#menu-btn");
+      const menu = lay === "side" ? "#side" : "#allnav";
+      await p3.waitForTimeout(350);                     // the side menu slides in
+      ok(`phone, ${lay}: the menu button opens ${lay === "side" ? "the side menu" : "every tool on one screen"}`, await p3.isVisible(`${menu} [data-${lay === "side" ? "tab" : "nav"}="${tab}"]`));
+      await p3.tap(`${menu} [data-${lay === "side" ? "tab" : "nav"}="${tab}"]`);
+    }
+    ok(`phone, ${lay}: the tool opens and nothing is wider than the screen`, (await shown(p3, tab)) && (await wide(p3)) <= 0 &&
+       !(await p3.isVisible("#allnav")) && !(await p3.evaluate(() => document.body.classList.contains("menu-open"))));
+  }
   await m.close();
+
+  // Layouts (Appearance → Layout) on a computer: reach a tool through each layout's own menu
+  const L = await ctx.newPage();
+  L.on("pageerror", (e) => errors.push("layouts pageerror: " + e.message));
+  await L.goto(base + "#ui", { waitUntil: "domcontentloaded" });
+  await ready(L);
+  await L.waitForSelector("#ui-looks .look");
+  await L.check("input[name=ui-layout][value=top]");
+  ok("top menu: the side menu goes, the menu bar comes", !(await L.isVisible("#side")) && await L.isVisible("#navbar-in"));
+  await L.click('#navbar-in [data-group="Analysis"]');
+  ok("top menu: a group drops down", await L.isVisible('#mega [data-nav="hash"]'));
+  await L.keyboard.press("Escape");
+  ok("top menu: Escape closes it", !(await L.isVisible("#mega")));
+  await L.click('#navbar-in [data-group="Analysis"]');
+  await L.click('#mega [data-nav="hash"]');
+  ok("top menu: its tool opens, the menu closes", (await shown(L, "hash")) && !(await L.isVisible("#mega")));
+  await L.evaluate(() => go("ui"));
+  await L.check("input[name=ui-layout][value=tabs]");
+  await L.click('#navbar-in [data-group="Puzzle lab"]');
+  await L.click('#navchips-in [data-nav="pz"]');
+  ok("tabs: a group's tools in a row, then the tool", (await shown(L, "pz")) &&
+     await L.evaluate(() => document.querySelector('#navchips-in [data-nav="pz"]').classList.contains("on")));
+  await L.evaluate(() => go("ui"));
+  await L.check("input[name=ui-layout][value=hub]");
+  ok("launcher: no menu bar", !(await L.isVisible("#navbar-in")) && !(await L.isVisible("#side")));
+  await L.click("#all-btn");
+  await L.fill("#allnav-q", "yara");
+  await L.press("#allnav-q", "Enter");
+  ok("launcher: type, Enter opens the tool", (await shown(L, "yara")) && !(await L.isVisible("#allnav")));
+  await L.evaluate(() => go("ui"));
+  await L.check("input[name=ui-layout][value=side]");
+  await L.keyboard.press("Control+k");
+  ok("Ctrl+K: every tool on one screen", await L.isVisible("#allnav"));
+  await L.keyboard.type("exif");
+  await L.keyboard.press("Enter");
+  ok("Ctrl+K: type, Enter opens the tool", await shown(L, "exif"));
+  await L.evaluate(() => go("ui"));
+  await L.click('#ui-looks .look[data-look="corporate"]');
+  const set = await L.evaluate(() => { const d = document.documentElement.dataset; return [d.layout, d.theme, d.accent, d.heading, d.corners].join(" "); });
+  ok("a ready-made look sets all five at once", set === "top stone crimson serif square", set);
+  await L.click("#ui-reset");
+  ok("Reset brings back the default layout", (await L.evaluate(() => document.documentElement.dataset.layout)) === "side");
+  await L.close();
 
   if (network) {
     // Which outside services let a web page read them (CORS)? A report, not a pass/fail check: services change.
@@ -95,11 +159,9 @@ const shots = (process.argv.find((a) => a.startsWith("--shots=")) || "").slice(8
       ["Email address check", "/api/emailcheck?q=someone@python.org"],
       ["Typosquatting: registered", "/api/typocheck?q=python.org"],
       ["Subdomains", "/api/subdomains?q=python.org"],
-      ["Archive (Wayback)", "/api/wayback?q=python.org"],
       ["Password check (k-anonymity)", "/api/pwned?prefix=5BAA6"],
       ["Globe: earthquakes", "/api/quakes"],
       ["Globe: internet outages", "/api/outages?hours=24"],
-      ["Globe: ransomware claims", "/api/claims"],
       ["Globe: regions (Hungary)", "/api/regions?iso3=HUN"],
       ["Graph transform: domain → DNS", "/api/transform?type=domain&t=dns&q=python.org"],
     ];
@@ -110,6 +172,18 @@ const shots = (process.argv.find((a) => a.startsWith("--shots=")) || "").slice(8
       try { const d = JSON.parse(body); note = d.error || Object.keys(d).slice(0, 6).join(", "); } catch (e) { note = body.slice(0, 80); }
       console.log(`  ${st === 200 ? "works " : "FAILS "} ${name.padEnd(32)} HTTP ${st}  ${Date.now() - t0} ms  ${String(note).slice(0, 150)}`);
     }
+    // the services the online edition leaves to the app, because they did not let web pages read them: still so?
+    const probe = await ctx.newPage();
+    await probe.goto(base + "manifest.webmanifest");              // same origin as the site, and no page CSP
+    for (const [name, url] of [["Archive (web.archive.org)", "https://web.archive.org/cdx/search/cdx?url=python.org&output=json&limit=1"],
+                               ["Ransomware claims (ransomlook.io)", "https://www.ransomlook.io/api/recent"]]) {
+      const r = await probe.evaluate(async (u) => {
+        try { const x = await fetch(u); await x.arrayBuffer(); return "readable from a web page (HTTP " + x.status + "): the online edition could use it"; }
+        catch (e) { return "still not readable from a web page"; }
+      }, url);
+      console.log(`  app only ${name.padEnd(34)} ${r}`);
+    }
+    await probe.close();
     const log = JSON.parse((await api("/api/netlog"))[1]);
     console.log(`  network log: ${log.total} requests, edition ${log.edition}, hosts: ${log.hosts.map((h) => h.host).join(", ")}`);
   }
