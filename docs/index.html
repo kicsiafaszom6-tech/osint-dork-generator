@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ral0VDaYX0CTKYM7doBW/8v3ncDoCaavI+Ql7lDWe/U=' 'sha256-jbzAC7RS092BCM/PzqcM71XVQiyTfpbXOZIguhoUvEg=' 'sha256-RyZIFTQyhOJU1MktgFv7FLuE/2/s8fERxLCTjRMqGNA='; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ral0VDaYX0CTKYM7doBW/8v3ncDoCaavI+Ql7lDWe/U=' 'sha256-jbzAC7RS092BCM/PzqcM71XVQiyTfpbXOZIguhoUvEg=' 'sha256-gFL3o3QLfkYDXe/SJTZnjKnmX0FMEQrZ2lIUlWuv+BI='; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'">
 <meta name="description" content="Free, open-source OSINT and digital forensics toolkit that runs in your browser: Google dorks, DNS, RDAP, a YARA engine, PCAP, PE and EVTX parsers, a cipher lab and more. Nothing to install, nothing uploaded.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="The OSINT Vault — free OSINT & forensics toolkit, online">
@@ -5157,7 +5157,7 @@ async function evidenceVerify() {
 }
 
 // ── always fresh: an open page notices a new server version by itself ──
-const BUILD = "23f731ef443e";
+const BUILD = "915f4f9bffe3";
 let reloadOnShow = false;
 async function checkVersion() {
   try {
@@ -7572,7 +7572,9 @@ function gImport(ev) {
   if (file.size > 2000000) { gMsg("File too large (2 MB max).", false); return; }
   file.text().then((t) => {
     let v; try { v = JSON.parse(t); } catch (_) { gMsg("This isn\u2019t a relationship-graph (.json) file.", false); return; }
-    localStorage.setItem(G_KEY, JSON.stringify(v)); const g = gLoad(); gSave(g); gSel = []; gRender();
+    try { localStorage.setItem(G_KEY, JSON.stringify(v)); }
+    catch (_) { gMsg("The browser refused to keep the graph (its storage is full or turned off).", false); return; }
+    const g = gLoad(); gSave(g); gSel = []; gRender();
     gMsg(`Loaded: ${g.nodes.length} nodes, ${g.edges.length} links.`);
   });
 }

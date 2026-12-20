@@ -24895,7 +24895,9 @@ function gImport(ev) {
   if (file.size > 2000000) { gMsg("File too large (2 MB max).", false); return; }
   file.text().then((t) => {
     let v; try { v = JSON.parse(t); } catch (_) { gMsg("This isn\u2019t a relationship-graph (.json) file.", false); return; }
-    localStorage.setItem(G_KEY, JSON.stringify(v)); const g = gLoad(); gSave(g); gSel = []; gRender();
+    try { localStorage.setItem(G_KEY, JSON.stringify(v)); }
+    catch (_) { gMsg("The browser refused to keep the graph (its storage is full or turned off).", false); return; }
+    const g = gLoad(); gSave(g); gSel = []; gRender();
     gMsg(`Loaded: ${g.nodes.length} nodes, ${g.edges.length} links.`);
   });
 }
